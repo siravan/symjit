@@ -518,6 +518,9 @@ def compile_evaluator(
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
+    direct (default `False`): the direct translator, which writes the slots as it goes. The default, indirect one
+        builds expression trees and needs its input in SSA form, as Symbolica's evaluators are: the values of the
+        two branches of an if/else merged by a `join` (a program without it is refused).
     huge (default `False`): use huge (2 MB) pages instead of the standard 4 KB ones (only on Linux x86-64 machines).
     compress (default `False`): compress binary size by converting inline operations to calls.
     compact (default `True`): compacts the stack frame by reusing temporary variables.
@@ -665,6 +668,9 @@ def compile_composer(
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
+    direct (default `True`): the direct translator, which writes the slots as it goes. With `direct=False` the
+        indirect one builds expression trees and needs its input in SSA form: the values of the two branches of an
+        if/else merged by a `join` (a program that writes a slot in both branches and reads it after them is refused).
     huge (default `False`): use huge (2 MB) pages instead of the standard 4 KB ones (only on Linux x86-64 machines).
     compress (default `False`): compress binary size by converting inline operations to calls.
     compact (default `True`): compacts the stack frame by reusing temporary variables.

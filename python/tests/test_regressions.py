@@ -423,5 +423,43 @@ class Regressions(unittest.TestCase):
         self._issue47(direct=False)
 
 
+    def test_indirect_translator_refuses_writes_in_both_branches(self):
+        # The indirect translator (direct=False) converts the program to SSA form and merges the
+        # values of an if/else only by a join. docs/COMPOSER.md's first `min` writes out(0) in
+        # both branches without one: it compiled with direct=False and returned an unwritten
+        # value (e.g. 6.95e-310) on the then path. It is now refused; the direct translator (the
+        # Composer's default) computes it, and the join form compiles with both.
+        from symjit import Composer, compile_composer
+
+        def minimum(with_join):
+            cp = Composer(2, 1)
+            label_else, label_done = cp.new_label(), cp.new_label()
+            cond = cp.lt(cp.arg(0), cp.arg(1))
+            cp.branch_else(cond, label_else)
+            if with_join:
+                t1, t2 = cp.new_temp(), cp.new_temp()
+                cp.assign(t1, cp.arg(0))
+                cp.branch_if(cond, label_done)
+                cp.set_label(label_else)
+                cp.assign(t2, cp.arg(1))
+                cp.set_label(label_done)
+                cp.assign(cp.out(0), cp.join(cond, t1, t2))
+            else:
+                cp.assign(cp.out(0), cp.arg(0))
+                cp.branch(label_done)
+                cp.set_label(label_else)
+                cp.assign(cp.out(0), cp.arg(1))
+                cp.set_label(label_done)
+            return cp
+
+        with self.assertRaisesRegex(ValueError, "last written in a branch"):
+            compile_composer(minimum(False), direct=False, use_threads=False)
+        for with_join, direct in [(False, True), (True, True), (True, False)]:
+            with self.subTest(with_join=with_join, direct=direct):
+                f = compile_composer(minimum(with_join), direct=direct, use_threads=False)
+                self.assertEqual(f(3, 5)[0], 3)
+                self.assertEqual(f(5, 3)[0], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
