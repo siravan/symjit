@@ -104,10 +104,13 @@ impl Block {
     }
 
     /*
-     * trim_statements breaks up the right-hand sides of the assignments (`trim`: register
-     * pressure, and function calls into Call statements). It runs after `eliminate`. The
-     * call cache is cleared at labels and branches, as it is when they are added, so that
-     * calls in different branches are not merged.
+     * trim_statements breaks up every expression tree the statements compile (`trim`: register
+     * pressure, and function calls into Call statements): the right-hand sides of the
+     * assignments, the arguments of a call through memory (`LoadArgs`) and the conditions of
+     * the branches. The statements `trim` splits off go before the statement (a condition is
+     * evaluated where it branches, the arguments before the call they are loaded for). It runs
+     * after `eliminate`. The call cache is cleared at labels and branches, as it is when they
+     * are added, so that calls in different branches are not merged.
      */
     pub fn trim_statements(&mut self) {
         let stmts = std::mem::take(&mut self.stmts);
@@ -119,7 +122,24 @@ impl Block {
                     let rhs = self.process(rhs);
                     self.stmts.push(Statement::assign(lhs, rhs));
                 }
-                Statement::Label { .. } | Statement::Branch { .. } | Statement::BranchIf { .. } => {
+                Statement::LoadArgs { args } => {
+                    let args = args.into_iter().map(|arg| self.process(arg)).collect();
+                    self.stmts.push(Statement::load_args(args));
+                }
+                Statement::BranchIf {
+                    cond,
+                    label,
+                    is_else,
+                } => {
+                    let cond = self.process(cond);
+                    self.stmts.push(Statement::BranchIf {
+                        cond,
+                        label,
+                        is_else,
+                    });
+                    self.calls.clear();
+                }
+                Statement::Label { .. } | Statement::Branch { .. } => {
                     self.stmts.push(s);
                     self.calls.clear();
                 }
@@ -343,8 +363,18 @@ impl Block {
             }
         }
 
-        let left = self.process(left);
-        let right = self.process(right);
+        // `left` and `right` are trimmed (`trim_binary`): each needs at most `count_scratch`
+        // registers, but the pair needs one more when both need that many. The right operand is
+        // then computed first, into a temporary, as `trim_binary` does for an operation.
+        let count_scratch = self.config.count_scratch();
+        let right =
+            if left.ershov_number() == count_scratch && right.ershov_number() == count_scratch {
+                let r = self.create_tmp();
+                self.stmts.push(Statement::assign(r.clone(), right));
+                r
+            } else {
+                right
+            };
 
         let arg = self.create_binary(Operation::new("_call_"), left, right);
         let lhs = self.create_tmp();

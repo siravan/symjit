@@ -170,6 +170,8 @@ f = compile_composer(cp)
 assert(f(3, 5)[0] == 3)
 ```
 
+The join is also what the indirect translator (`compile_composer(cp, direct=False)`; the default of `compile_evaluator`) needs: it converts the program to SSA form, where a slot written in both branches of an if/else and read after them has no single value. It refuses such a program (the first example above) instead of compiling it; the direct translator, the default of `compile_composer`, writes the slots as it goes and accepts both forms.
+
 Because the example above has lots of boilerplate code, `Composer` has helper functions to make it easier to write such code. For if-else code, the helper function is `append_if_else(cond, block_if, block_else)`, where `cond` is the condition and `block_if` and `block_else` are code blocks. The utility function `Composer.new_block()` creates new empty blocks, which are then populated with the desired code before being passed to `append_if`. The above example becomes:
 
 ```python
