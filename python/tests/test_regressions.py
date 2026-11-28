@@ -359,5 +359,69 @@ class Regressions(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(d)))
 
 
+    # Issue #47 (fixed): the indirect translator (`direct=False`, compile_evaluator's default) did not trim
+    # the `_call_` operand pair of a two-argument call (`powf`) or a branch condition: a long sum
+    # there was refused ("the expression is too large (not enough scratch registers)"), and a call in
+    # a condition ("unary operator ... is not recognized"). Complex mode on x86-64 has 5 scratch
+    # registers: a balanced sum of 16-20 inputs needs 5, of 32 inputs 6. The direct translator has
+    # no such trees. The programs are the issue's, in Symbolica's instruction form (constants are
+    # rationals: integers or a/b).
+    @staticmethod
+    def _issue47_programs():
+        p = lambda k: ("param", k)
+        powf = ([("add", ("out", 0), [p(k) for k in range(20)], 0),
+                 ("add", ("temp", 1), [p(k) for k in range(20, 40)], 0),
+                 ("powf", ("out", 0), ("out", 0), ("temp", 1), False)], 3, [])
+        # Symbolica's if/else: the branches write temporaries, merged by a `join`. `if_else` branches
+        # on a slot read nowhere else (the `join` reads the same condition from another slot), so
+        # that its condition is the tree itself.
+        branch = ([("add", ("temp", 0), [p(k) for k in range(32)] + [("const", 1)], 0),
+                   ("add", ("temp", 5), [p(k) for k in range(32)] + [("const", 1)], 0),
+                   ("if_else", ("temp", 0), 1),
+                   ("add", ("temp", 1), [p(32), ("const", 0)], 0),
+                   ("goto", 2),
+                   ("label", 1),
+                   ("add", ("temp", 2), [p(33), ("const", 0)], 0),
+                   ("label", 2),
+                   ("join", ("out", 0), ("temp", 5), ("temp", 1), ("temp", 2))], 6, [0, -32])
+        call = ([("fun", ("temp", 0), "exp", [], [p(0)], False),
+                 ("add", ("temp", 1), [("temp", 0), ("const", 1)], 0),
+                 ("fun", ("temp", 2), "exp", [], [p(0)], False),
+                 ("add", ("temp", 3), [("temp", 2), ("const", 1)], 0),
+                 ("if_else", ("temp", 1), 1),
+                 ("add", ("temp", 4), [p(1), ("const", 0)], 0),
+                 ("goto", 2),
+                 ("label", 1),
+                 ("add", ("temp", 5), [p(0), ("const", 0)], 0),
+                 ("label", 2),
+                 ("join", ("out", 0), ("temp", 3), ("temp", 4), ("temp", 5))], 6, [0, -1])
+
+        rng = np.random.default_rng(47)
+        Z = rng.uniform(0.05, 0.1, (5, 40)) + 0.01j * rng.uniform(-1, 1, (5, 40))
+        B = rng.uniform(-1, 1, (5, 34)) + 1j * rng.uniform(-1, 1, (5, 34))
+        B[:3, :32] = 1  # the condition is 0 (the else part) in the first three rows
+        C = np.array([[0.5 + 0j, 0.25 - 1j], [0j, 0.25 - 1j]])
+        return [
+            ("powf", powf, Z, (np.sum(Z[:, :20], axis=1) ** np.sum(Z[:, 20:], axis=1))[:, None]),
+            ("branch", branch, B, np.where(np.sum(B[:, :32], axis=1) - 32 != 0, B[:, 32], B[:, 33])[:, None]),
+            ("call in a condition", call, C, np.where(np.exp(C[:, 0]) - 1 != 0, C[:, 1], C[:, 0])[:, None]),
+        ]
+
+    def _issue47(self, direct):
+        from symjit import compile_evaluator
+        for name, program, args, want in self._issue47_programs():
+            for options in (dict(), dict(opt_level=0), dict(fast_complex=False)):
+                with self.subTest(name, **options):
+                    f = compile_evaluator(str(program), dtype="complex128", num_params=args.shape[1],
+                                          use_threads=False, direct=direct, **options)
+                    np.testing.assert_allclose(f.evaluate_complex(args), want, rtol=1e-12)
+
+    def test_issue47_trees_direct(self):
+        self._issue47(direct=True)
+
+    def test_issue47_trees_indirect(self):
+        self._issue47(direct=False)
+
+
 if __name__ == "__main__":
     unittest.main()
