@@ -1,3 +1,13 @@
+# Version 2.29.4
+
+* The indirect translator (`direct = false`, the default of `compile_evaluator`) trims the arguments of
+  calls through memory (sliced user functions), branch conditions and the operand pair of two-argument
+  calls (`powf`): long sums there were refused ("the expression is too large (not enough scratch
+  registers)"), and a function call in them was refused ("unary operator ... is not recognized") (#47).
+* The indirect translator refuses a program that writes a slot in both branches of an if/else and reads
+  it after them without a `join` (or an output written so), which compiled and returned wrong values;
+  the direct translator computes such programs (#48).
+
 # Version 2.29.3
 
 * Linux: machine code on huge pages (`huge` option) is released through `hugepage_rs` (`munmap`)
