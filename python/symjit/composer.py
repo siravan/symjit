@@ -1,3 +1,4 @@
+import math
 import numbers
 from fractions import Fraction
 from typing import Callable, NamedTuple  # , Self
@@ -19,8 +20,18 @@ class ComposerNumber:
     def __init__(self, val):
         self.val = val
 
+    # the parser reads an exact fraction in 128-bit integers: larger parts are written as a float
+    LIMIT = 2**126
+
     def __repr__(self):
+        x = float(self.val)
+        if math.isnan(x):
+            return "nan"
+        if math.isinf(x):
+            return "1e999" if x > 0 else "-1e999"   # parsed as ±inf
         frac = Fraction(self.val)
+        if abs(frac.numerator) >= self.LIMIT or frac.denominator >= self.LIMIT:
+            return repr(x)  # shortest round-trip text, e.g. 1e-28 or 3e+38
         if frac.denominator == 1:  # Fraction.is_integer() needs Python 3.12
             return f"{frac.numerator}"
         else:

@@ -460,6 +460,20 @@ class Regressions(unittest.TestCase):
                 self.assertEqual(f(3, 5)[0], 3)
                 self.assertEqual(f(5, 3)[0], 3)
 
+    def test_composer_constants_of_any_magnitude(self):
+        # Composer wrote a constant as its exact fraction, which the parser read in i128: outside
+        # about 1e-20 .. 1e38 it wrapped around (1e-28 became inf, 3e38 a wrong number), and NaN or
+        # ±inf raised a ValueError. Such constants are now written as floats.
+        from symjit import Composer, compile_composer
+
+        vals = [1e-6, 1e-28, 1.24e-28, 1e-300, 5e-324, 3e38, 1e300, -2.5e-200, 1 / 3, 10**50, -7,
+                float("inf"), -float("inf"), float("nan")]
+        cp = Composer(1, len(vals))
+        for i, v in enumerate(vals):
+            cp.assign(cp.out(i), cp.fadd(cp.arg(0), cp.constant(v)))
+        got = compile_composer(cp, use_threads=False).evaluate(np.array([[0.0]]))[0]
+        np.testing.assert_array_equal(got, np.array(vals, dtype=float))
+
 
 if __name__ == "__main__":
     unittest.main()

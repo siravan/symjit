@@ -1,3 +1,11 @@
+# Version 2.29.5
+
+* `Composer` constants of any magnitude: a constant was written as its exact fraction and read in i128,
+  which wrapped around outside about 1e-20 .. 1e38 (1e-28 became inf, 3e38 a wrong number), and NaN
+  or ±inf raised a `ValueError`. Such constants are now written in float notation, which the parser
+  reads (`1e-28`, `1e999` for inf, `nan`); a fraction whose parts overflow i128 (e.g. a large Symbolica
+  rational) is read as the quotient of its correctly rounded parts instead of wrapping around.
+
 # Version 2.29.4
 
 * The indirect translator (`direct = false`, the default of `compile_evaluator`) trims the arguments of
