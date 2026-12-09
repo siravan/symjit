@@ -4,7 +4,7 @@ use super::instruction::{
     ComplexRational, ConstType, Instruction, Rational, Slot, SymbolicaModel, Value,
 };
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Token {
     LeftParen,
     RightParen,
@@ -13,6 +13,10 @@ enum Token {
     Comma,
     Number(i128, i128),
     Imaginary(i128, i128),
+    // a number that is not an exact i128 fraction: decimal or exponent notation (`1e-28`, as
+    // Composer writes constants outside the i128 range), or a fraction whose parts overflow i128
+    Real(f64),
+    ImaginaryReal(f64),
     Ident(String),
     True,
     False,
@@ -53,6 +57,16 @@ impl Tokenizer {
         self.pos >= self.buf.len()
     }
 
+    /// the digits at the head (none: an empty string)
+    fn digits(&mut self) -> String {
+        let mut s = String::new();
+        while !self.eof() && self.char().is_ascii_digit() {
+            s.push(self.char());
+            self.advance();
+        }
+        s
+    }
+
     fn parse_num(&mut self) -> Option<Token> {
         let sign = if self.head() == '-' {
             self.advance();
@@ -64,11 +78,25 @@ impl Tokenizer {
             1
         };
 
-        let mut num: i128 = 0;
+        let mut num = self.digits();
 
-        while self.head().is_ascii_digit() && !self.eof() {
-            num = num * 10 + self.head().to_digit(10).unwrap() as i128;
+        // decimal or exponent notation (no whitespace inside a number)
+        let mut decimal = false;
+        if !self.eof() && self.char() == '.' {
+            decimal = true;
             self.advance();
+            num.push('.');
+            num.push_str(&self.digits());
+        }
+        if !self.eof() && (self.char() == 'e' || self.char() == 'E') {
+            decimal = true;
+            self.advance();
+            num.push('e');
+            if !self.eof() && (self.char() == '-' || self.char() == '+') {
+                num.push(self.char());
+                self.advance();
+            }
+            num.push_str(&self.digits());
         }
 
         let is_imaginary = if self.head() == '𝑖' {
@@ -78,22 +106,34 @@ impl Tokenizer {
             false
         };
 
-        let den: i128 = if self.head() == '/' {
+        let den = if self.head() == '/' {
             self.advance();
-            let mut d = 0;
-            while self.head().is_ascii_digit() && !self.eof() {
-                d = d * 10 + self.head().to_digit(10).unwrap() as i128;
-                self.advance();
-            }
-            d
+            self.digits()
         } else {
-            1
+            String::from("1")
         };
 
+        let num = if num.is_empty() { String::from("0") } else { num };
+        let den = if den.is_empty() { String::from("0") } else { den };
+
+        if !decimal {
+            if let (Ok(n), Ok(d)) = (num.parse::<i128>(), den.parse::<i128>()) {
+                return if is_imaginary {
+                    Some(Token::Imaginary(sign * n, d))
+                } else {
+                    Some(Token::Number(sign * n, d))
+                };
+            }
+        }
+
+        // correctly rounded parts: exact for the fractions of f64 values (a numerator below 2^53, a
+        // power-of-two denominator up to 2^1023)
+        let x = sign as f64 * num.parse::<f64>().ok()? / den.parse::<f64>().ok()?;
+
         if is_imaginary {
-            Some(Token::Imaginary(sign * num, den))
+            Some(Token::ImaginaryReal(x))
         } else {
-            Some(Token::Number(sign * num, den))
+            Some(Token::Real(x))
         }
     }
 }
@@ -491,47 +531,117 @@ impl Parser {
 
     fn parse_const(&mut self) -> Result<ConstType> {
         // number is a/b + c/d*𝑖
-        let mut a = 0;
-        let mut b = 1;
-        let mut c = 0;
-        let mut d = 1;
+        let mut a = 0.0;
+        let mut b = 1.0;
+        let mut c = 0.0;
+        let mut d = 1.0;
 
         if self.lex.head() == ']' {
             return Ok(ConstType::Single(0.0));
         }
 
+        let imaginary = |t: Option<Token>| match t {
+            Some(Token::Imaginary(x, y)) => Some((x as f64, y as f64)),
+            Some(Token::ImaginaryReal(x)) => Some((x, 1.0)),
+            _ => None,
+        };
+
         match self.lex.next() {
             Some(Token::Imaginary(x, y)) => {
+                c = x as f64;
+                d = y as f64;
+            }
+            Some(Token::ImaginaryReal(x)) => {
                 c = x;
-                d = y;
             }
             Some(Token::Number(x, y)) => {
-                a = x;
-                b = y;
+                a = x as f64;
+                b = y as f64;
 
                 if self.lex.head() == '-' || self.lex.head() == '+' {
-                    if let Some(Token::Imaginary(x, y)) = self.lex.next() {
+                    if let Some((x, y)) = imaginary(self.lex.next()) {
                         c = x;
                         d = y;
                     }
                 }
             }
+            Some(Token::Real(x)) => {
+                a = x;
+
+                if self.lex.head() == '-' || self.lex.head() == '+' {
+                    if let Some((x, y)) = imaginary(self.lex.next()) {
+                        c = x;
+                        d = y;
+                    }
+                }
+            }
+            Some(Token::Ident(s)) if s == "nan" || s == "NaN" => {
+                a = f64::NAN;
+            }
             _ => return Err(anyhow!("expects a number")),
         }
 
-        if c == 0 {
-            Ok(ConstType::Single((a as f64) / (b as f64)))
+        if c == 0.0 {
+            Ok(ConstType::Single(a / b))
         } else {
             Ok(ConstType::Complex(ComplexRational {
                 re: Rational {
-                    numerator: Value::Single(a as f64),
-                    denominator: Value::Single(b as f64),
+                    numerator: Value::Single(a),
+                    denominator: Value::Single(b),
                 },
                 im: Rational {
-                    numerator: Value::Single(c as f64),
-                    denominator: Value::Single(d as f64),
+                    numerator: Value::Single(c),
+                    denominator: Value::Single(d),
                 },
             }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the constants of a one-instruction program, as `get_instructions` writes them
+    fn constants(text: &str) -> Vec<f64> {
+        let model = Parser::new(format!("([('assign', ('out', 0), ('const', 0))], 0, [{}])", text))
+            .parse()
+            .unwrap();
+        model
+            .2
+            .iter()
+            .map(|c| match c {
+                ConstType::Single(x) => *x,
+                _ => panic!("expects a real constant"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_fractions_stay_exact() {
+        assert_eq!(constants("1/3, -7, 0, 5/2"), vec![1.0 / 3.0, -7.0, 0.0, 2.5]);
+    }
+
+    #[test]
+    fn fractions_beyond_i128() {
+        // Python's exact fractions of 1e-28 (denominator 2^145) and 3e38 (numerator > 2^127) used to
+        // wrap around in i128 (1e-28 was read as inf)
+        assert_eq!(
+            constants(
+                "8920298079412249/89202980794122492566142873090593446023921664, \
+                 300000000000000012135895401846682943488, -300000000000000012135895401846682943488"
+            ),
+            vec![1e-28, 3e38, -3e38]
+        );
+    }
+
+    #[test]
+    fn decimal_and_exponent_notation() {
+        assert_eq!(
+            constants("1e-28, 3e+38, -2.5e-200, 1.5, 5e-324, 1e999, -1e999"),
+            vec![1e-28, 3e38, -2.5e-200, 1.5, 5e-324, f64::INFINITY, f64::NEG_INFINITY]
+        );
+        let v = constants("nan");
+        assert!(v.len() == 1 && v[0].is_nan());
     }
 }
