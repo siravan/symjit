@@ -16,7 +16,7 @@ use super::operation::Operation;
 use super::parser::Parser;
 use super::runnable::Application;
 use super::symbol::Loc;
-use super::types::Element;
+use super::types::{ElemType, Element};
 use super::utils::Compiled;
 
 // #[derive(Debug)]
@@ -225,17 +225,71 @@ impl Application {
         }
     }
 
+    /// Runs the bytecode interpreter: the outputs are NaN if it cannot run the program (see
+    /// `try_interpret`).
     pub fn interpret<T>(&mut self, args: &[T], outs: &mut [T])
     where
         T: Element,
     {
-        let args = recast_as_f64(args);
         let outs = recast_as_f64_mut(outs);
+        if self.try_interpret(recast_as_f64(args), outs).is_err() {
+            outs.fill(f64::NAN);
+        }
+    }
 
+    /// Runs the bytecode interpreter on `args` (f64 values; complex numbers as pairs): an error
+    /// for a program it cannot run (a compressed program, an undefined function, recursion
+    /// deeper than `MAX_RECURSION`).
+    pub fn try_interpret(&mut self, args: &[f64], outs: &mut [f64]) -> Result<()> {
         let mut regs = [0.0; 32];
         self.bytecode
             .mir
-            .exec_instruction(outs, &mut self.bytecode.stack, &mut regs, args);
+            .exec_instruction(outs, &mut self.bytecode.stack, &mut regs, args)
+    }
+
+    /// The interpreter for `evaluate` and `evaluate_matrix` of an application without machine
+    /// code (`ty = "bytecode"`): `&self`, so on a copy of the stack. Vector element types
+    /// (f64x2, f64x4, ...) are not interpreted: NaN.
+    fn interpret_rows<T: Element>(&self, args: &[T], outs: &mut [T], n: usize) {
+        let simd = !matches!(
+            T::get_type(T::default()),
+            ElemType::RealF64(_) | ElemType::ComplexF64(_)
+        );
+        let args = recast_as_f64(args);
+        let outs = recast_as_f64_mut(outs);
+        if simd {
+            outs.fill(f64::NAN);
+            return;
+        }
+
+        // rows of `count_params` and `count_obs` values; one row (`evaluate`) may be shorter
+        // or longer than that, as the caller's arrays are for the native kernels
+        let (np, no) = (self.count_params, self.count_obs);
+        let (np_row, no_row) = if n == 1 {
+            (args.len(), outs.len())
+        } else {
+            (np, no)
+        };
+        let mut stack = self.bytecode.stack.clone();
+        let mut params = vec![0.0; np];
+        let mut mem = vec![0.0; no.max(1)];
+        for i in 0..n {
+            let a = &args[(i * np_row).min(args.len())..((i + 1) * np_row).min(args.len())];
+            let k = a.len().min(np);
+            params[..k].copy_from_slice(&a[..k]);
+            let mut regs = [0.0; 32];
+            let res = self
+                .bytecode
+                .mir
+                .exec_instruction(&mut mem, &mut stack, &mut regs, &params);
+            if res.is_err() {
+                mem.fill(f64::NAN);
+            }
+            let len = outs.len();
+            let row = &mut outs[(i * no_row).min(len)..((i + 1) * no_row).min(len)];
+            let k = row.len().min(mem.len());
+            row[..k].copy_from_slice(&mem[..k]);
+        }
     }
 
     pub fn interpret_matrix(&mut self, args: &[f64], outs: &mut [f64], n: usize) {
@@ -255,6 +309,10 @@ impl Application {
     where
         T: Element,
     {
+        if self.compiled.is_none() {
+            // `ty = "bytecode"`: no machine code; before 2.29.5 the outputs were left as they were
+            return self.interpret_rows(args, outs, 1);
+        }
         self.as_applet().evaluate(args, outs);
     }
 
@@ -264,6 +322,11 @@ impl Application {
     where
         T: Element + Copy,
     {
+        if self.compiled.is_none() {
+            let mut outs = [T::default(); 1];
+            self.interpret_rows(args, &mut outs, 1);
+            return outs[0];
+        }
         self.as_applet().evaluate_single(args)
     }
 
@@ -275,6 +338,9 @@ impl Application {
     where
         T: Element,
     {
+        if self.compiled.is_none() {
+            return self.interpret_rows(args, outs, n);
+        }
         self.as_applet().evaluate_matrix(args, outs, n);
     }
 
@@ -949,7 +1015,12 @@ impl IndirectTranslator {
                 }
             }
             Slot::Param(idx) => Ok(Slot::Param(*idx)),
-            Slot::Const(idx) => Ok(Slot::Const(*idx)),
+            Slot::Const(idx) if *idx < self.consts.len() => Ok(Slot::Const(*idx)),
+            Slot::Const(idx) => Err(anyhow!(
+                "constant {} is not defined ({} constants; define constants first)",
+                idx,
+                self.consts.len()
+            )),
             Slot::Static(_) | Slot::Arg(_) => Err(anyhow!("Undefined Static/Arg.")),
         }
     }
@@ -1036,6 +1107,16 @@ impl IndirectTranslator {
                     self.translate_external_fun(lhs, op, args, false)?
                 }
             }
+        }
+
+        // a parameter past the declared count (`set_num_params`, the count passed to
+        // `Compiler::translate`) would read past the caller's array
+        if self.num_params > 0 && self.count_params > self.num_params {
+            return Err(anyhow!(
+                "parameter {} is used, but there are {} parameters",
+                self.count_params - 1,
+                self.num_params
+            ));
         }
 
         // Important! Outs are cached and should be written to final outputs.

@@ -522,10 +522,17 @@ impl Config {
         Ok(config)
     }
 
+    /// Sets the user's functions. A second call adds its functions to those already set (a
+    /// function of the same name replaces the earlier one); before 2.29.5 it panicked.
     pub fn set_defuns(&mut self, df: Defuns) {
-        match self.df {
+        match &self.df {
             None => self.df = Some(Arc::new(df)),
-            Some(_) => panic!("Config defuns can only be set once."),
+            Some(old) => {
+                let mut merged = Defuns::clone(old);
+                merged.funcs.extend(df.funcs);
+                merged.boxes.extend(df.boxes);
+                self.df = Some(Arc::new(merged));
+            }
         }
     }
 
@@ -1295,6 +1302,33 @@ impl Config {
     }
 }
 
+impl Config {
+    /// symjit's built-in configuration, without reading a configuration file: what `default`
+    /// returns when there is no `symjit.toml`. symjit uses it inside (an empty MIR or builder,
+    /// a version-3 file's argument count), so that a configuration passed by the caller is
+    /// the only one in effect, and no file is read.
+    pub fn builtin() -> Config {
+        Config::new(
+            CompilerType::Native,
+            USE_SIMD
+                | CSE
+                | SYMBOLICA
+                | COMPACT
+                | FASTMATH
+                | FAST_COMPLEX
+                // | DIRECT
+                | PARALLEL_MUL
+                // | STABLE_MATH
+                | (2 << OPT_LEVEL_SHIFT)
+                | DIRECT_ARENA_IDENTITY_OUTPUT,
+        )
+        .unwrap()
+    }
+}
+
+/// The default configuration: `Config::builtin`, or the file named by `$SYMJIT_TOML`, or
+/// `./symjit.toml`, if there is one. A file that cannot be read is ignored, with a warning on
+/// stderr the first time only.
 impl Default for Config {
     fn default() -> Config {
         let toml = match std::env::var("SYMJIT_TOML") {
@@ -1311,30 +1345,14 @@ impl Default for Config {
             Err(error) => Err(error.into()),
         }
         .unwrap_or_else(|error| {
-            eprintln!("warning: ignoring SymJIT configuration file {toml}: {error}");
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!("warning: ignoring SymJIT configuration file {toml}: {error}");
+            });
             None
         });
 
-        if let Some(config) = configured {
-            config
-        } else {
-            Config::new(
-                CompilerType::Native,
-                USE_SIMD
-                    | CSE
-                    | SYMBOLICA
-                    | COMPACT
-                    | FASTMATH
-                    | FAST_COMPLEX
-                    // | DIRECT
-                    | PARALLEL_MUL
-                    // | STABLE_MATH
-                    | (2 << OPT_LEVEL_SHIFT)
-                    | DIRECT_ARENA_IDENTITY_OUTPUT,
-            )
-            .unwrap()
-            // config.to_toml("symjit.toml");
-        }
+        configured.unwrap_or_else(Config::builtin)
     }
 }
 
@@ -1509,7 +1527,7 @@ impl Storage for Config {
         // sjb version 3 (symjit 2.22 to 2.26) saves neither the stack limit nor the argument
         // count; version 4 (2.27 on) saves both
         let (stack, args): (usize, u32) = if version == 3 {
-            (DEFAULT_STACK_LIMIT, Config::default().num_args())
+            (DEFAULT_STACK_LIMIT, Config::builtin().num_args())
         } else {
             stream.read_exact(&mut bytes)?;
             let stack = usize::from_le_bytes(bytes);

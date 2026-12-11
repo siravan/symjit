@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::mem::size_of;
 use std::slice::{from_raw_parts, from_raw_parts_mut};
+use std::sync::Arc;
 use wide::{f64x2, f64x4};
 
 type ExternalFunction<T> = Box<dyn Fn(&[T]) -> T + Send + Sync>;
@@ -14,7 +15,9 @@ use super::code::{BinaryFunc, BinaryFuncCplx, Func, UnaryFunc, UnaryFuncCplx};
 use super::config::SLICE_CAP;
 use super::types::{ElemType, Element};
 
-#[derive(Debug, Clone)]
+/// The closure of a sliced function, freed when the last `Defuns` holding it is dropped (shared
+/// through an `Arc`: before 2.29.5 `RawBox` was `Clone`, and a cloned `Defuns` freed it twice).
+#[derive(Debug)]
 pub struct RawBox {
     func_ptr: *mut c_void,
     elem_type: ElemType,
@@ -155,7 +158,7 @@ where
 #[derive(Clone, Default)]
 pub struct Defuns {
     pub funcs: HashMap<String, Func>,
-    pub boxes: Vec<RawBox>,
+    pub boxes: Vec<Arc<RawBox>>,
 }
 
 impl fmt::Debug for Defuns {
@@ -259,10 +262,10 @@ impl Defuns {
 
         let func_ptr = Box::into_raw(ext);
 
-        self.boxes.push(RawBox {
+        self.boxes.push(Arc::new(RawBox {
             func_ptr: func_ptr as *mut _,
             elem_type: T::get_type(T::default()),
-        });
+        }));
 
         Ok(())
     }

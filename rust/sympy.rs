@@ -285,7 +285,7 @@ pub unsafe extern "C" fn load_json(text: *const c_char, df: *mut Defuns) -> *con
         }
     };
 
-    match Application::from_json(text, &Config::from_defuns(df).unwrap()) {
+    match Application::from_json(text, &builtin_with(df)) {
         Ok(app) => {
             res.app = Some(app);
             res.status = CompilerStatus::Ok;
@@ -333,7 +333,7 @@ pub unsafe extern "C" fn load(file: *const c_char, df: *mut Defuns) -> *const Co
     let fs = std::fs::File::open(file);
 
     match fs {
-        Ok(mut fs) => match Application::load(&mut fs, &Config::from_defuns(df).unwrap()) {
+        Ok(mut fs) => match Application::load(&mut fs, &builtin_with(df)) {
             Ok(app) => {
                 res.app = Some(app);
                 res.status = CompilerStatus::Ok;
@@ -735,7 +735,7 @@ pub unsafe extern "C" fn sjb_mir_json(
         Ok(what) => what,
         Err(_) => return std::ptr::null_mut(),
     };
-    match Application::sjb_mir_json(&mut &bytes[..], &Config::default(), what) {
+    match Application::sjb_mir_json(&mut &bytes[..], &Config::builtin(), what) {
         Ok(json) => CString::new(json).map_or(std::ptr::null_mut(), |s| s.into_raw()),
         Err(_) => std::ptr::null_mut(),
     }
@@ -1060,4 +1060,12 @@ pub unsafe extern "C" fn complexify(q: *mut CompilerResult) -> bool {
     } else {
         false
     }
+}
+
+/// the built-in configuration with the user's functions, for loading saved applications (their
+/// own configuration replaces everything but the functions): `symjit.toml` is not read
+fn builtin_with(df: Defuns) -> Config {
+    let mut config = Config::builtin();
+    config.set_defuns(df);
+    config
 }

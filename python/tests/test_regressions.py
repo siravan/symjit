@@ -491,5 +491,28 @@ class Regressions(unittest.TestCase):
         np.testing.assert_array_equal(got, np.array(vals, dtype=float))
 
 
+    def test_bytecode_evaluators_compute(self):
+        # 2.29.5: Symbolica evaluators and Composer programs with ty="bytecode" returned zeros
+        # (the bridge ran machine code only); they run the interpreter now
+        from symjit import Composer, compile_composer
+
+        cp = Composer(2, 2)
+        x, y = cp.arg(0), cp.arg(1)
+        cp.assign(cp.out(0), cp.fadd(cp.function("sin", x), cp.fmul(x, cp.powi(y, 2))))
+        cp.assign(cp.out(1), cp.fdiv(cp.constant(1.5), cp.fsub(x, y)))
+        args = np.array([[0.5, 2.0], [1.5, -1.0], [-3.0, 0.25]])
+        native = compile_composer(cp, use_threads=False).evaluate(args)
+        bytecode = compile_composer(cp, ty="bytecode").evaluate(args)
+        np.testing.assert_array_equal(bytecode, native)
+        np.testing.assert_allclose(native[:, 0], np.sin(args[:, 0]) + args[:, 0] * args[:, 1] ** 2)
+
+    def test_real_arg(self):
+        # 2.29.5: the real arg was always 0
+        x = symbols("x", real=True)
+        f = compile_func([x], [sp.arg(x)])
+        got = [f(v)[0] if np.ndim(f(v)) else f(v) for v in (-2.0, 2.0, 0.0)]
+        np.testing.assert_array_equal(np.ravel(got), [math.pi, 0.0, 0.0])
+
+
 if __name__ == "__main__":
     unittest.main()

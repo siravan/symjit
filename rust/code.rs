@@ -447,8 +447,10 @@ impl VirtualTable {
         rand::random::<f64>() * x
     }
 
-    pub extern "C" fn arg(_x: f64) -> f64 {
-        0.0
+    /// the argument (phase) of a real number: 0 for x > 0 or +0, π for x < 0 or -0, NaN for
+    /// NaN (atan2(0, x), as numpy's `angle`); before 2.29.5 it was always 0
+    pub extern "C" fn arg(x: f64) -> f64 {
+        0.0f64.atan2(x)
     }
 
     /************** Complex Functions ***************/

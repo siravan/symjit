@@ -40,6 +40,27 @@
 * `Config::opt_ext`: a second option bitmap of 64 bits, for options to come (the 32 bits of `opt` are
   all used; none is defined yet). Saved in `.sjb` files from version 5 and as `opt_ext` in the JSON
   and TOML options (written when not 0); older files load with 0.
+* Symbolica's instruction text (`Compiler::translate`): truncated text is an error instead of a panic
+  ("unexpected EOF", `Option::unwrap`); a constant that is not a number (e.g. quoted, `'1'`) is an
+  error instead of being skipped, which shifted the constants after it; an empty constant list no
+  longer holds a constant 0; a constant index past the constants (both translators) or a parameter
+  index past the declared count (`num_params`, `set_num_params`) is an error instead of a panic or a
+  read past the caller's parameters.
+* `ty = "bytecode"`: `evaluate`, `evaluate_single` and `evaluate_matrix` (Symbolica evaluators,
+  `compile_evaluator` and `compile_composer` in Python) run the interpreter; before, they ran machine
+  code only and left the outputs as they were (zeros in Python). The interpreter runs recursive
+  functions (`add_self`; before: a panic), up to `MAX_RECURSION` (1024) calls deep, and applets; a
+  program it cannot run (compressed, an undefined function, too deep) gives NaN (`interpret`,
+  `evaluate`) or an error (`Application::try_interpret`, new) instead of a panic.
+* `Config::set_defuns` a second time adds the functions (a name defined again replaces the earlier
+  function) instead of panicking. A cloned `Defuns` no longer frees its sliced functions' closures
+  twice (`Defuns::boxes` holds `Arc<RawBox>`).
+* The real `arg` is the phase of a real number, 0 or π (`atan2(0, x)`; NaN for NaN), instead of always 0.
+* A configuration passed by the caller is the only one in effect: symjit's empty MIRs and builders,
+  version-3 loads and the C interface's loads take `Config::builtin()` (new: the built-in defaults)
+  instead of `Config::default()`, which reads `$SYMJIT_TOML` or `./symjit.toml` (every `Composer`
+  compile read it, and could print a warning). `Config::default()` still reads the file, and warns
+  about an unreadable one once.
 
 # Version 2.29.4
 

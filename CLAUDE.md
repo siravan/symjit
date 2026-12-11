@@ -244,9 +244,17 @@ per-host baseline (run by hand, not in the test suite).
 - **Never run rustfmt on `lib.rs` or a `mod.rs`**: it recurses into every module (several files are not
   rustfmt-clean). Format single leaf files, or check with `rustfmt --edition 2021 --check <file>`.
 - **Known open defects**: RISC-V `round`/`trunc`/`floor`/`ceiling` go through `fcvt.l.d` (sign of zero lost,
-  wrong for |x| ≥ 2^63, ±inf, NaN); Cephes' `gamma(±0)` is NaN and its `loggamma` is inaccurate near 1 and 2
-  and infinite for subnormal arguments; Symbolica evaluators with `ty="bytecode"` return zeros; malformed
-  evaluator constants panic in `compiler.rs` instead of returning an error; the two `kernels.rs` coef tests
+  wrong for |x| ≥ 2^63, ±inf, NaN; to be fixed with Zfa's `fround.d` in the RVA23 backend, not in the
+  current one); Cephes' `gamma(±0)` is NaN and its `loggamma` is inaccurate near 1 and 2
+  and infinite for subnormal arguments; `Application::load` does not validate its input: a corrupted
+  `.sjb` file can panic, or abort on a huge allocation (a corrupted count); the two `kernels.rs` coef tests
   are ignored (`direct_arena_identity_output(false)` is not implemented).
+- **`Config::default()` reads `symjit.toml`** (or `$SYMJIT_TOML`): inside symjit use `Config::builtin()`
+  for a placeholder configuration (an empty `Mir`/`Builder`, a `mem::take`), so that a configuration
+  passed by the caller is the only one in effect.
+- **The interpreter** (`mir/interpreter.rs`) returns `Result`: recursion runs the program again with the
+  `__Arg` slots as its parameters (`MAX_RECURSION` deep, about 600 bytes of stack per call); `LoadArgs`/
+  `SaveArgs` (compressed programs) are errors. `evaluate*` of an application without machine code
+  (`ty="bytecode"`) interpret (`Application::interpret_rows`).
 - `python/symjit/pyengine` is the obsolete pure-Python backend, and `ty="amd-sse"` (`amd/sse.rs`) is
   obsolete; don't extend either.

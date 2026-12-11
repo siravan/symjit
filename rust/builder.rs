@@ -28,7 +28,8 @@ pub struct Builder {
 
 impl Default for Builder {
     fn default() -> Self {
-        let config = Config::default();
+        // not `Config::default()`, which reads `symjit.toml`
+        let config = Config::builtin();
 
         Builder {
             primary_block: Block::new(config.clone()),

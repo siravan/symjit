@@ -504,7 +504,7 @@ def compile_evaluator(
         * "arm": generates arm aarch64 instructions.
         * "riscv": generates 64-bit RISC-V instructions.
         * "native" (default): selects the correct mode based on the processor.
-        * "bytecode": not supported by the Symbolica bridge.
+        * "bytecode": interprets the program (slow; for testing).
         * "debug": : not supported by the Symbolica bridge.
     backend (default `rust`): should be `rust`.
     dtype (default `float64`): the data type. Possibilities are `float64` and `complex128`.
@@ -654,7 +654,7 @@ def compile_composer(
         * "arm": generates arm aarch64 instructions.
         * "riscv": generates 64-bit RISC-V instructions.
         * "native" (default): selects the correct mode based on the processor.
-        * "bytecode": not supported by the Symbolica bridge.
+        * "bytecode": interprets the program (slow; for testing).
         * "debug": : not supported by the Symbolica bridge.
     backend (default `rust`): should be `rust`.
     dtype (default `float64`): the data type. Possibilities are `float64` and `complex128`.

@@ -2,6 +2,7 @@
 //! the tests): `Mir::exec_instruction` runs the code on an array of registers, the model
 //! memory, the stack and the parameters.
 
+use anyhow::{anyhow, Result};
 use num_complex::Complex;
 use num_traits::identities::Zero;
 
@@ -10,6 +11,11 @@ use super::super::code::Func;
 use super::super::config::SPILL_AREA;
 use super::super::symbol::Loc;
 use super::super::utils::{bool_to_f64, Reg};
+
+/// how deep recursive calls (`@self`, a function of `Defuns::add_self`) may nest in the
+/// interpreter: a deeper call is an error (native kernels have no check). About 600 bytes of
+/// the thread's stack per call: 1024 calls fit in the 2 MB of a spawned thread.
+pub const MAX_RECURSION: usize = 1024;
 
 impl Mir {
     fn get(regs: &[f64], r: Reg) -> f64 {
@@ -177,13 +183,29 @@ impl Mir {
         Self::set(regs, yd, val.im);
     }
 
+    /// Runs the program on the model memory `mem` (outputs), the stack, the registers and the
+    /// parameters. A recursive call (`@self`) runs the program again with the arguments as its
+    /// parameters, as the native kernels do, up to `MAX_RECURSION` deep; an applet is called
+    /// through its compiled kernel. Errors: a program the interpreter cannot run (compressed
+    /// programs: `LoadArgs`, `SaveArgs`), a function that is not defined, or recursion too deep.
     pub fn exec_instruction(
         &self,
         mem: &mut [f64],
         stack: &mut [f64],
         regs: &mut [f64],
         params: &[f64],
-    ) {
+    ) -> Result<()> {
+        self.exec_at_depth(mem, stack, regs, params, 0)
+    }
+
+    fn exec_at_depth(
+        &self,
+        mem: &mut [f64],
+        stack: &mut [f64],
+        regs: &mut [f64],
+        params: &[f64],
+        depth: usize,
+    ) -> Result<()> {
         let mut ip: usize = 0;
         let prog: Vec<Instruction> = self.code.iter().collect();
         let n = prog.len();
@@ -256,18 +278,17 @@ impl Mir {
                 Instruction::LoadConst { dst, idx } => {
                     Self::set(regs, *dst, self.consts[*idx as usize]);
                 }
-                Instruction::LoadArgs { .. } => {
-                    unimplemented!()
+                Instruction::LoadArgs { .. } | Instruction::SaveArgs { .. } => {
+                    return Err(anyhow!(
+                        "the interpreter does not run compressed programs (compress = true)"
+                    ));
                 }
-                Instruction::SaveArgs { .. } => {
-                    unimplemented!()
-                }
-                Instruction::Call { label, num_args: 0 } => {
+                Instruction::Call { label, num_args: 0 } if self.labels.contains_key(label) => {
                     returns.push(ip);
-                    ip = *self.labels.get(label).unwrap() - 1;
+                    ip = self.labels[label] - 1;
                 }
                 Instruction::Call { label, num_args } => {
-                    let f = self.find_op(label).unwrap();
+                    let f = self.find_op(label)?;
                     match &f {
                         Func::Unary(p) => Self::set(regs, Reg::Ret, p(Self::get(regs, Reg::Left))),
                         Func::Binary(p) => Self::set(
@@ -323,7 +344,40 @@ impl Mir {
                             Self::set(regs, Reg::Ret, val.re);
                             Self::set(regs, Reg::Temp, val.im);
                         },
-                        Func::App(..) | Func::Recursive => unimplemented!(),
+                        Func::Recursive => {
+                            if depth >= MAX_RECURSION {
+                                return Err(anyhow!(
+                                    "recursion deeper than {} calls (`{}`)",
+                                    MAX_RECURSION,
+                                    label
+                                ));
+                            }
+                            // as the native kernels: the arguments in the `__Arg` slots are the
+                            // parameters of the call, and its output is the result
+                            let k = if self.config.is_complex() { 2 } else { 1 };
+                            let args = stack[SPILL_AREA..SPILL_AREA + k * *num_args].to_vec();
+                            let mut out = vec![0.0; mem.len().max(2)];
+                            let mut frame = vec![0.0; stack.len()];
+                            let mut r = vec![0.0; regs.len()];
+                            self.exec_at_depth(&mut out, &mut frame, &mut r, &args, depth + 1)?;
+                            Self::set(regs, Reg::Ret, out[0]);
+                            if k == 2 {
+                                Self::set(regs, Reg::Temp, out[1]);
+                            }
+                        }
+                        Func::App(applet) => {
+                            let k = if self.config.is_complex() { 2 } else { 1 };
+                            let args = &stack[SPILL_AREA..SPILL_AREA + k * *num_args];
+                            if applet.compiled.is_none() {
+                                return Err(anyhow!("applet `{}` has no compiled kernel", label));
+                            }
+                            let mut out = vec![0.0; applet.count_obs.max(2)];
+                            applet.evaluate(args, &mut out);
+                            Self::set(regs, Reg::Ret, out[0]);
+                            if k == 2 {
+                                Self::set(regs, Reg::Temp, out[1]);
+                            }
+                        }
                     }
                 }
                 Instruction::Fused { op, dst, a, b, c } => {
@@ -381,5 +435,7 @@ impl Mir {
 
             ip += 1;
         }
+
+        Ok(())
     }
 }

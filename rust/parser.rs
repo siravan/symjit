@@ -33,24 +33,25 @@ impl Tokenizer {
         Tokenizer { buf: s, pos: 0 }
     }
 
+    /// the character at the position, or '\0' at the end of the text
     fn char(&self) -> char {
-        self.buf[self.pos..].chars().next().unwrap()
+        self.buf[self.pos..].chars().next().unwrap_or('\0')
     }
 
+    /// the first character that is not white space, or '\0' at the end of the text (truncated
+    /// text is an error of the parser, not a panic)
     fn head(&mut self) -> char {
-        while self.char().is_whitespace() && !self.eof() {
+        while !self.eof() && self.char().is_whitespace() {
             self.advance();
         }
 
-        if self.eof() {
-            panic!("unexpected EOF")
-        } else {
-            self.char()
-        }
+        self.char()
     }
 
     fn advance(&mut self) {
-        self.pos += self.char().len_utf8();
+        if !self.eof() {
+            self.pos += self.char().len_utf8();
+        }
     }
 
     fn eof(&self) -> bool {
@@ -142,9 +143,12 @@ impl Iterator for Tokenizer {
     type Item = Token;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.eof() {
-            None
-        } else {
+        // white space up to the end of the text
+        if self.head() == '\0' && self.eof() {
+            return None;
+        }
+
+        {
             match self.head() {
                 ',' => {
                     self.advance();
@@ -171,6 +175,10 @@ impl Iterator for Tokenizer {
                     let mut s = String::new();
                     self.advance();
                     while self.head() != '\'' {
+                        if self.eof() {
+                            // an unterminated quoted name
+                            return None;
+                        }
                         s.push(self.head());
                         self.advance();
                     }
@@ -516,9 +524,18 @@ impl Parser {
         let mut v: Vec<ConstType> = Vec::new();
 
         loop {
-            if let Ok(val) = self.parse_const() {
-                v.push(val)
+            // an empty list, or a comma before the bracket
+            if self.lex.head() == ']' {
+                self.next();
+                break;
             }
+
+            // a constant that is not a number (e.g. quoted: '1') is an error: skipping it would
+            // shift the constants after it
+            v.push(
+                self.parse_const()
+                    .map_err(|e| anyhow!("constant {}: {} at {}", v.len(), e, self.pos()))?,
+            );
 
             match self.next() {
                 Some(Token::Comma) => {}
@@ -536,10 +553,6 @@ impl Parser {
         let mut b = 1.0;
         let mut c = 0.0;
         let mut d = 1.0;
-
-        if self.lex.head() == ']' {
-            return Ok(ConstType::Single(0.0));
-        }
 
         let imaginary = |t: Option<Token>| match t {
             Some(Token::Imaginary(x, y)) => Some((x as f64, y as f64)),

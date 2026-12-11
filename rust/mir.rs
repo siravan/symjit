@@ -334,12 +334,25 @@ impl Instruction {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Mir {
     pub code: MirWriter,
     pub consts: Vec<f64>,
     pub labels: HashMap<String, usize>,
     pub config: Config,
+}
+
+/// An empty MIR with the built-in configuration: not `Config::default()`, which reads
+/// `symjit.toml` (`std::mem::take` of a MIR used to read it on every compile).
+impl Default for Mir {
+    fn default() -> Mir {
+        Mir {
+            code: MirWriter::default(),
+            consts: Vec::new(),
+            labels: HashMap::new(),
+            config: Config::builtin(),
+        }
+    }
 }
 
 impl fmt::Debug for Mir {
@@ -1664,21 +1677,31 @@ impl CompiledMir {
     }
 }
 
+impl CompiledMir {
+    /// runs the interpreter; the model memory is NaN if it cannot run the program
+    fn run(&mut self, params: &[f64]) {
+        if self
+            .mir
+            .exec_instruction(&mut self.mem, &mut self.stack, &mut self.regs, params)
+            .is_err()
+        {
+            self.mem.fill(f64::NAN);
+        }
+    }
+}
+
 impl Compiled<f64> for CompiledMir {
     fn exec(&mut self, params: &[f64]) {
-        self.mir
-            .exec_instruction(&mut self.mem, &mut self.stack, &mut self.regs, params);
+        self.run(params);
     }
 
     fn evaluate(&mut self, args: &[f64], outs: &mut [f64]) {
-        self.mir
-            .exec_instruction(&mut self.mem, &mut self.stack, &mut self.regs, args);
+        self.run(args);
         outs.copy_from_slice(&self.mem[0..outs.len()]);
     }
 
     fn evaluate_single(&mut self, args: &[f64]) -> f64 {
-        self.mir
-            .exec_instruction(&mut self.mem, &mut self.stack, &mut self.regs, args);
+        self.run(args);
         self.mem[0]
     }
 
