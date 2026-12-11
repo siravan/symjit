@@ -47,7 +47,7 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
-use super::super::config::Config;
+use super::super::config::{Config, COMPRESSED_ARGS_CAP};
 use super::super::model::Program;
 use super::super::runnable::SavedParts;
 use super::super::symbol::Loc;
@@ -112,9 +112,36 @@ pub fn mir_from_json(value: &Value, config: &Config) -> Result<Mir> {
     let code: Vec<Instruction> = serde_json::from_value(field(value, "code")?.clone())?;
     let consts: Vec<String> = serde_json::from_value(field(value, "consts")?.clone())?;
 
+    // the MIR writer's limits (it asserts them)
+    for (ip, ins) in code.iter().enumerate() {
+        let fits = match ins {
+            Instruction::Call { num_args, .. } => *num_args < 32768,
+            Instruction::LoadArgs { locs, .. } => locs.len() < COMPRESSED_ARGS_CAP,
+            _ => true,
+        };
+        if !fits {
+            return Err(anyhow!("mir: instruction {} has too many arguments", ip));
+        }
+    }
+
     let mut mir = Mir::new(config.clone());
-    for ins in code {
-        mir.push(ins);
+    for ins in code.iter() {
+        mir.push(ins.clone());
+    }
+
+    // what the binary MIR cannot hold (a register above Gen(63), an argument count above 63, ...)
+    // comes back different
+    if mir.code.iter().count() != code.len() {
+        return Err(anyhow!("mir: the code cannot be encoded"));
+    }
+    for (ip, (ins, back)) in code.iter().zip(mir.code.iter()).enumerate() {
+        if serde_json::to_value(ins)? != serde_json::to_value(&back)? {
+            return Err(anyhow!(
+                "mir: instruction {} cannot be encoded: {:?}",
+                ip,
+                ins
+            ));
+        }
     }
     mir.consts = consts
         .iter()

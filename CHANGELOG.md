@@ -61,6 +61,24 @@
   instead of `Config::default()`, which reads `$SYMJIT_TOML` or `./symjit.toml` (every `Composer`
   compile read it, and could print a warning). `Config::default()` still reads the file, and warns
   about an unreadable one once.
+* `Application::load` (and `load_json`, `from_json`, `read_sjb`) checks what it loads instead of
+  trusting it: a corrupt or hand-made file is an error. Before, of 600 randomly corrupted files 60
+  panicked (an undefined label or function, a static register, ...) and 40 aborted the process
+  (a corrupt count allocated tens of gigabytes), and an undecodable MIR instruction silently cut the
+  program short. `.sjb` version 5 files hold the length of their body and end with an FNV-1a checksum,
+  checked before anything is parsed. The MIR is decoded strictly, and `Mir::validate` checks it
+  against its program before compiling: registers, locations inside the memory, stack and
+  parameters, constants, labels (defined once, not one of the generators'), functions and
+  subroutines, argument counts; `Config::check_loaded` bounds the loaded stack limit and argument
+  count. A JSON MIR the binary MIR cannot hold exactly (e.g. `Gen(64)`) is an error. Registers are
+  checked against what the generators address (x86-64 up to xmm31, ARM64 and RISC-V 32), not
+  symjit's allocator: hand-made MIR such as pacrunner's AVX-512 kernels uses more.
+* ARM64 code generation: a pair of values at an odd slot (paired `ldp`/`stp` loads and stores) and
+  a stack frame of 16 MB or more no longer panic (two single instructions; several `sub`s).
+* The bytecode interpreter has every register the MIR can encode (`Gen(0)` to `Gen(63)`); it had
+  16, and a program using more (hand-made MIR) panicked.
+* Huge code pages (`huge`): when the kernel cannot provide them, the code goes to standard pages
+  instead of panicking.
 
 # Version 2.29.4
 

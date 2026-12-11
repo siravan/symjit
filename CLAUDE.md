@@ -95,7 +95,9 @@ new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved f
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
 `lockstep` 256. `measure(...)` keys: `ker-scalar-size`, `ker-simd-size`, `ker-fast-size`, `mir-size`,
 `mir-bytes`, `stack-size`, `async`, `version`. Saved `.sjb` files are version 5 (2.29.5 on: after the
-version, the library that wrote the file, `Application::PRODUCER`, e.g. `symjit 2.29.5` or `symjit-wasm ...`;
+version, the body's length, then the body, then an FNV-1a checksum of everything before it, checked
+before parsing (`fnv1a64`, `write_checked`/`read_checked_body` in `runnable.rs`; symjit-wasm writes the
+same); the body starts with the library that wrote the file, `Application::PRODUCER`, e.g. `symjit 2.29.5` or `symjit-wasm ...`;
 the `Config` adds `opt_ext`, the second, 64-bit option bitmap, empty so far: `opt`'s 32 bits are all used;
 at the end, each called function's kind, `Config::call_kind`, which `load`/`from_json` check against the
 configuration's `Defuns`: a missing function or one of another kind is an error; a version above 5 is
@@ -246,8 +248,7 @@ per-host baseline (run by hand, not in the test suite).
 - **Known open defects**: RISC-V `round`/`trunc`/`floor`/`ceiling` go through `fcvt.l.d` (sign of zero lost,
   wrong for |x| ≥ 2^63, ±inf, NaN; to be fixed with Zfa's `fround.d` in the RVA23 backend, not in the
   current one); Cephes' `gamma(±0)` is NaN and its `loggamma` is inaccurate near 1 and 2
-  and infinite for subnormal arguments; `Application::load` does not validate its input: a corrupted
-  `.sjb` file can panic, or abort on a huge allocation (a corrupted count); the two `kernels.rs` coef tests
+  and infinite for subnormal arguments; the two `kernels.rs` coef tests
   are ignored (`direct_arena_identity_output(false)` is not implemented).
 - **`Config::default()` reads `symjit.toml`** (or `$SYMJIT_TOML`): inside symjit use `Config::builtin()`
   for a placeholder configuration (an empty `Mir`/`Builder`, a `mem::take`), so that a configuration
@@ -256,5 +257,13 @@ per-host baseline (run by hand, not in the test suite).
   `__Arg` slots as its parameters (`MAX_RECURSION` deep, about 600 bytes of stack per call); `LoadArgs`/
   `SaveArgs` (compressed programs) are errors. `evaluate*` of an application without machine code
   (`ty="bytecode"`) interpret (`Application::interpret_rows`).
+- **Loaded MIR is validated** (`rust/mir/validate.rs`, `Mir::validate`, called by `from_parts` and
+  `read_sjb`): the generators trust the MIR they replay. A new instruction, register kind, label the
+  generators define (`GENERATOR_LABELS`, the constant pool's `_const_N_`/`_func_X_`...) or location
+  needs its rule there. Registers are bounded by what the generators address (x86-64 xmm31,
+  ARM64/RISC-V 32-entry `FMAP`), not the allocator's 14: pacrunner splices hand-written AVX-512
+  fragments using xmm16-31, and loads real programs made from `json-complex` (whose MIR defines
+  `@complex_root`); its suite is the real-world check. `tests/load_fuzz.rs` (`SYMJIT_LOAD_FUZZ=30000` for a longer run) corrupts
+  saved files and recomputes their checksum, and must not panic or abort.
 - `python/symjit/pyengine` is the obsolete pure-Python backend, and `ty="amd-sse"` (`amd/sse.rs`) is
   obsolete; don't extend either.

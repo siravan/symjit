@@ -176,7 +176,14 @@ fn save_d_to_mem(a: &mut Assembler, d: u8, base: u8, idx: u32) {
 }
 
 fn load_paired_d_from_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32) {
-    assert!(idx & 1 == 0);
+    // the pair forms below address the pair `idx / 2` (e.g. `idx >> 1`, scaled by the pair's
+    // size), so they need an even slot; an odd one (only in a corrupt or hand-made MIR) takes two
+    // single instructions
+    if idx & 1 != 0 {
+        load_d_from_mem(a, d1, base, idx);
+        load_d_from_mem(a, d2, base, idx + 1);
+        return;
+    }
 
     match idx {
         0..64 => emit(a, arm! {ldp d(d1), d(d2), [x(base), #8*idx]}),
@@ -208,7 +215,14 @@ fn load_paired_d_from_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32)
 }
 
 fn save_paired_d_to_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32) {
-    assert!(idx & 1 == 0);
+    // the pair forms below address the pair `idx / 2` (e.g. `idx >> 1`, scaled by the pair's
+    // size), so they need an even slot; an odd one (only in a corrupt or hand-made MIR) takes two
+    // single instructions
+    if idx & 1 != 0 {
+        save_d_to_mem(a, d1, base, idx);
+        save_d_to_mem(a, d2, base, idx + 1);
+        return;
+    }
 
     match idx {
         0..64 => emit(a, arm! {stp d(d1), d(d2), [x(base), #8*idx]}),
@@ -266,7 +280,14 @@ fn save_q_to_mem(a: &mut Assembler, d: u8, base: u8, idx: u32) {
 }
 
 fn load_paired_q_from_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32) {
-    assert!(idx & 1 == 0);
+    // the pair forms below address the pair `idx / 2` (e.g. `idx >> 1`, scaled by the pair's
+    // size), so they need an even slot; an odd one (only in a corrupt or hand-made MIR) takes two
+    // single instructions
+    if idx & 1 != 0 {
+        load_q_from_mem(a, d1, base, idx);
+        load_q_from_mem(a, d2, base, idx + 1);
+        return;
+    }
 
     match idx {
         0..64 => emit(a, arm! {ldp q(d1), q(d2), [x(base), #16*idx]}),
@@ -298,7 +319,14 @@ fn load_paired_q_from_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32)
 }
 
 fn save_paired_q_to_mem(a: &mut Assembler, d1: u8, d2: u8, base: u8, idx: u32) {
-    assert!(idx & 1 == 0);
+    // the pair forms below address the pair `idx / 2` (e.g. `idx >> 1`, scaled by the pair's
+    // size), so they need an even slot; an odd one (only in a corrupt or hand-made MIR) takes two
+    // single instructions
+    if idx & 1 != 0 {
+        save_q_to_mem(a, d1, base, idx);
+        save_q_to_mem(a, d2, base, idx + 1);
+        return;
+    }
 
     match idx {
         0..64 => emit(a, arm! {stp q(d1), q(d2), [x(base), #16*idx]}),
@@ -509,8 +537,12 @@ fn add_func(a: &mut Assembler, op: &str, f: Func) {
 
 fn sub_stack(a: &mut Assembler, size: u32) {
     emit(a, arm! {sub sp, sp, #size & 0x0fff});
-    if size >> 12 != 0 {
-        emit(a, arm! {sub sp, sp, #size >> 12, lsl #12});
+    // the shifted immediate has 12 bits: a frame of 16 MB or more takes several
+    let mut high = size >> 12;
+    while high != 0 {
+        let k = high.min(0x0fff);
+        emit(a, arm! {sub sp, sp, #k, lsl #12});
+        high -= k;
     }
 }
 

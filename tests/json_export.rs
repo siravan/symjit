@@ -399,3 +399,88 @@ fn config_json_is_exact() -> Result<()> {
     }
     Ok(())
 }
+
+/// Complexified MIR defines the `@complex_root` funclet itself (`Complexifier::root`), and pacrunner
+/// loads real programs made from it: the check of loaded MIR accepts the funclet's labels in a real
+/// program, and refuses them where a generator defines them itself (a complex program that is not
+/// complexified: the fast-complex generators) and twice.
+#[test]
+fn the_complex_root_funclet_of_a_real_program_loads() -> Result<()> {
+    let app = compile_real()?;
+    let mut v: Value = serde_json::from_str(&app.to_json()?)?;
+    let funclet: Value = serde_json::from_str(
+        r#"[{"Call": {"label": "@complex_root", "num_args": 0}},
+            {"Branch": {"label": "@jump_over_complex_root"}},
+            {"Label": {"label": "@complex_root"}},
+            {"Branch": {"label": ".ret"}},
+            {"Label": {"label": "@jump_over_complex_root"}}]"#,
+    )?;
+    let code = v["mir"]["code"].as_array().unwrap().clone();
+    let mut with = funclet.as_array().unwrap().clone();
+    with.extend(code.iter().cloned());
+    v["mir"]["code"] = Value::Array(with.clone());
+    v["mir"]["labels"] = serde_json::json!({});
+    let loaded = Application::from_json(&v.to_string(), &base_config())?;
+    for p in [[1.0, 2.0, 3.0, 4.0], [0.0, -1.5, 2.5, 7.0]] {
+        assert_eq!(
+            loaded.as_applet().evaluate_single::<f64>(&p).to_bits(),
+            app.as_applet().evaluate_single::<f64>(&p).to_bits(),
+            "{p:?}"
+        );
+    }
+
+    // defined twice
+    let mut twice = with.clone();
+    twice.insert(2, funclet[2].clone());
+    v["mir"]["code"] = Value::Array(twice);
+    let e = Application::from_json(&v.to_string(), &base_config()).err();
+    assert!(format!("{e:?}").contains("defined twice"), "{e:?}");
+
+    // a generator's own label, in any program
+    let mut own = with.clone();
+    own.push(serde_json::json!({"Label": {"label": "@epilogue"}}));
+    v["mir"]["code"] = Value::Array(own);
+    let e = Application::from_json(&v.to_string(), &base_config()).err();
+    assert!(format!("{e:?}").contains("reserved"), "{e:?}");
+    Ok(())
+}
+
+/// Hand-made MIR may use more registers than symjit's allocator (pacrunner's AVX-512 kernels use
+/// xmm16-31, `Gen(14)` on): a loaded program's registers are checked against what the generators
+/// can address, not against the allocator's 14, and the interpreter has every register the binary
+/// MIR can encode (it had 16).
+#[test]
+fn registers_beyond_the_allocators_load_and_interpret() -> Result<()> {
+    let app = compile_real()?;
+    let mut v: Value = serde_json::from_str(&app.to_json()?)?;
+    fn shift(x: &mut Value) {
+        match x {
+            Value::Object(o) => {
+                if let Some(Value::Number(n)) = o.get("Gen") {
+                    let k = n.as_u64().unwrap() + 20;
+                    o.insert("Gen".to_string(), Value::from(k));
+                } else {
+                    o.values_mut().for_each(shift);
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(shift),
+            _ => {}
+        }
+    }
+    shift(&mut v["mir"]["code"]);
+    assert!(v["mir"]["code"].to_string().contains("\"Gen\":2"));
+    v["program"]["config"]["ty"] = Value::from("bytecode");
+    let loaded = Application::from_json(&v.to_string(), &base_config())?;
+    for p in [[1.0, 2.0, 3.0, 4.0], [0.0, -1.5, 2.5, 7.0]] {
+        assert_eq!(
+            loaded.evaluate_single::<f64>(&p).to_bits(),
+            app.as_applet().evaluate_single::<f64>(&p).to_bits(),
+            "{p:?}"
+        );
+    }
+    // encodable (below Gen(64)), but beyond what any generator addresses
+    shift(&mut v["mir"]["code"]);
+    let e = Application::from_json(&v.to_string(), &base_config()).err();
+    assert!(format!("{e:?}").contains("register Gen("), "{e:?}");
+    Ok(())
+}

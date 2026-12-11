@@ -927,7 +927,7 @@ impl Application {
 
         for (name, saved) in calls {
             let now = config.call_kind(name);
-            if now == saved {
+            if now == saved && saved != "undefined" {
                 continue;
             }
             return Err(if saved == "builtin" {
@@ -973,6 +973,8 @@ impl Application {
         config: &Config,
     ) -> Result<(Program, HashSet<Loc>, Mir)> {
         let parts = Self::read_parts(stream, config)?;
+        // outside generators (symjit-utils) trust the MIR as symjit's do
+        parts.mir.validate(&parts.prog)?;
         Ok((parts.prog, parts.reals, parts.mir))
     }
 
@@ -981,6 +983,9 @@ impl Application {
     pub fn sjb_producer(stream: &mut impl Read) -> Result<(usize, String)> {
         let version = Self::read_header(stream)?;
         let producer = if version >= 5 {
+            // after the body's length
+            let mut bytes = [0u8; 8];
+            stream.read_exact(&mut bytes)?;
             super::strings::read(stream)?
         } else {
             String::new()
@@ -1076,6 +1081,9 @@ impl Application {
             ));
         }
 
+        // the code generators trust the MIR: a corrupt or hand-made file is refused here
+        mir.validate(&prog)?;
+
         let mut app = Application::with_mir(prog, reals, mir)?;
 
         if mask & 2 != 0 {
@@ -1122,9 +1130,29 @@ impl Application {
     // the parts of a saved application: the program, its reals, its MIR, the mask of its
     // prepared kernels, and (version 5) the library that wrote it and its call table
     fn read_parts(stream: &mut impl Read, config: &Config) -> Result<SavedParts> {
-        let mut bytes: [u8; 8] = [0; 8];
-
         let version = Self::read_header(stream)?;
+
+        if version < 5 {
+            return Self::read_body(stream, config, version);
+        }
+
+        // version 5: the length of the body, the body, and the checksum of everything before it,
+        // checked before the body is parsed
+        let body = read_checked_body(stream, version)?;
+        let mut rest = &body[..];
+        let parts = Self::read_body(&mut rest, config, version)?;
+        if !rest.is_empty() {
+            return Err(anyhow!(
+                "{} bytes after the saved application's calls",
+                rest.len()
+            ));
+        }
+        Ok(parts)
+    }
+
+    // the parts after the header (version 5: the body, without its length and checksum)
+    fn read_body(stream: &mut impl Read, config: &Config, version: usize) -> Result<SavedParts> {
+        let mut bytes: [u8; 8] = [0; 8];
 
         let producer = if version >= 5 {
             super::strings::read(stream)?
@@ -1165,6 +1193,68 @@ impl Application {
             calls,
         })
     }
+}
+
+/// FNV-1a (64 bits) of the bytes of `chunks`, in order: the checksum of saved applications
+/// (version 5), against corruption (not a cryptographic hash)
+pub fn fnv1a64(chunks: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for chunk in chunks {
+        for b in chunk.iter() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+/// the header (magic number, version), the body's length, the body and the checksum of a saved
+/// application (version 5)
+fn write_checked(stream: &mut impl Write, magic: u64, version: u64, body: &[u8]) -> Result<()> {
+    let mut head = Vec::with_capacity(24);
+    head.extend_from_slice(&magic.to_le_bytes());
+    head.extend_from_slice(&version.to_le_bytes());
+    head.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    let sum = fnv1a64(&[&head, body]);
+    stream.write_all(&head)?;
+    stream.write_all(body)?;
+    stream.write_all(&sum.to_le_bytes())?;
+    Ok(())
+}
+
+/// The body of a saved application of version 5, after its header (magic number and version,
+/// already read): its length, the body and the checksum, which must match. The body is read in
+/// chunks, so that a corrupt length fails at the end of the file instead of allocating it.
+fn read_checked_body(stream: &mut impl Read, version: usize) -> Result<Vec<u8>> {
+    let mut bytes = [0u8; 8];
+    stream.read_exact(&mut bytes)?;
+    let len = u64::from_le_bytes(bytes);
+
+    let mut body: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 65536];
+    while (body.len() as u64) < len {
+        let n = (len - body.len() as u64).min(chunk.len() as u64) as usize;
+        stream
+            .read_exact(&mut chunk[..n])
+            .map_err(|_| anyhow!("the saved application is truncated"))?;
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    stream
+        .read_exact(&mut bytes)
+        .map_err(|_| anyhow!("the saved application is truncated (no checksum)"))?;
+    let head: Vec<u8> = [
+        (Application::MAGIC as u64).to_le_bytes(),
+        (version as u64).to_le_bytes(),
+        len.to_le_bytes(),
+    ]
+    .concat();
+    if fnv1a64(&[&head, &body]) != u64::from_le_bytes(bytes) {
+        return Err(anyhow!(
+            "the saved application is corrupt (its checksum does not match)"
+        ));
+    }
+    Ok(body)
 }
 
 fn save_reals(stream: &mut impl Write, reals: &HashSet<Loc>) -> Result<()> {
@@ -1214,24 +1304,26 @@ fn load_reals(stream: &mut impl Read) -> Result<HashSet<Loc>> {
 }
 
 impl Storage for Application {
+    /// Writes the saved application (`.sjb` version 5): the magic number, the version, the
+    /// length of the body, the body (the producer, the program, the prepared kernels, the MIR,
+    /// the reals and the calls) and an FNV-1a checksum of everything before it.
     fn save(&self, stream: &mut impl Write) -> Result<()> {
-        stream.write_all(&Self::MAGIC.to_le_bytes())?;
-        stream.write_all(&Self::SJB_VERSION.to_le_bytes())?;
-        super::strings::write(stream, Self::PRODUCER)?;
+        let mut body: Vec<u8> = Vec::new();
+        super::strings::write(&mut body, Self::PRODUCER)?;
 
-        self.prog.save(stream)?;
-        stream.write_all(&self.prepared_mask().to_le_bytes())?;
-        self.saved_mir().save(stream)?;
-        save_reals(stream, &self.reals)?;
+        self.prog.save(&mut body)?;
+        body.write_all(&self.prepared_mask().to_le_bytes())?;
+        self.saved_mir().save(&mut body)?;
+        save_reals(&mut body, &self.reals)?;
 
         let calls = Self::call_table(&self.prog);
-        stream.write_all(&calls.len().to_le_bytes())?;
+        body.write_all(&calls.len().to_le_bytes())?;
         for (name, kind) in &calls {
-            super::strings::write(stream, name)?;
-            super::strings::write(stream, kind)?;
+            super::strings::write(&mut body, name)?;
+            super::strings::write(&mut body, kind)?;
         }
 
-        Ok(())
+        write_checked(stream, Self::MAGIC as u64, Self::SJB_VERSION as u64, &body)
     }
 
     fn load_with_version(stream: &mut impl Read, config: &Config, _version: usize) -> Result<Self> {

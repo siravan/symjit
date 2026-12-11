@@ -392,8 +392,14 @@ impl Storage for Mir {
         stream.read_exact(&mut bytes)?;
         let num_bytes = usize::from_le_bytes(bytes);
 
-        let mut buf: Vec<u8> = vec![0; num_bytes];
-        stream.read_exact(&mut buf)?;
+        // in chunks: a corrupt length fails at the end of the file instead of allocating it
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 65536];
+        while buf.len() < num_bytes {
+            let n = (num_bytes - buf.len()).min(chunk.len());
+            stream.read_exact(&mut chunk[..n])?;
+            buf.extend_from_slice(&chunk[..n]);
+        }
 
         stream.read_exact(&mut bytes)?;
         let num_consts = usize::from_le_bytes(bytes);
@@ -405,9 +411,19 @@ impl Storage for Mir {
             consts.push(f64::from_le_bytes(bytes));
         }
 
+        // every instruction must decode: the iterator stops at the first one that does not,
+        // which would silently cut the program short
         let mut iter = MirIterator::from_buf(&buf);
         let mut ip = 0;
-        while iter.next().is_some() {
+        while !iter.eof() {
+            let pos = iter.pos;
+            let header = iter.pop()?;
+            let decoded = match header & 0xc0 {
+                UNI_OP => iter.uniop(header),
+                BIN_OP => iter.binop(header),
+                _ => iter.other(header),
+            };
+            decoded.map_err(|e| anyhow!("MIR instruction {} (byte {}): {}", ip, pos, e))?;
             ip += 1;
         }
 
@@ -750,7 +766,7 @@ impl MirIterator {
                 let complex = b & 0x80 != 0;
                 let ultra = b & 0x40 != 0;
                 let num_args = b & 0x3f;
-                let locs: Vec<Loc> = (0..num_args).map(|_| self.loc().unwrap()).collect();
+                let locs: Vec<Loc> = (0..num_args).map(|_| self.loc()).collect::<Result<_>>()?;
                 Ok(Instruction::LoadArgs {
                     locs,
                     complex,

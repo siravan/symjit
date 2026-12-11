@@ -48,8 +48,17 @@ impl<T: Clone + Default> MachineCode<T> {
         // pages are freed when the last of them is dropped, unless `leaky`.
         let mut code = Memory::new(BranchProtection::None, huge, leaky);
 
-        // alignment is set to 4096 to allow for using adrp instruction in arm64
-        let pages: *mut u8 = code.allocate(size, 4096).unwrap();
+        // alignment is set to 4096 to allow for using adrp instruction in arm64; huge pages
+        // (`huge`) may not be available (none reserved, or all in use): then standard pages
+        let pages: *mut u8 = match code.allocate(size, 4096) {
+            Ok(p) => p,
+            Err(_) if huge => {
+                code = Memory::new(BranchProtection::None, false, leaky);
+                code.allocate(size, 4096)
+                    .expect("cannot allocate the pages of the machine code")
+            }
+            Err(e) => panic!("cannot allocate the pages of the machine code: {e:?}"),
+        };
         let v = unsafe { std::slice::from_raw_parts_mut(pages, size) };
         v.copy_from_slice(&machine_code[..]);
 

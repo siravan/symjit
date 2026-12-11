@@ -18,6 +18,7 @@ use super::symbol::Loc;
 use super::utils::{Compiled, CompiledFunc, Reg};
 
 mod interpreter;
+mod validate;
 mod peephole;
 
 pub mod json;
@@ -1666,7 +1667,9 @@ pub struct CompiledMir {
 
 impl CompiledMir {
     pub fn new(mir: Mir, mem: Vec<f64>, stack: Vec<f64>) -> CompiledMir {
-        let regs = vec![0.0; 16];
+        // `Ret`, `Temp` and every register the binary MIR can encode (`Gen(0)` to `Gen(63)`):
+        // hand-made MIR (pacrunner's AVX-512 kernels) uses more than symjit's allocator
+        let regs = vec![0.0; 66];
 
         CompiledMir {
             mir: Rc::new(mir),

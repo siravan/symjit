@@ -135,13 +135,15 @@ fn a_newer_version_is_refused() -> Result<()> {
 
 /// the same file in sjb version 4: no producer and no call table
 fn as_version_4(bytes: &[u8]) -> Vec<u8> {
-    let producer_len = 1 + bytes[16] as usize;
+    // version 5: magic, version, the body's length, the body, the checksum
+    let body = &bytes[24..bytes.len() - 8];
+    let producer_len = 1 + body[0] as usize;
     let mut v4 = Vec::new();
     v4.extend_from_slice(&bytes[..8]);
     v4.extend_from_slice(&4usize.to_le_bytes());
     // the program, without the configuration's extended options (8 bytes after its magic number,
     // options, stack limit and argument count, behind the program's magic number)
-    let prog = &bytes[16 + producer_len..];
+    let prog = &body[producer_len..];
     v4.extend_from_slice(&prog[..48]);
     v4.extend_from_slice(&prog[56..]);
     // the call table, at the end: its count, then (name, kind) strings of one length byte each
