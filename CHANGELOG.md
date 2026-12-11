@@ -26,6 +26,20 @@
   Python's `Composer.log10` and `Expr::log10` use `log10`: `Composer.log10` returned the natural
   logarithm, and a complex `Expr::log10` too.
 * Symbolica's instruction text: unquoted names may contain underscores (`my_fun`).
+* Saved applications (`.sjb` version 5, "symjit-application" JSON format 2) record the library that
+  wrote them (`Application::PRODUCER`, e.g. `symjit 2.29.5`; the WebAssembly library writes
+  `symjit-wasm ...`) and the kind of every function they call (`builtin`, `unary`, `binary`, `sliced`,
+  `applet`, ...). `Application::load` and `from_json` check the calls against the configuration's
+  functions: a function that is not defined, or defined as another kind (a sliced function takes its
+  arguments in memory, a plain one in registers), or a user function where the program was compiled
+  with symjit's own, is an error naming the function and the library that wrote the file. Before, such
+  a file loaded and computed wrong values (e.g. a native save calling Symbolica's functions, loaded by
+  the WebAssembly library), and an undefined function panicked. Version 4 files are checked for
+  undefined functions; a version above 5 is refused ("written by a newer symjit"; before, any version
+  from 3 was read). `Application::sjb_producer` reads a file's version and producer.
+* `Config::opt_ext`: a second option bitmap of 64 bits, for options to come (the 32 bits of `opt` are
+  all used; none is defined yet). Saved in `.sjb` files from version 5 and as `opt_ext` in the JSON
+  and TOML options (written when not 0); older files load with 0.
 
 # Version 2.29.4
 

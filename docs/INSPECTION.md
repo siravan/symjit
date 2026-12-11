@@ -102,7 +102,10 @@ f.dump('f.json', what='json-complex')
 `symjit.mir_json(sjb, what='json-complex')` returns the same text for a saved function (`f.save(...)`;
 its bytes or its file name) without compiling it. The file holds what a saved function holds, so that
 symjit can read it back (in Rust, `Application::from_json`; `Application::to_json` writes it). It names
-its format (`"format": "symjit-application"`, `"format_version": 1`) and the symjit version; `program`
+its format (`"format": "symjit-application"`, `"format_version": 2`), the symjit version and the library
+that wrote it (`producer`, e.g. `"symjit 2.29.5"` or `"symjit-wasm 0.2.1"`); `calls` the kind of each function
+the program calls (`"builtin"`, `"sliced"`, `"binary"`, ...), which loading checks against the defined
+functions (a missing function, or one of another kind, is an error); `program`
 holds the counts (`count_states`, `count_params`, `count_obs`, `count_diffs`, `count_loops`), the
 configuration (`config`, every option as set) and the builder's stack size, constants and function
 table; `prepared` the kernels to prepare on loading; `mir` the instructions (`code`), the constants

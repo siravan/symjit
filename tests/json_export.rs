@@ -139,8 +139,10 @@ fn compile_special() -> Result<Application> {
 /// the fields every file has: the format, its version, symjit's version, the program's counts
 fn check_header(v: &Value, app: &Application, complexified: bool) {
     assert_eq!(v["format"], "symjit-application");
-    assert_eq!(v["format_version"], 1);
+    assert_eq!(v["format_version"], 2);
     assert_eq!(v["symjit_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["producer"], Application::PRODUCER);
+    assert!(v["calls"].is_object());
     assert_eq!(v["mir"]["complexified"], complexified);
     let prog = &v["program"];
     assert_eq!(prog["count_states"], app.count_states);
@@ -339,7 +341,7 @@ fn from_json_refusals() -> Result<()> {
     };
     for (what, text) in [
         ("format", edit(&|v| v["format"] = "symjit-mir".into())),
-        ("version", edit(&|v| v["format_version"] = 2.into())),
+        ("version", edit(&|v| v["format_version"] = 3.into())),
         (
             "constant",
             edit(&|v| v["program"]["builder"]["consts"] = vec!["1.5"].into()),

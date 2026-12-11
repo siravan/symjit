@@ -88,12 +88,19 @@ Config defaults come from `Config::default()` in `rust/config.rs`, overridden by
 directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_simd`, `enable_simd512`, `cse`,
 `fastmath`, `fast_complex`, `compress`, `compact`, `direct`, `stable_math`, `coroutines`, ...) are packed into a
 bit field in `RustyCompiler.__init__` (`engine.py`) that must match the constants at the top of
-`rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit). `ty` strings: `native`, `amd`,
+`rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit;
+new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved from `.sjb` version 5 and as
+`opt_ext` in the JSON/TOML options). `ty` strings: `native`, `amd`,
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
 `lockstep` 256. `measure(...)` keys: `ker-scalar-size`, `ker-simd-size`, `ker-fast-size`, `mir-size`,
-`mir-bytes`, `stack-size`, `async`, `version`. Saved `.sjb` files are version 4 (2.27 on: the `Config`
-holds the stack limit and argument count); version 3 (2.22–2.26, e.g. pyAmpliCol's kernels, symjit
+`mir-bytes`, `stack-size`, `async`, `version`. Saved `.sjb` files are version 5 (2.29.5 on: after the
+version, the library that wrote the file, `Application::PRODUCER`, e.g. `symjit 2.29.5` or `symjit-wasm ...`;
+the `Config` adds `opt_ext`, the second, 64-bit option bitmap, empty so far: `opt`'s 32 bits are all used;
+at the end, each called function's kind, `Config::call_kind`, which `load`/`from_json` check against the
+configuration's `Defuns`: a missing function or one of another kind is an error; a version above 5 is
+refused; `Application::sjb_producer` reads the header). Version 4 (2.27–2.29.4: the `Config`
+holds the stack limit and argument count) is checked for missing functions only; version 3 (2.22–2.26, e.g. pyAmpliCol's kernels, symjit
 2.26.4) has neither, and loads with the defaults since 2.28.1 (`tests/sjb_version3.rs`; before, version-3
 files failed with `invalid magic number (Program)`). `Application::read_sjb` reads one without compiling it.
 

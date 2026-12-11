@@ -64,6 +64,10 @@ pub const DEFAULT_STACK_LIMIT: usize = 1 << 20;
 #[derive(Clone)]
 pub struct Config {
     pub opt: u32,
+    /// The extended options: a second option bitmap, 64 bits, for options added after the 32 bits
+    /// of `opt` ran out (2.29.5; none is defined yet). Saved in `.sjb` files from version 5 and in
+    /// the JSON configuration (`opt_ext`); 0 when loading older files.
+    pub opt_ext: u64,
     pub ty: CompilerType,
     pub df: Option<Arc<Defuns>>,
     pub stack: usize,
@@ -105,6 +109,13 @@ pub struct Options {
     ultra: bool,
     /// the direct arena's destination operation (two bits: 0 to 3)
     direct_arena_operation: u8,
+    /// the extended option bits (`Config::opt_ext`), written when not 0
+    #[serde(skip_serializing_if = "is_zero")]
+    opt_ext: u64,
+}
+
+fn is_zero(x: &u64) -> bool {
+    *x == 0
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -202,6 +213,10 @@ impl std::fmt::Debug for Config {
             write!(f, "debug_lock, ")?;
         }
 
+        if self.opt_ext != 0 {
+            write!(f, "opt_ext = {:#x}, ", self.opt_ext)?;
+        }
+
         write!(
             f,
             "opt_level = {}, stack limit = {}, num_args = {}",
@@ -218,6 +233,7 @@ impl Config {
     pub fn new(ty: CompilerType, opt: u32) -> Result<Config> {
         Ok(Config {
             opt,
+            opt_ext: 0,
             ty,
             df: None,
             stack: DEFAULT_STACK_LIMIT,
@@ -295,6 +311,7 @@ impl Config {
             ));
         }
         config.set_direct_arena_operation(c.options.direct_arena_operation);
+        config.opt_ext = c.options.opt_ext;
 
         config.set_debug_bytecode(c.debug.bytecode);
         config.set_debug_scalar(c.debug.scalar);
@@ -364,6 +381,7 @@ impl Config {
             stable_math: self.stable_math(),
             ultra: self.ultra(),
             direct_arena_operation: self.direct_arena_operation(),
+            opt_ext: self.opt_ext,
         };
 
         let debug: DebugOptions = DebugOptions {
@@ -407,6 +425,7 @@ impl Config {
             stable_math: self.test(STABLE_MATH),
             ultra: self.test(ULTRA),
             direct_arena_operation: self.direct_arena_operation(),
+            opt_ext: self.opt_ext,
         };
 
         let debug = DebugOptions {
@@ -483,6 +502,7 @@ impl Config {
 
         Ok(Config {
             opt,
+            opt_ext: o.opt_ext,
             ty: Self::ty_from_name(&c.ty)?,
             df,
             stack: o.stack_limit,
@@ -511,6 +531,18 @@ impl Config {
 
     fn test(&self, mask: u32) -> bool {
         self.opt & mask != 0
+    }
+
+    /// whether the extended option bits of `mask` (`opt_ext`) are set
+    #[allow(dead_code)]
+    fn test_ext(&self, mask: u64) -> bool {
+        self.opt_ext & mask != 0
+    }
+
+    /// sets or clears the extended option bits of `mask` (`opt_ext`)
+    #[allow(dead_code)]
+    fn set_ext(&mut self, mask: u64, enabled: bool) {
+        self.opt_ext = (self.opt_ext & !mask) | if enabled { mask } else { 0 };
     }
 
     pub fn cross_compiled(&self) -> bool {
@@ -810,6 +842,39 @@ impl Config {
             Some(Func::Slice { .. } | Func::App(_) | Func::Recursive) => false,
             Some(_) => true,
             None => VirtualTable::from_str(op).is_ok() || op.starts_with("composer_"),
+        }
+    }
+
+    /// The kind of function a call of `op` reaches, as saved applications record it (version 5)
+    /// and `Application::load` checks it: `builtin` (symjit's function or operator), the user's
+    /// `unary`, `binary`, `unary_complex`, `binary_complex` (arguments in registers), `sliced`,
+    /// `applet` or `self` (arguments in memory), or `undefined`. A program compiled for one kind
+    /// gives wrong values with another (the arguments are passed differently), and a call of a
+    /// user function that is not defined cannot run.
+    pub fn call_kind(&self, op: &str) -> &'static str {
+        if op == "@self" {
+            return "self";
+        }
+        match self.user_func(op) {
+            Some(Func::Unary(_)) => "unary",
+            Some(Func::Binary(_)) => "binary",
+            Some(Func::UnaryCplx(_)) => "unary_complex",
+            Some(Func::BinaryCplx(_)) => "binary_complex",
+            Some(Func::PairedUnary(_)) => "paired",
+            Some(Func::Slice { .. }) => "sliced",
+            Some(Func::App(_)) => "applet",
+            Some(Func::Recursive) => "self",
+            None => {
+                let builtin = VirtualTable::from_str(op).is_ok()
+                    || (self.is_complex()
+                        && VirtualTable::from_str(&format!("cplx_{}", op)).is_ok())
+                    || is_operator_name(op);
+                if builtin {
+                    "builtin"
+                } else {
+                    "undefined"
+                }
+            }
         }
     }
 
@@ -1421,6 +1486,9 @@ impl Storage for Config {
         let val: usize = self.num_args() as usize;
         stream.write_all(&val.to_le_bytes())?;
 
+        // sjb version 5
+        stream.write_all(&self.opt_ext.to_le_bytes())?;
+
         Ok(())
     }
 
@@ -1449,6 +1517,14 @@ impl Storage for Config {
             (stack, usize::from_le_bytes(bytes) as u32)
         };
 
+        // version 5 (2.29.5 on) adds the extended options
+        let opt_ext = if version >= 5 {
+            stream.read_exact(&mut bytes)?;
+            u64::from_le_bytes(bytes)
+        } else {
+            0
+        };
+
         let ty: CompilerType = match ty {
             0 => CompilerType::Native,
             1 => CompilerType::Amd,
@@ -1463,6 +1539,7 @@ impl Storage for Config {
 
         Ok(Config {
             opt,
+            opt_ext,
             ty,
             df: config.df.clone(),
             stack,

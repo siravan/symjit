@@ -1398,7 +1398,7 @@ impl Mir {
                     if *num_args == 0 {
                         ir.call_funclet(label);
                     } else {
-                        let f = self.find_op(label).unwrap();
+                        let f = self.find_op(label)?;
                         match f {
                             Func::Unary(_)
                             | Func::Binary(_)
