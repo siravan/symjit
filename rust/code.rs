@@ -179,6 +179,7 @@ impl VirtualTable {
             "exp2" => "exp2",
             "ln" => "log",
             "log" => "log10",
+            "log10" => "log10",
             "log1p" => "log1p",
             "log2" => "log2",
             "cbrt" => "cbrt",
@@ -220,6 +221,7 @@ impl VirtualTable {
             "exp" => Func::Unary(Self::exp),
             "ln" => Func::Unary(Self::ln),
             "log" => Func::Unary(Self::log),
+            "log10" => Func::Unary(Self::log),
             "expm1" => Func::Unary(Self::expm1),
             "log1p" => Func::Unary(Self::log1p),
             "exp2" => Func::Unary(Self::exp2),
@@ -262,6 +264,7 @@ impl VirtualTable {
             "cplx_exp" => Func::UnaryCplx(Self::cplx_exp),
             "cplx_ln" => Func::UnaryCplx(Self::cplx_ln),
             "cplx_log" => Func::UnaryCplx(Self::cplx_log),
+            "cplx_log10" => Func::UnaryCplx(Self::cplx_log10),
             // Complex Binary Functions
             "cplx_power" => Func::BinaryCplx(Self::cplx_power),
             "cplx_random" => Func::UnaryCplx(Self::cplx_random),
@@ -659,6 +662,10 @@ impl VirtualTable {
 
     pub extern "C" fn cplx_log(xr: f64, xi: f64, z: &mut Complex<f64>) {
         *z = Complex::new(xr, xi).ln();
+    }
+
+    pub extern "C" fn cplx_log10(xr: f64, xi: f64, z: &mut Complex<f64>) {
+        *z = Complex::new(xr, xi).log10();
     }
 
     pub extern "C" fn cplx_power(xr: f64, xi: f64, z: &mut Complex<f64>) {

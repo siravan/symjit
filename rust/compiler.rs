@@ -6,7 +6,6 @@ use num_complex::Complex;
 
 use super::applet::{recast_as_f64, recast_as_f64_mut};
 use super::builder::Builder;
-use super::code::VirtualTable;
 use super::composer::{Composer, DirectTranslator};
 use super::config::Config;
 use super::expr::Expr;
@@ -1216,6 +1215,8 @@ impl IndirectTranslator {
         is_real: bool,
     ) -> Result<()> {
         let n = args.len();
+        let op = &self.config.composer_fun(op)?;
+        let user = self.config.user_func(op).is_some();
 
         if let Slot::Param(idx) = lhs {
             if is_real {
@@ -1236,10 +1237,10 @@ impl IndirectTranslator {
         }
         let mut args = v;
 
-        // kernel functions (recursive calls, applets) take their arguments in the
-        // `__Arg` slots, not in registers, even when named `composer_*`
-        let by_register = !self.config.is_kernel_func(op)
-            && (VirtualTable::from_str(op).is_ok() || op.starts_with("composer_"));
+        // kernel functions (recursive calls, applets) and sliced functions take their
+        // arguments in the `__Arg` slots, not in registers, even when named `composer_*`
+        // or like a built-in function (a user function shadows it)
+        let by_register = self.config.call_by_register(op);
 
         if by_register {
             if n == 1 {
@@ -1251,10 +1252,10 @@ impl IndirectTranslator {
             } else {
                 return Err(anyhow!("wrong number of arguments to {:?}", op));
             }
-        } else if self.config.is_intrinsic_unary(&Operation::new(op)) && n == 1 {
+        } else if !user && self.config.is_intrinsic_unary(&Operation::new(op)) && n == 1 {
             let rhs = self.unary_node(op, args.remove(0))?;
             self.assign(lhs, rhs)?;
-        } else if self.config.is_intrinsic_binary(&Operation::new(op)) && n == 2 {
+        } else if !user && self.config.is_intrinsic_binary(&Operation::new(op)) && n == 2 {
             let rhs = self.binary_node(op, args.remove(0), args.remove(0))?;
             self.assign(lhs, rhs)?;
         } else {

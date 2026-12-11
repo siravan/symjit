@@ -172,8 +172,14 @@ per-host baseline (run by hand, not in the test suite).
 
 ## Things that bite
 
-- **Logarithm names**: symjit's `ln` is the natural logarithm and the real `log` the decimal one (C's
-  `log10`, `Expr::log10`); the complex `cplx_log` is the natural logarithm.
+- **Logarithm names**: symjit's `ln` is the natural logarithm and `log10` the decimal one. `log` depends
+  on the route: through the `Composer` and Symbolica (`Config::composer_fun`, `symbolica_fun`) it is
+  `ln`; in models (SymPy, CellML JSON, `Expr` trees) a real `log` is the decimal one (`VirtualTable`'s
+  `log`, C's `log10`) and the complex `cplx_log` the natural one.
+- **User functions shadow built-ins**: `Config::user_func` finds the user's function for a call (`op`, or
+  `cplx_<op>` in a complex program), `Config::call_by_register` picks its calling convention by its kind,
+  and `Mir::find_op` looks the user's up first. The builder's `power`/`sign`/`cbrt` rewrites are skipped
+  for a shadowed name. Operators (`config.rs` `UNARY`/`BINARY`) cannot be redefined.
 - **`Reg::Temp`/`Reg::Ret` aliasing**: many generator methods load a constant into `Temp` and then read
   `s1`; if `s1 == Temp` the source is destroyed. Peephole fusions must not fuse when an operand is `Temp`.
   Prefer RIP-relative operand forms (`*_label` assembler methods) over scratch registers.

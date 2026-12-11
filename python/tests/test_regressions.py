@@ -5,6 +5,7 @@ process) and compares it with numpy.
 """
 
 import ctypes
+import math
 import mmap
 import os
 import platform
@@ -124,6 +125,21 @@ class Regressions(unittest.TestCase):
         zc = np.append(ZC, 0j)
         want = np.where(zc == 0, 0, zc / np.where(zc == 0, 1, np.abs(zc)))
         np.testing.assert_allclose(np.ravel(f(zc)), want, rtol=1e-14, atol=0)
+
+    def test_composer_log10_and_log(self):
+        # `Composer.log10` sent `log`, which the `Composer` reads as Symbolica's `log`, the natural
+        # logarithm: log10(7.5) gave 2.0149 (ln 7.5). It sends `log10` now; `log` is natural
+        cp = Composer(1, 3)
+        x = cp.arg(0)
+        cp.assign(cp.out(0), cp.log10(x))
+        cp.assign(cp.out(1), cp.log(x))
+        cp.assign(cp.out(2), cp.function("log", x))
+        for dtype in ("float64", "complex128"):
+            with self.subTest(dtype=dtype):
+                got = compile_composer(cp, dtype=dtype)(7.5)[0]
+                want = [math.log10(7.5), math.log(7.5), math.log(7.5)]
+                for g, w in zip(got, want):
+                    self.assertAlmostEqual(complex(g), w, delta=1e-15)
 
     def test_composer_complex_divide_by_constant(self):
         # x86 fast complex: a constant divisor is loaded into Reg::Temp, which `divide` used as

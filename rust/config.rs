@@ -783,6 +783,58 @@ impl Config {
         }
     }
 
+    /// The user's function (`set_defuns`) a call of `op` reaches, if any: the function
+    /// registered as `op`, or in a complex program the complex one (`add_unary_complex`,
+    /// `add_binary_complex`, stored as `cplx_<op>`). A user function shadows the built-in
+    /// function of the same name (`Mir::find_op` looks the user's up first).
+    pub fn user_func(&self, op: &str) -> Option<&Func> {
+        let df = self.df.as_ref()?;
+        df.funcs.get(op).or_else(|| {
+            if self.is_complex() {
+                df.funcs.get(&format!("cplx_{}", op))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether a call of `op` passes its arguments in registers (the built-in functions and
+    /// the user's plain functions: `add_unary`, `add_binary`, ...) rather than in the `__Arg`
+    /// slots (sliced functions, applets, recursive calls). The user's function decides, if
+    /// there is one, so that it can shadow a built-in function of either kind.
+    pub fn call_by_register(&self, op: &str) -> bool {
+        if op == "@self" {
+            return false;
+        }
+        match self.user_func(op) {
+            Some(Func::Slice { .. } | Func::App(_) | Func::Recursive) => false,
+            Some(_) => true,
+            None => VirtualTable::from_str(op).is_ok() || op.starts_with("composer_"),
+        }
+    }
+
+    /// The name of a function called through the `Composer` (Rust, Symbolica): `log` is the
+    /// natural logarithm there (`ln`), as in Symbolica, unless the user registered a function
+    /// named `log`. (In SymPy and CellML models, a real `log` is the decimal logarithm.) An
+    /// operator of symjit (`abs`, `floor`, `min`, ...) cannot be redefined: calling a user
+    /// function with such a name is an error rather than a silent call of the operator.
+    pub fn composer_fun(&self, op: &str) -> Result<String> {
+        if self.user_func(op).is_some() {
+            let oper = Operation::new(op);
+            if self.is_intrinsic_unary(&oper) || self.is_intrinsic_binary(&oper) {
+                return Err(anyhow!(
+                    "`{}` is an operator of symjit and cannot be redefined by a user function",
+                    op
+                ));
+            }
+            Ok(op.into())
+        } else if op == "log" {
+            Ok("ln".into())
+        } else {
+            Ok(op.into())
+        }
+    }
+
     pub fn is_external_func(&self, op: &str) -> bool {
         if op == "@self" {
             true
@@ -1249,6 +1301,12 @@ const UNARY: &[&str] = &[
     "times_neg_i",
 ];
 
+/// Whether `name` is an operator of symjit (an intrinsic operation, compiled inline): such a
+/// name cannot be given to a user function.
+pub fn is_operator_name(name: &str) -> bool {
+    UNARY.contains(&name) || BINARY.contains(&name)
+}
+
 // the list of intrinsic binary ops, i.e., operations that can be implemented directly in
 // machine code
 const BINARY: &[&str] = &[
@@ -1291,6 +1349,16 @@ impl Config {
     }
 
     pub fn symbolica_fun(&self, fun: &str, is_real: bool) -> String {
+        // a user function shadows the built-in one, under either name
+        if self.user_func(fun).is_some() {
+            return fun.into();
+        }
+        if let Some(op) = fun.strip_prefix("symbolica_") {
+            if self.user_func(op).is_some() {
+                return op.into();
+            }
+        }
+
         if fun == "symbolica_sqrt" {
             if is_real {
                 "real_root".into()

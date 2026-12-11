@@ -400,7 +400,7 @@ class Composer:
         return self.function("ln", arg)
 
     def log10(self, arg: Slot) -> Slot:
-        return self.function("log", arg)
+        return self.function("log10", arg)
 
     def log2(self, arg: Slot) -> Slot:
         return self.function("log2", arg)

@@ -10,7 +10,7 @@ use wide::{f64x2, f64x4};
 type ExternalFunction<T> = Box<dyn Fn(&[T]) -> T + Send + Sync>;
 
 use super::applet::Applet;
-use super::code::{BinaryFunc, BinaryFuncCplx, Func, UnaryFunc, UnaryFuncCplx, VirtualTable};
+use super::code::{BinaryFunc, BinaryFuncCplx, Func, UnaryFunc, UnaryFuncCplx};
 use super::config::SLICE_CAP;
 use super::types::{ElemType, Element};
 
@@ -223,8 +223,13 @@ impl Defuns {
     where
         T: Copy + Sized + Element,
     {
-        if VirtualTable::from_str(name).is_ok() {
-            return Err(anyhow!("cannot redefine function {}.", name));
+        // a user function shadows a built-in function of the same name, but an operator
+        // (`abs`, `floor`, `min`, ...) is compiled inline and cannot be redefined
+        if super::config::is_operator_name(name) {
+            return Err(anyhow!(
+                "`{}` is an operator of symjit and cannot be redefined by a user function",
+                name
+            ));
         }
 
         let ext = Box::new(closure);

@@ -88,7 +88,7 @@ This is a list of operations defined for Composer:
 * Inverse trigonometrical functions: `asin`, `acos`, and `atan`.
 * Hyperbolic functions: `sinh`, `cosh`, `tanh`, `csch`, `sech`, and `coth`.
 * Inverse Hyperbolic functions: `asinh`, `acosh`, and `atanh`.
-* Miscellaneous functions: `min`, `max`, `heaviside`, `cbrt`, `exp`, `exp2`, `log`, `log10`, `log2`, `expm1`, and `log1p`,
+* Miscellaneous functions: `min`, `max`, `heaviside`, `cbrt`, `exp`, `exp2`, `log` (natural), `log10`, `log2`, `expm1`, and `log1p`,
 * Advanced functions: `erf`, `erfc`, `gamma`, and `loggamma`.
 
 ## External Functions

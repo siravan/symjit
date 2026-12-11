@@ -10,6 +10,22 @@
   `f(y, y)` return `f(x, x)`, depending on the variables' names (`[x^b, b^x, x^x, b^b]` at (2, 3) gave
   `[8, 8, 4, 4]`). The call cache's key combined the argument hashes as `h(l) ^ (h(r) + 1)`; a call is
   not commutative, and its key now hashes the arguments in order (`Node::hash_call`).
+* User functions shadow the built-in functions of the same name (`erf`, `gamma`, `tan`, `power`, ...):
+  a call reaches the user's function through every route (`Composer::append_fun`,
+  `append_external_fun`, Symbolica's `fun` and `external_fun`, symjit's own `power` and `cbrt`
+  rewrites). Before, the built-in function was compiled instead, a sliced function under a built-in
+  name was called with the wrong arguments, and `add_sliced_func` refused the name ("cannot redefine
+  function"). Operators (`abs`, `floor`, `min`, ...) cannot be redefined: `add_sliced_func` refuses their
+  names, and calling a user function named like one is an error.
+* A plain user function (`add_unary`, `add_binary`) called through the `Composer` under a name that is
+  not a built-in function (nor `composer_*`) received the call's number and argument count instead of
+  its arguments.
+* `log` through the Rust `Composer` (`append_fun`, `append_external_fun`) is the natural logarithm in
+  real programs too, as in complex ones and in Symbolica's instruction text (it was the decimal one in
+  real programs); `log10` is the decimal logarithm (new, also complex). In SymPy and CellML models a real `log` stays decimal.
+  Python's `Composer.log10` and `Expr::log10` use `log10`: `Composer.log10` returned the natural
+  logarithm, and a complex `Expr::log10` too.
+* Symbolica's instruction text: unquoted names may contain underscores (`my_fun`).
 
 # Version 2.29.4
 

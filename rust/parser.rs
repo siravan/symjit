@@ -180,7 +180,8 @@ impl Iterator for Tokenizer {
                 c if c.is_ascii() => {
                     let mut s = String::from(c);
                     self.advance();
-                    while self.head().is_ascii_alphanumeric() {
+                    // a name may hold underscores (`my_fun`, `symbolica_sin`)
+                    while self.head().is_ascii_alphanumeric() || self.head() == '_' {
                         s.push(self.head());
                         self.advance();
                     }

@@ -90,7 +90,8 @@ impl Builder {
     }
 
     pub fn add_unary(&mut self, op: Operation, arg: Node) -> Result<Node> {
-        if op.as_str() == "sign" {
+        // a user function of the same name is called instead (it shadows the built-in one)
+        if op.as_str() == "sign" && self.config.user_func("sign").is_none() {
             return self.create_sign(arg);
         }
 
@@ -102,7 +103,7 @@ impl Builder {
     }
 
     pub fn add_binary(&mut self, op: Operation, left: Node, right: Node) -> Result<Node> {
-        if op.as_str() == "power" {
+        if op.as_str() == "power" && self.config.user_func("power").is_none() {
             if let Some(val) = right.as_int_const() {
                 if let Some(left) = left.as_const() {
                     return self.create_const(left.powi(val));
@@ -139,7 +140,9 @@ impl Builder {
 
                 match val {
                     0.5 => return self.create_unary(Operation::new("root"), left),
-                    ONE_THIRD => return self.add_unary(Operation::new("cbrt"), left),
+                    ONE_THIRD if self.config.user_func("cbrt").is_none() => {
+                        return self.add_unary(Operation::new("cbrt"), left)
+                    }
                     1.5 => {
                         let arg = self.create_unary(Operation::new("root"), left.clone())?;
                         return self.create_binary(Operation::Times, left, arg);

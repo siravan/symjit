@@ -2,7 +2,6 @@ use anyhow::{anyhow, Result};
 use num_complex::Complex;
 use std::collections::HashSet;
 
-use super::code::VirtualTable;
 use super::config::Config;
 use super::instruction::{BuiltinSymbol, Slot};
 use super::mir::Mir;
@@ -302,12 +301,14 @@ impl DirectTranslator {
         is_real: bool,
     ) -> Result<()> {
         let n = args.len();
+        let op = &self.mir.config.composer_fun(op)?;
+        let user = self.mir.config.user_func(op).is_some();
         self.mark_real(lhs, is_real);
 
-        // kernel functions (recursive calls, applets) take their arguments in the
-        // `__Arg` slots, not in registers, even when named `composer_*`
-        let by_register = !self.mir.config.is_kernel_func(op)
-            && (VirtualTable::from_str(op).is_ok() || op.starts_with("composer_"));
+        // kernel functions (recursive calls, applets) and sliced functions take their
+        // arguments in the `__Arg` slots, not in registers, even when named `composer_*`
+        // or like a built-in function (a user function shadows it)
+        let by_register = self.mir.config.call_by_register(op);
 
         if by_register {
             if n == 1 {
@@ -326,11 +327,11 @@ impl DirectTranslator {
             } else {
                 return Err(anyhow!("wrong number of arguments to {:?}", op));
             }
-        } else if self.mir.config.is_intrinsic_unary(&Operation::new(op)) && n == 1 {
+        } else if !user && self.mir.config.is_intrinsic_unary(&Operation::new(op)) && n == 1 {
             self.load(reg(0), &args[0])?;
             self.compile_unary(op, reg(1), reg(0))?;
             self.save(reg(1), lhs)?;
-        } else if self.mir.config.is_intrinsic_binary(&Operation::new(op)) && n == 2 {
+        } else if !user && self.mir.config.is_intrinsic_binary(&Operation::new(op)) && n == 2 {
             self.load(reg(0), &args[0])?;
             self.load(reg(1), &args[1])?;
             self.compile_binary(op, reg(2), reg(0), reg(1))?;

@@ -54,8 +54,10 @@
 * pow
 * cbrt
 * exp
-* ln
-* log
+* ln (the natural logarithm)
+* log: the natural logarithm through the `Composer` and Symbolica (Rust or Python); the decimal
+  logarithm in real SymPy and CellML models (as before; in complex ones, the natural logarithm)
+* log10 (the decimal logarithm)
 * expm1
 * log1p
 * exp2
@@ -68,5 +70,14 @@
 * Ci
 * Shi
 * Chi
+
+## User functions
+
+A user function (`Defuns`: `add_unary`, `add_binary`, `add_unary_complex`, `add_binary_complex`,
+`add_sliced_func`, `add_applet`) shadows the extrinsic function of the same name: a call of `erf` reaches
+the user's `erf` when there is one, through every route (`Composer::append_fun`, `append_external_fun`,
+Symbolica's `fun` and `external_fun`), and so does symjit's own use of `power` and `cbrt` (`x^2`, `x^(1/3)`).
+The intrinsic operators above cannot be redefined: `add_sliced_func` refuses their names, and calling a
+user function named like one is an error.
 
 
