@@ -355,7 +355,10 @@ impl Block {
     }
 
     pub fn break_call_binary(&mut self, op: Operation, left: Node, right: Node) -> Node {
-        let n = (op.to_string(), left.hashof() ^ (right.hashof() + 1));
+        // The arguments in order: `f(x, y)` and `f(y, x)` are different calls. (The key was
+        // `hash(left) ^ (hash(right) + 1)`, which merged them whenever both hashes were even,
+        // and merged `f(x, x)` with `f(y, y)` half the time.)
+        let n = (op.to_string(), Node::hash_call(&op, &left, &right));
 
         if self.config.cse() {
             if let Some(lhs) = self.calls.get(&n) {

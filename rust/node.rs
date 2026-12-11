@@ -109,6 +109,18 @@ impl Node {
         }
     }
 
+    /// The hash of a call `op(left, right)`: a call is not commutative, so the arguments are
+    /// hashed in order (as `create_binary` does for an operation not in `COMMUTATIVE`). The
+    /// call cache of `Block::break_call_binary` is keyed by it.
+    pub fn hash_call(op: &Operation, left: &Node, right: &Node) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        b"call".hash(&mut hasher);
+        op.hash(&mut hasher);
+        left.hashof().hash(&mut hasher);
+        right.hashof().hash(&mut hasher);
+        hasher.finish()
+    }
+
     pub fn create_binary(
         op: Operation,
         left: Node,

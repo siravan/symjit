@@ -5,6 +5,11 @@
   or ±inf raised a `ValueError`. Such constants are now written in float notation, which the parser
   reads (`1e-28`, `1e999` for inf, `nan`); a fraction whose parts overflow i128 (e.g. a large Symbolica
   rational) is read as the quotient of its correctly rounded parts instead of wrapping around.
+* Common-subexpression elimination (`cse`, on by default and in Symbolica) merged two-argument calls
+  (`power`, `atan2`, ...) with swapped or equal arguments: `f(y, x)` could return `f(x, y)` and
+  `f(y, y)` return `f(x, x)`, depending on the variables' names (`[x^b, b^x, x^x, b^b]` at (2, 3) gave
+  `[8, 8, 4, 4]`). The call cache's key combined the argument hashes as `h(l) ^ (h(r) + 1)`; a call is
+  not commutative, and its key now hashes the arguments in order (`Node::hash_call`).
 
 # Version 2.29.4
 
