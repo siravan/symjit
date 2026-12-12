@@ -1,3 +1,12 @@
+# Version 2.29.6
+
+* New example `examples/ionic/ionic.py` (in `legacy.sh`, real and complex): three cardiac cell models of
+  the ion project (8, 17 and 48 states), saved as `.sjb` and JSON, loaded and checked on their
+  validation points against an independent reference.
+* `python/tests/test_legacy.py` runs the examples with UTF-8 output: on Windows before Python 3.15 an
+  example printing non-ASCII text (`run_mre_gl15.py`'s μ) failed with a `UnicodeEncodeError`, which
+  stopped 2.29.5's wheels from reaching PyPI.
+
 # Version 2.29.5
 
 * `Composer` constants of any magnitude: a constant was written as its exact fraction and read in i128,

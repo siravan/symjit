@@ -54,6 +54,8 @@ call_real "nquad.py"
 call_real "exponential.py"
 call_real "pendulum.py"
 call_real "triple.py"
+call_real "ionic/ionic.py"
+call_complex "ionic/ionic.py"
 
 call_real "symbolica/test_conditionals.py"
 call_real "symbolica/run_pi_newton.py"

@@ -42,13 +42,15 @@ class Legacy(unittest.TestCase):
     def test_examples(self):
         found = cases()
         self.assertTrue(found, "no call lines in legacy.sh")
-        env = dict(os.environ, MPLBACKEND="Agg")
+        # UTF-8 output: examples print non-ASCII (μ), which a piped stdout on Windows (cp1252) cannot encode
+        env = dict(os.environ, MPLBACKEND="Agg", PYTHONIOENCODING="utf-8")
         env["PYTHONPATH"] = os.pathsep.join(p for p in (os.path.abspath(PACKAGE), env.get("PYTHONPATH")) if p)
         for kind, example, args in found:
             with self.subTest(example=example, kind=kind, args=" ".join(args)):
                 with tempfile.TemporaryDirectory() as tmp:
                     p = subprocess.run([sys.executable, os.path.join(os.path.abspath(EXAMPLES), example), *args],
-                                       cwd=tmp, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+                                       cwd=tmp, env=env, capture_output=True, encoding="utf-8",
+                                       errors="replace", timeout=TIMEOUT)
                 missing = re.search(r"No module named '([^'.]+)", p.stderr)
                 if missing and missing.group(1) in OPTIONAL:
                     self.skipTest(f"{example} needs {missing.group(1)}")
