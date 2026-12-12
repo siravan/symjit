@@ -47,3 +47,8 @@ t1 = time.perf_counter_ns()
 print(f"symjit\t{y_f} in {1e-8 * (t1 - t0):.3f} ms")
 print(f"value\t{y_t}")
 # print(f.dumps())
+
+if np.allclose(y_f, y_t):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

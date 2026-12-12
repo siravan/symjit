@@ -275,6 +275,11 @@ if plot_energies:
             f"max deviation of total energy from zero is "
             f"{delta / max_total * 100:.3e} % of max. total energy"
         )
+        if delta / max_total < 0.01:
+            print("<validation passed>")
+        else:
+            print("<validation failed>")
+
     fig, ax = plt.subplots(figsize=(10, 5))
     for i, j in zip(
         (kin_np, pot_np, total_np),
@@ -285,6 +290,7 @@ if plot_energies:
     ax.set_xlabel("time (sec)")
     ax.set_ylabel("energy (Nm)")
     _ = ax.legend()
-    plt.show()
+    # plt.show()
+    plt.savefig("pendulum.png")
 else:
     pass

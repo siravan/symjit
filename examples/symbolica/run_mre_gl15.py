@@ -283,6 +283,13 @@ ret_branch_on = symjit_f.evaluate_complex(input[None, :]).sum()
 print(f"result:   {ret_branch_off}")
 print(f"result:   {ret_branch_on}")
 
+expected = -0.00000000000009060257867451013 + 0.000000000000055495597742500226j
+
 print(
-    f"expected: {(-0.00000000000009060257867451013 + 0.000000000000055495597742500226j)}"
+    f"expected: {expected}"
 )
+
+if np.allclose(ret_branch_off, expected) and np.allclose(ret_branch_on, expected):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

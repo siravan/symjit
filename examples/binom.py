@@ -3,6 +3,7 @@ import util
 args = util.process_argv()
 
 import math
+import numpy as np
 from sympy import symbols
 from symjit import compile_func
 
@@ -25,3 +26,8 @@ x, y = symbols("x y")
 f = compile_func([x, y], binom(x, y, N, K), **args)
 print(f(1, 1), "?=", math.comb(N, K))
 # print(f.dumps())
+
+if np.allclose(f(1, 1), math.comb(N, K)):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

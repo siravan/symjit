@@ -4,6 +4,7 @@ args = util.process_argv()
 
 import math
 
+import numpy as np
 from symjit import compile_func
 from sympy import lambdify, symbols
 
@@ -29,5 +30,13 @@ p = 4 * (4 * arctan_series(x) - arctan_series(y))
 f = compile_func([x, y], p, **args)
 g = lambdify([x, y], p)
 
-print(f(1 / 5, 1 / 239), "?=", g(1 / 5, 1 / 239), "; pi = ", math.pi)
+F = f(1 / 5, 1 / 239)
+G = g(1 / 5, 1 / 239)
+
+print(F, "?=", G, "; pi = ", math.pi)
 # print(f.dumps())
+
+if np.allclose(F, G):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

@@ -2,6 +2,7 @@ import util
 
 args = util.process_argv()
 
+import numpy as np
 from sympy import *
 from symjit import compile_func
 import time
@@ -14,6 +15,8 @@ else:
     x0 = 0.0001
 
 print("depth\tlambdify\trust\t\tdt")
+
+b = True
 
 for i in range(14):
     e = x**2 + x
@@ -35,3 +38,9 @@ for i in range(14):
         l = fl(x0)
 
     print(f"{i}\t{l:.12f}\t{r:.12f}\t{1e-6 * (t1 - t0):.3f}")
+    b = b and np.allclose(l, r)
+
+if b:
+    print("<validation passed>")
+else:
+    print("<validation failed>")

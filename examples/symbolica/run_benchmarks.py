@@ -34,18 +34,22 @@ def run_config(args):
     valid = abs(res_eager - res) < threashold
     msg = "\033[32mpass\033[0m" if valid else "\033[31mfail\033[0m"
     print(f"\t{t_symjit_cfg:7.1f}\t{msg}")
+    return valid
 
 
 def run():
+    b = True
     for use_simd in [False, True]:
         for fast_complex in [False, True]:
                 for compress in [False, True]:
                     for opt_level in [0, 1, 2, 3]:
                         args = {"use_simd": use_simd, "fast_complex": fast_complex, "compress": compress, "opt_level": opt_level}
                         print(args)
-                        run_config(args)
+                        b = b and run_config(args)
+    return b
 
-run()
 
-# args = {"use_simd": False, "fast_complex": True, "compress": True, "opt_level": 1}
-# run_config(args)
+if run():
+    print("<validation passed>")
+else:
+    print("<validation failed>")

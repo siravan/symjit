@@ -77,5 +77,7 @@ print("closed-form determinant:        ", d2)
 print("explicit determinant (real):    ", d3)
 print("closed-form determinant (real): ", d4)
 
-np.testing.assert_allclose(d1, d2, rtol=1e-6)
-print("ok!")
+if np.allclose(d1, d2, rtol=1e-6):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

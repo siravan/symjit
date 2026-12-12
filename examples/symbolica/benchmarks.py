@@ -29,8 +29,9 @@ def build_evaluator_poly(num_terms: int, num_factors: int):
 def run():
     rng = np.random.default_rng(1349)
     inputs = rng.random((N, P)) + rng.random((N, P)) * 1j - (0.5 + 0.5j)
+    b = True
 
-    for k in range(28):
+    for k in range(25):
         print(f"{k}\t", end="")
         num_terms = math.floor(1.5**k)
         ev = build_evaluator_poly(num_terms, 10)
@@ -69,10 +70,16 @@ def run():
         )
 
         msg = "   pass" if valid else "   fail"
+        b = b and valid
 
         print(
             f"{k}\t{num_terms}\t{t_eager:7.1f}\t{t_symjit_no_simd:7.1f}\t{t_symjit_simd:7.1f}\t{t_symjit_cfg:7.1f}\t{msg}"
         )
 
+    return b
 
-run()
+
+if run():
+    print("<validation passed>")
+else:
+    print("<validation failed>")

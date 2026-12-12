@@ -4,6 +4,7 @@ args = util.process_argv()
 
 import math
 
+import numpy as np
 from symjit import compile_func
 from sympy import sqrt, symbols
 
@@ -47,3 +48,8 @@ p, q = f(1 / 2)
 print(p, "?= ", math.pi, "(pi)")
 print(q, "?= ", 2.622057554292119, "(lemniscate constant)")
 # print(f.dumps())
+#
+if np.allclose(p, math.pi) and np.allclose(q, 2.622057554292119):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

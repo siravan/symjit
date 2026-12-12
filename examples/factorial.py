@@ -3,6 +3,7 @@ import util
 args = util.process_argv()
 
 import math
+import numpy as np
 from sympy import symbols, Piecewise
 from symjit import compile_func
 
@@ -22,3 +23,12 @@ f = compile_func([x], p, **args)
 # print(f.dumps())
 
 print(f(18), " ?= ", math.factorial(18))
+
+b = True
+for i in range(20):
+    b = b and np.allclose(f(i), math.factorial(i))
+
+if b:
+    print("<validation passed>")
+else:
+    print("<validation failed>")

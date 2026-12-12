@@ -12,3 +12,8 @@ f = load_func(SJB)
 
 p = f.evaluate_complex(t)
 print(f"symjit = {np.real(p[0][0])}")
+
+if np.allclose(np.real(p[0][0]), math.pi):
+    print("<validation passed>")
+else:
+    print("<validation failed>")

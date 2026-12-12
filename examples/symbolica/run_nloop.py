@@ -36,9 +36,21 @@ t_start = time.time()
 for _ in range(N_SAMPLES):
     symjit_f.evaluate_complex(samples[None, :])
 print(f"Symjit evaluation: {((time.time() - t_start) * 1000.0 / N_SAMPLES):.3f} ms")
-print(symjit_f.evaluate_complex(samples[None, :]).sum())
+res = symjit_f.evaluate_complex(samples[None, :]).sum()
+print(res)
 
 g = load_func(f"loop.sjb")
 
 print(g.evaluate_complex(samples[None, :]).sum())
 os.remove(f"loop.sjb")
+
+expected = [
+    0.02493713715178797+0.04678416407121709j,
+    -0.039587568128802986-0.018990379050549372j,
+    -0.0009133424123497515-0.0009430622162197397j
+]
+
+if np.allclose(res, expected[int(sys.argv[1]) - 1]):
+    print("<validation passed>")
+else:
+    print("<validation failed>")
