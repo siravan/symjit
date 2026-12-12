@@ -1,4 +1,10 @@
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${BASH_VERSION:-}" ]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+elif [ -n "${ZSH_VERSION:-}" ]; then
+  SCRIPT_DIR="${${(%):-%x}:A:h}"
+else
+  SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" >/dev/null 2>&1 && pwd)"
+fi
 
 function call_real() {
     if python "$SCRIPT_DIR/$1" | grep -q "<validation passed>"; then
