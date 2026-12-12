@@ -82,7 +82,9 @@ permit" otherwise).
 `test_fuzz.py` (random expressions × ~10 option sets against numpy; `SYMJIT_FUZZ_VERBOSE=1` prints each case,
 needed to find a process-aborting panic), `test_composer_fuzz.py` (the `Composer` interface against a numpy
 interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` (ulp errors against mpmath),
-`test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`.
+`test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_legacy.py`
+(runs every example listed in `examples/legacy.sh`, each in its own process, and expects
+`<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped).
 
 Config defaults come from `Config::default()` in `rust/config.rs`, overridden by a `symjit.toml` in the working
 directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_simd`, `enable_simd512`, `cse`,

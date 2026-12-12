@@ -43,9 +43,9 @@
 * Symbolica's instruction text (`Compiler::translate`): truncated text is an error instead of a panic
   ("unexpected EOF", `Option::unwrap`); a constant that is not a number (e.g. quoted, `'1'`) is an
   error instead of being skipped, which shifted the constants after it; an empty constant list no
-  longer holds a constant 0; a constant index past the constants (both translators) or a parameter
-  index past the declared count (`num_params`, `set_num_params`) is an error instead of a panic or a
-  read past the caller's parameters.
+  longer holds a constant 0; a constant index past the constants (both translators) is an error
+  instead of a panic. `num_params` (`set_num_params`, Python's `compile_evaluator(.., num_params=1)`)
+  stays the least number of parameters: a program using more compiles, with room for all of them.
 * `ty = "bytecode"`: `evaluate`, `evaluate_single` and `evaluate_matrix` (Symbolica evaluators,
   `compile_evaluator` and `compile_composer` in Python) run the interpreter; before, they ran machine
   code only and left the outputs as they were (zeros in Python). The interpreter runs recursive

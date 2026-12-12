@@ -51,7 +51,7 @@ fn truncated_text_is_an_error() {
 }
 
 #[test]
-fn bad_constants_and_parameters_are_errors() {
+fn bad_constants_are_errors() {
     let add =
         |args: &str, consts: &str| format!("([('add', ('out', 0), [{args}], 0)], 0, [{consts}])");
     for (text, message) in [
@@ -70,10 +70,6 @@ fn bad_constants_and_parameters_are_errors() {
         (
             add("('param', 0), ('const', 1)", "1, '2'"),
             "constant 1: expects a number",
-        ),
-        (
-            add("('param', 2), ('param', 0)", ""),
-            "parameter 2 is used, but there are 2",
         ),
     ] {
         for direct in [false, true] {
@@ -95,6 +91,25 @@ fn bad_constants_and_parameters_are_errors() {
     let mut outs = [f64::NAN];
     app.evaluate(&[2.0], &mut outs);
     assert_eq!(outs[0], 3.5);
+}
+
+#[test]
+fn num_params_is_a_minimum() {
+    // `num_params` (Python's `compile_evaluator(.., num_params=1)`, the default for instruction
+    // text) is the least number of parameters, not the most: a program using more compiles
+    for direct in [false, true] {
+        let mut c = config(false, None);
+        c.set_direct(direct);
+        let app = translate(
+            "([('add', ('out', 0), [('param', 2), ('param', 0)], 0)], 0, [])",
+            1,
+            c,
+        )
+        .unwrap();
+        let mut outs = [f64::NAN];
+        app.evaluate(&[1.0, 10.0, 100.0], &mut outs);
+        assert_eq!(outs[0], 101.0, "direct {direct}");
+    }
 }
 
 extern "C" fn plus(x: f64, y: f64) -> f64 {

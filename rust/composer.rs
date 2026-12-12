@@ -592,18 +592,6 @@ impl Composer for DirectTranslator {
             self.mir.save_mem(reg(0), (k * i) as u32);
         }
 
-        // a parameter past the declared count (`set_num_params`, the count passed to
-        // `Compiler::translate`) would read past the caller's array
-        /*
-        if self.num_params > 0 && self.count_params > self.num_params {
-            return Err(anyhow!(
-                "parameter {} is used, but there are {} parameters",
-                self.count_params - 1,
-                self.num_params
-            ));
-        }
-        */
-
         let mut prog: Program = self.prog.clone();
 
         prog.count_params = k * self.count_params.max(self.num_params);

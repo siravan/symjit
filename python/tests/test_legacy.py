@@ -1,0 +1,60 @@
+"""The examples listed in `examples/legacy.sh`, each in its own process.
+
+`legacy.sh` is the list: every `call_real`, `call_complex` and `call_param` line becomes a sub-test that
+runs the example with this interpreter (`--dtype=complex128` for `call_complex`, the extra argument for
+`call_param`) and expects `<validation passed>` in its output. An example that needs a package missing
+here (`symbolica`, `matplotlib`, `scipy`) is skipped. The examples run in a temporary directory (some
+write files) and import the package from `SYMJIT_PYTHON_PATH`, else `python/`.
+
+    python -m unittest python/tests/test_legacy.py -v
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PACKAGE = os.environ.get("SYMJIT_PYTHON_PATH", os.path.join(HERE, ".."))
+EXAMPLES = os.path.join(HERE, "..", "..", "examples")
+SCRIPT = os.path.join(EXAMPLES, "legacy.sh")
+OPTIONAL = ("symbolica", "matplotlib", "scipy")
+TIMEOUT = int(os.environ.get("SYMJIT_LEGACY_TIMEOUT", "1800"))
+
+
+def cases():
+    """(kind, example, extra arguments) for each call line of legacy.sh"""
+    out = []
+    with open(SCRIPT, encoding="utf-8") as fd:
+        for line in fd:
+            m = re.match(r'\s*call_(real|complex|param)\s+"([^"]+)"\s*(.*?)\s*$', line)
+            if m:
+                kind, example, extra = m.groups()
+                args = ["--dtype=complex128"] if kind == "complex" else extra.split()
+                out.append((kind, example, args))
+    return out
+
+
+@unittest.skipUnless(os.path.exists(SCRIPT), "examples/legacy.sh is not here")
+class Legacy(unittest.TestCase):
+    def test_examples(self):
+        found = cases()
+        self.assertTrue(found, "no call lines in legacy.sh")
+        env = dict(os.environ, MPLBACKEND="Agg")
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (os.path.abspath(PACKAGE), env.get("PYTHONPATH")) if p)
+        for kind, example, args in found:
+            with self.subTest(example=example, kind=kind, args=" ".join(args)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    p = subprocess.run([sys.executable, os.path.join(os.path.abspath(EXAMPLES), example), *args],
+                                       cwd=tmp, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+                missing = re.search(r"No module named '([^'.]+)", p.stderr)
+                if missing and missing.group(1) in OPTIONAL:
+                    self.skipTest(f"{example} needs {missing.group(1)}")
+                self.assertIn("<validation passed>", p.stdout,
+                              f"exit {p.returncode}\n{p.stdout[-1500:]}\n{p.stderr[-1500:]}")
+
+
+if __name__ == "__main__":
+    unittest.main()

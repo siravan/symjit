@@ -1109,18 +1109,6 @@ impl IndirectTranslator {
             }
         }
 
-        // a parameter past the declared count (`set_num_params`, the count passed to
-        // `Compiler::translate`) would read past the caller's array
-        /*
-        if self.num_params > 0 && self.count_params > self.num_params {
-            return Err(anyhow!(
-                "parameter {} is used, but there are {} parameters",
-                self.count_params - 1,
-                self.num_params
-            ));
-        }
-        */
-
         // Important! Outs are cached and should be written to final outputs.
         let base = if self.arena_mode {
             self.count_params.max(self.num_params)
