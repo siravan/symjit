@@ -10,8 +10,7 @@ this writes, into models/:
     <name>.validation.json                     the validation points of the ION-B file
 
 The kernel is ion's SymjitEvaluator: a Composer program whose arguments are the states, the time and the
-stimulus current I_stim, and whose outputs are dy/dt in the order of the states. symjit has expm1 for real
-numbers only, so the complex files compute expm1(x) as exp(x) - 1. The validation points
+stimulus current I_stim, and whose outputs are dy/dt in the order of the states. The validation points
 hold the arguments and the ION-B file's reference dy/dt (computed by ion's own evaluator), with the
 file's tolerance and scales.
 """
@@ -24,24 +23,6 @@ MODELS = [
     "tentusscher_noble_noble_panfilov_2004",    # 17 states, 110 rows: gates and calcium handling
     "ohara_rudy_cipa_v1_2017",                  # 48 states, 581 rows: Markov chains (IKr), CaMK
 ]
-
-
-def complex_evaluator(B):
-    """SymjitEvaluator whose Composer program computes expm1(x) as exp(x) - 1 (no complex expm1 in symjit)"""
-    import numpy as np
-    from ion.symjit_backend import Sym, SymjitEvaluator
-    from symjit import Composer
-
-    def expm1_by_exp(cp, x):
-        return cp.fsub(cp.exp(x), cp.constant(1.0))
-
-    Composer.expm1_by_exp = expm1_by_exp
-    saved = Sym.UNARY[np.expm1]
-    Sym.UNARY[np.expm1] = "expm1_by_exp"
-    try:
-        return SymjitEvaluator(B)
-    finally:
-        Sym.UNARY[np.expm1] = saved
 
 
 def main(repo):
@@ -63,7 +44,7 @@ def main(repo):
         base = os.path.join(out, name)
         f.save(base + ".sjb", dtype="float64")
         f.dump(base + ".json", what="json", dtype="float64")
-        g = compile_composer(complex_evaluator(B).composer, dtype="complex128")
+        g = compile_composer(E.composer, dtype="complex128")
         g.save(base + ".complex.sjb", dtype="complex128")
         g.dump(base + ".complex.json", what="json", dtype="complex128")
 

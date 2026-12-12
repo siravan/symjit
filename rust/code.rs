@@ -263,6 +263,8 @@ impl VirtualTable {
             "cplx_cbrt" => Func::UnaryCplx(Self::cplx_cbrt),
             "cplx_exp" => Func::UnaryCplx(Self::cplx_exp),
             "cplx_ln" => Func::UnaryCplx(Self::cplx_ln),
+            "cplx_expm1" => Func::UnaryCplx(Self::cplx_expm1),
+            "cplx_log1p" => Func::UnaryCplx(Self::cplx_log1p),
             "cplx_log" => Func::UnaryCplx(Self::cplx_log),
             "cplx_log10" => Func::UnaryCplx(Self::cplx_log10),
             // Complex Binary Functions
@@ -660,6 +662,47 @@ impl VirtualTable {
 
     pub extern "C" fn cplx_ln(xr: f64, xi: f64, z: &mut Complex<f64>) {
         *z = Complex::new(xr, xi).ln();
+    }
+
+    /// e^z - 1, accurate for small |z| (exp(z) - 1 cancels): with z = x + iy,
+    /// re = expm1(x) cos y - 2 sin²(y/2) (as cos y - 1 = -2 sin²(y/2)), im = e^x sin y;
+    /// a real z (y = ±0) gives (expm1(x), y)
+    pub extern "C" fn cplx_expm1(xr: f64, xi: f64, z: &mut Complex<f64>) {
+        *z = Self::expm1_complex(Complex::new(xr, xi));
+    }
+
+    pub fn expm1_complex(z: Complex<f64>) -> Complex<f64> {
+        let (x, y) = (z.re, z.im);
+        if y == 0.0 {
+            return Complex::new(x.exp_m1(), y);
+        }
+        if !x.is_finite() || !y.is_finite() {
+            // infinities and NaNs as exp(z) - 1
+            let e = z.exp();
+            return Complex::new(e.re - 1.0, e.im);
+        }
+        let (s, c) = y.sin_cos();
+        let h = (0.5 * y).sin();
+        Complex::new(x.exp_m1() * c - 2.0 * h * h, x.exp() * s)
+    }
+
+    /// ln(1 + z), accurate for small |z| (ln(1 + z) loses z's low bits): for |x|, |y| < 0.5,
+    /// re = log1p(x (2 + x) + y²) / 2 (|1 + z|² - 1 without rounding 1 + x), im = atan2(y, 1 + x);
+    /// a real z > -1 with y = ±0 gives (log1p(x), y)
+    pub extern "C" fn cplx_log1p(xr: f64, xi: f64, z: &mut Complex<f64>) {
+        *z = Self::log1p_complex(Complex::new(xr, xi));
+    }
+
+    pub fn log1p_complex(z: Complex<f64>) -> Complex<f64> {
+        let (x, y) = (z.re, z.im);
+        if y == 0.0 && x >= -1.0 {
+            return Complex::new(x.ln_1p(), y);
+        }
+        if x.abs() < 0.5 && y.abs() < 0.5 {
+            Complex::new(0.5 * (x * (2.0 + x) + y * y).ln_1p(), y.atan2(1.0 + x))
+        } else {
+            (Complex::new(1.0, 0.0) + z).ln()
+        }
     }
 
     pub extern "C" fn cplx_log(xr: f64, xi: f64, z: &mut Complex<f64>) {

@@ -1,3 +1,10 @@
+# Unreleased
+
+* Complex `expm1` and `log1p` (`cplx_expm1`, `cplx_log1p`): a complex program calling them failed to
+  compile ("op_code cplx_expm1 is not found"). They are accurate for small |z| (re expm1 =
+  expm1(x) cos y - 2 sin²(y/2); re log1p = log1p(x (2 + x) + y²) / 2), within 2·2^-52 of mpmath in
+  `python/tests/test_complex_expm1_log1p.py`. `docs/FUNCTIONS.md` lists the functions that stay real only.
+
 # Version 2.29.6
 
 * New example `examples/ionic/ionic.py` (in `legacy.sh`, real and complex): three cardiac cell models of
