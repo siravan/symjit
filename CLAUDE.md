@@ -33,7 +33,7 @@ Build with `--lib`, or the `profiler` bin (`profile/profiler.rs`, a Samply drive
 `3loop_instructions_2.txt` from the working directory) is built too. Cargo features: `async` (**default**,
 the lockstep/coroutine evaluation, `rust/lockstep.rs`, corosensei), `sympy` (**default**, the C interface the
 Python package calls, `rust/sympy.rs`; without it the library has only the Rust API), `symbolica`, `libm`
-(links the C library's complex functions instead of num_complex's formulas), `selinux-fix`, `disasm` (the
+(links the C library's complex functions instead of num_complex's formulas), `disasm` (the
 disassembler, `rust/disasm/`: `Application::disassemble`, `dump(.., "asm-<kernel>" | "listing-<kernel>")`;
 enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds `tests/disasm.rs` and the
 decoder tables, regenerated from the encoding tests by `rust/disasm/gen_tests.py`).
