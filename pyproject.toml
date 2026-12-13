@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "symjit"
-version = "2.29.7"
+version = "2.30.0"
 description = "A lightweight just-in-time (JIT) compiler that translates SymPy and Symbolica expressions into machine code"
 readme = "README.md"
 license = "MIT"
@@ -29,7 +29,7 @@ target = "symjit._lib"   # The last part of the name (e.g. "_lib") has to match 
                              # but you can add a prefix to nest it inside of a Python package.
 path = "Cargo.toml"
 binding = "NoBinding"
-features = []
+features = ["disasm"]   # dump(.., "asm-<kernel>" | "listing-<kernel>"): the disassembler (rust/disasm/)
 debug = false
 
 [tool.cibuildwheel]

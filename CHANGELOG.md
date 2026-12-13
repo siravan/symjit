@@ -1,3 +1,16 @@
+# Version 2.30.0
+
+* A disassembler for symjit's machine code (`rust/disasm/`, cargo feature `disasm`, on in the PyPI
+  wheels; it was symjit-utils' `sjb2asm`): `Application::disassemble(kernel, asm)` and
+  `dump(name, "asm-<kernel>" | "listing-<kernel>")` (kernel `scalar`, `simd` or `fast`) give a kernel
+  of x86-64, AArch64 or RISC-V as assembler input that GNU `as` assembles back to the same bytes, or as
+  a listing with offsets and bytes; labels, label references and constants are named. In Python,
+  `disassemble(f, tool="symjit")` and `disassemble(f, asm=True)`; `tool="auto"` falls back to it when
+  neither objdump nor capstone can read the target. The decoders' tests are generated from the
+  encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34 kernels back
+  to their bytes. Without the feature symjit is unchanged (the decoders only read finished code);
+  with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
+
 # Version 2.29.7
 
 * Complex `expm1` and `log1p` (`cplx_expm1`, `cplx_log1p`): a complex program calling them failed to

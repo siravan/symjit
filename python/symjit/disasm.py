@@ -236,20 +236,44 @@ def _format_data(data, code_end, size):
     return lines
 
 
-def disassembly(f, kernel="scalar", tool="auto", show_data=False):
+def _builtin(compiler, kernel, asm):
+    """symjit's own disassembler (the Rust library's `disasm` feature): `dump(.., "asm-<kernel>")`
+    or `dump(.., "listing-<kernel>")`"""
+    fd, path = tempfile.mkstemp(suffix=".s")
+    os.close(fd)
+    try:
+        try:
+            compiler.dump(path, f"{'asm' if asm else 'listing'}-{kernel}")
+        except ValueError:
+            raise RuntimeError(
+                f"the built-in disassembler cannot list the {kernel} kernel: it is not available, or this "
+                "symjit was built without the disassembler (cargo feature `disasm`)"
+            ) from None
+        with open(path, encoding="utf8") as fd:
+            return fd.read()
+    finally:
+        os.remove(path)
+
+
+def disassembly(f, kernel="scalar", tool="auto", show_data=False, asm=False):
     """Returns the disassembled machine code of a compiled Symjit function as a string.
 
     See `disassemble` for the parameters.
     """
     if kernel not in KERNELS:
         raise ValueError(f"kernel should be one of {KERNELS}, not `{kernel}`")
-    if tool not in ("auto", "objdump", "capstone"):
-        raise ValueError("tool should be `auto`, `objdump`, or `capstone`")
+    if tool not in ("auto", "objdump", "capstone", "symjit"):
+        raise ValueError("tool should be `auto`, `objdump`, `capstone`, or `symjit`")
+    if asm and tool not in ("auto", "symjit"):
+        raise ValueError("asm=True needs the built-in disassembler (tool `symjit`)")
 
     compiler = _compiler_of(f)
 
     if kernel == "bytecode":
         return _machine_code(compiler, "bytecode").decode("utf8", errors="replace")
+
+    if tool == "symjit" or asm:
+        return _builtin(compiler, kernel, asm)
 
     arch = _architecture(compiler.ty)
     code = _machine_code(compiler, kernel)
@@ -267,6 +291,11 @@ def disassembly(f, kernel="scalar", tool="auto", show_data=False):
     if records is None:
         records, used = _run_capstone(arch, code), "capstone"
         if records is None:
+            if tool == "auto":
+                try:
+                    return _builtin(compiler, kernel, False)
+                except RuntimeError:
+                    pass
             raise RuntimeError(
                 f"cannot disassemble {arch} code: install binutils objdump with {arch} support "
                 "or the `capstone` Python package (`pip install capstone`)"
@@ -288,7 +317,7 @@ def disassembly(f, kernel="scalar", tool="auto", show_data=False):
     return "\n".join(out)
 
 
-def disassemble(f, kernel="scalar", tool="auto", show_data=False, file=None):
+def disassemble(f, kernel="scalar", tool="auto", show_data=False, file=None, asm=False):
     """Prints the disassembled machine code of a compiled Symjit function.
 
     Parameters
@@ -301,8 +330,12 @@ def disassemble(f, kernel="scalar", tool="auto", show_data=False, file=None):
         * "fast": the fast (packed complex) kernel, if the function has one.
         * "bytecode": prints the intermediate bytecode instead of machine code.
     tool (default `auto`): the disassembler. `objdump` uses the GNU binutils objdump,
-        `capstone` uses the Python capstone package, and `auto` prefers objdump when
-        it supports the target architecture and falls back to capstone.
+        `capstone` uses the Python capstone package, `symjit` uses symjit's own disassembler
+        (built into the PyPI wheels; the Rust library's cargo feature `disasm`), which names
+        the assembler's labels and lists the constants, and `auto` prefers objdump when it
+        supports the target architecture, then capstone, then symjit's own.
+    asm (default `False`): with symjit's own disassembler, the kernel as assembler input
+        (GNU `as`, Intel syntax on x86-64) that assembles back to the same bytes.
     show_data (default `False`): also lists the constant pool that follows the code.
     file (default `None`): the stream to print to (`sys.stdout` if `None`).
 
@@ -315,4 +348,4 @@ def disassemble(f, kernel="scalar", tool="auto", show_data=False, file=None):
     >>> f = compile_func([x, y], [x * y + 1.0])
     >>> disassemble(f, "simd")
     """
-    print(disassembly(f, kernel=kernel, tool=tool, show_data=show_data), file=file or sys.stdout)
+    print(disassembly(f, kernel=kernel, tool=tool, show_data=show_data, asm=asm), file=file or sys.stdout)

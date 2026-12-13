@@ -13,7 +13,9 @@ import io
 import os
 import platform
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -55,6 +57,18 @@ LINE = re.compile(r"^\s*([0-9a-f]+):  ((?:[0-9a-f]{2} ?)+)")
 
 def compile_sample(**kwargs):
     return compile_func([x, y], [x * y + 3.5, sin(x)], **kwargs)
+
+
+def _has_builtin():
+    """whether this symjit has its own disassembler (cargo feature `disasm`)"""
+    try:
+        disassembly(compile_sample(), tool="symjit")
+        return True
+    except RuntimeError:
+        return False
+
+
+HAS_BUILTIN = _has_builtin()
 
 
 def raw_kernel(f, kernel):
@@ -331,9 +345,68 @@ class MissingToolsTests(unittest.TestCase):
         f = compile_sample(ty="riscv")
         with mock.patch.object(disasm, "_find_objdump", return_value=None), mock.patch.object(
             disasm, "_run_capstone", return_value=None
-        ):
+        ), mock.patch.object(disasm, "_builtin", side_effect=RuntimeError("none")):
             with self.assertRaisesRegex(RuntimeError, "install binutils objdump"):
                 disassemble(f)
+
+    @unittest.skipUnless(HAS_BUILTIN, "symjit built without its disassembler (cargo feature `disasm`)")
+    def test_auto_falls_back_to_the_builtin(self):
+        f = compile_sample(ty="riscv")
+        with mock.patch.object(disasm, "_find_objdump", return_value=None), mock.patch.object(
+            disasm, "_run_capstone", return_value=None
+        ):
+            self.assertIn("symjit scalar kernel, riscv64", disassembly(f))
+
+
+@unittest.skipUnless(HAS_BUILTIN, "symjit built without its disassembler (cargo feature `disasm`)")
+class BuiltinTests(unittest.TestCase):
+    """symjit's own disassembler (tool `symjit`; the Rust library's cargo feature `disasm`)"""
+
+    def test_listing_of_each_kernel(self):
+        f = compile_sample()
+        for kernel in ("scalar", "simd"):
+            text = disassembly(f, kernel, tool="symjit")
+            self.assertIn(f"symjit {kernel} kernel", text)
+            self.assertIn("@data:", text)
+
+    def test_foreign_architectures(self):
+        for ty, arch in (("arm", "aarch64"), ("riscv", "riscv64"), ("amd", "x86_64")):
+            text = disassembly(compile_sample(ty=ty), tool="symjit", asm=True)
+            self.assertIn(f"symjit scalar kernel, {arch}", text)
+            self.assertIn("\t.globl symjit_scalar\n", text)
+
+    def test_asm_needs_the_builtin(self):
+        with self.assertRaisesRegex(ValueError, "asm=True"):
+            disassembly(compile_sample(), tool="objdump", asm=True)
+
+    def test_dumps_is_text(self):
+        text = compile_sample().compiler.dumps("asm-scalar")
+        self.assertIsInstance(text, str)
+        self.assertIn(".intel_syntax" if platform.machine().lower() in ("x86_64", "amd64") else "symjit_scalar", text)
+
+    def test_unavailable_kernel(self):
+        with self.assertRaises(RuntimeError):
+            disassembly(compile_sample(ty="riscv"), "simd", tool="symjit")
+
+    @unittest.skipUnless(
+        platform.system() == "Linux"
+        and platform.machine().lower() in ("x86_64", "amd64")
+        and all(shutil.which(t) for t in ("as", "ld", "objcopy")),
+        "needs Linux x86-64 binutils",
+    )
+    def test_asm_assembles_to_the_kernel(self):
+        f = compile_sample()
+        for kernel in ("scalar", "simd"):
+            text = disassembly(f, kernel, asm=True)
+            with tempfile.TemporaryDirectory() as d:
+                code = f.compiler.dump(os.path.join(d, "k.bin"), kernel)
+                with open(os.path.join(d, "k.s"), "w") as fd:
+                    fd.write(text)
+                for cmd in (["as", "-o", "k.o", "k.s"], ["ld", "-Ttext=0", "-e", f"symjit_{kernel}", "-o", "k.elf", "k.o"],
+                            ["objcopy", "-O", "binary", "-j", ".text", "k.elf", "k.out"]):
+                    subprocess.run(cmd, cwd=d, check=True, capture_output=True)
+                with open(os.path.join(d, "k.out"), "rb") as fd:
+                    self.assertEqual(fd.read(), code, kernel)
 
 
 class ArchitectureTests(unittest.TestCase):

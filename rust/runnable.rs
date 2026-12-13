@@ -765,6 +765,8 @@ impl Application {
                 // application, the only MIR of a real one
                 self.save_mir_json(name, &self.bytecode.mir)
             }
+            "asm-scalar" | "asm-simd" | "asm-fast" | "listing-scalar" | "listing-simd"
+            | "listing-fast" => self.dump_listing(name, what),
             "scalar-f32" | "simd-f32" => {
                 let kernel = if what == "simd-f32" {
                     Kernel::Simd
@@ -781,6 +783,65 @@ impl Application {
             }
             _ => false,
         }
+    }
+
+    /// A kernel ("scalar", "simd" or "fast") of the compiled application as text, by the
+    /// disassembler (`crate::disasm`, cargo feature `disasm`): `asm`, assembler input that GNU `as`
+    /// assembles back to the kernel's bytes (labels as local symbols, the constants as `.quad`s);
+    /// else a listing with each instruction's offset and bytes. The kernel is the one this
+    /// application runs (x86-64, aarch64 or riscv64, as compiled); the SIMD and fast kernels are
+    /// compiled first if they are not yet. Nothing else is affected: the disassembler only reads
+    /// the finished machine code and its labels (`MachineCode::labels`).
+    #[cfg(feature = "disasm")]
+    pub fn disassemble(&mut self, kernel: &str, asm: bool) -> Result<String> {
+        let arch = if self.config.is_amd64() {
+            "x86_64"
+        } else if self.config.is_arm64() {
+            "aarch64"
+        } else if self.config.is_riscv64() {
+            "riscv64"
+        } else {
+            return Err(anyhow!("the application is not compiled to machine code"));
+        };
+        let code = match kernel {
+            "scalar" => self.compiled.as_ref(),
+            "simd" => {
+                self.prepare_simd();
+                self.compiled_simd.as_ref()
+            }
+            "fast" => {
+                self.prepare_fast();
+                self.compiled_fast.as_ref()
+            }
+            _ => return Err(anyhow!("unknown kernel `{kernel}` (scalar, simd or fast)")),
+        }
+        .filter(|c| c.size > 0)
+        .ok_or_else(|| anyhow!("the application has no {kernel} kernel"))?;
+        let mode = if asm {
+            crate::disasm::Mode::Asm
+        } else {
+            crate::disasm::Mode::Hex
+        };
+        crate::disasm::listing(arch, kernel, code.machine_code(), code.labels(), mode)
+    }
+
+    /// `dump(name, "asm-<kernel>" | "listing-<kernel>")`: `disassemble`'s text in the file `name`
+    #[cfg(feature = "disasm")]
+    fn dump_listing(&mut self, name: &str, what: &str) -> bool {
+        let (form, kernel) = what.split_once('-').unwrap_or((what, ""));
+        match self.disassemble(kernel, form == "asm") {
+            Ok(text) => std::fs::write(name, text).is_ok(),
+            Err(e) => {
+                eprintln!("{what}: {e}");
+                false
+            }
+        }
+    }
+
+    #[cfg(not(feature = "disasm"))]
+    fn dump_listing(&mut self, _name: &str, what: &str) -> bool {
+        eprintln!("{what}: this symjit is built without the disassembler (cargo feature `disasm`)");
+        false
     }
 
     /// The f32 twin of the scalar or the SIMD kernel's machine code (`crate::downgrade`: the

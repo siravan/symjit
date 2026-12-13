@@ -1,6 +1,6 @@
 [package]
 name = "symjit"
-version = "2.29.7"
+version = "2.30.0"
 edition = "2021"
 authors = ["Shahriar Iravanian <siravan@svtsim.com>"]
 license = "MIT"
@@ -44,6 +44,9 @@ symbolica = []
 libm = []
 async = ["dep:corosensei"]
 sympy = []
+# the disassembler (rust/disasm/): Application::disassemble and dump(.., "asm-<kernel>" | "listing-<kernel>");
+# it only reads finished machine code, so without it symjit is unchanged (the Python wheels enable it)
+disasm = []
 
 [profile.profiling]
   inherits = "release"
