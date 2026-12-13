@@ -33,7 +33,10 @@ Build with `--lib`, or the `profiler` bin (`profile/profiler.rs`, a Samply drive
 `3loop_instructions_2.txt` from the working directory) is built too. Cargo features: `async` (**default**,
 the lockstep/coroutine evaluation, `rust/lockstep.rs`, corosensei), `sympy` (**default**, the C interface the
 Python package calls, `rust/sympy.rs`; without it the library has only the Rust API), `symbolica`, `libm`
-(links the C library's complex functions instead of num_complex's formulas), `selinux-fix`.
+(links the C library's complex functions instead of num_complex's formulas), `selinux-fix`, `disasm` (the
+disassembler, `rust/disasm/`: `Application::disassemble`, `dump(.., "asm-<kernel>" | "listing-<kernel>")`;
+enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds `tests/disasm.rs` and the
+decoder tables, regenerated from the encoding tests by `rust/disasm/gen_tests.py`).
 
 Integration tests take their options from `tests/symjit.toml` through `tests/common/mod.rs` `base_config()`
 (it sets `SYMJIT_TOML` once); every `Config` in `tests/` must come from it, so that a `symjit.toml` in the
@@ -136,8 +139,9 @@ per-host baseline (run by hand, not in the test suite).
    `ifelse`, `Sum`/`Product` loops). `expr()` does not memoize, so shared subexpressions are expanded in the JSON
    and re-shared later by the Rust CSE. `func.py` (`Func`, `FuncComplex`, `SymbolicaFunc`) wrap a compiled
    application; `ode.py`/`composer.py` add ODE right-hand sides and the low-level `Composer` builder;
-   `disasm.py` disassembles dumped kernels. `compile_evaluator` takes Symbolica evaluators or their instruction
-   text (`([instructions], temp_count, [constants])`, parsed by `parser.rs`/`instruction.rs`).
+   `disasm.py` lists kernels through the Rust disassembler (feature `disasm`). `compile_evaluator` takes
+   Symbolica evaluators or their instruction text (`([instructions], temp_count, [constants])`, parsed by
+   `parser.rs`/`instruction.rs`).
 2. **FFI and model** (`sympy.rs`, `model.rs`, `parser.rs`, `applet.rs`): `compile`/`translate`/`dump`/`measure`
    are `extern "C"` (feature `sympy`); a Rust panic here aborts the Python process. Two translators turn
    instructions/Composer calls into a program: `IndirectTranslator` (`compiler.rs`; builds a `Node` tree
