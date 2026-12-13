@@ -21,4 +21,4 @@ ion's own evaluator, not from symjit; a value passes within the ION-B tolerance
 `|got - ref| <= abs + rel * max(|ref|, scale)` (rel 1e-8, abs 1e-12).
 
 `make_models.py ION_REPO` regenerates `models/` from an ion checkout. The complex files call complex
-`expm1` (added to symjit after 2.29.6); the real files also load in 2.29.6.
+`expm1` (symjit 2.29.7); the real files also load in 2.29.6.

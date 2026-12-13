@@ -1,72 +1,77 @@
 ## Code Inspection
 
-To inspect the generated code, you can use either `dump` function of various `Func` callables to write the binary into a file or use `dumps` to return a hex string. The output of `dump` is a flat binary file with no header or other extras that can be disassembled. For example,
+`symjit.disassemble(f, kernel)` prints the machine code of a compiled function (`Func`, `FuncComplex` or
+`SymbolicaFunc`), and `symjit.disassembly(f, kernel)` returns it as a string. `kernel` is `"scalar"` (the
+default: one point a call), `"simd"` (the vectorized kernel) or `"fast"`; the listings come from symjit's own
+disassembler (the Rust library's cargo feature `disasm`, built into the PyPI wheels), so no external tool is
+needed. For example,
 
 ```python
-from symjit import compile_func
+from symjit import compile_func, disassemble
 from sympy import symbols
 
 x, y = symbols('x y')
-f = compile_func([x, y], [x+y, x*y])
+f = compile_func([x, y], [x + y, x * y])
+disassemble(f)
+```
+
+prints (on x86-64; shortened)
+
+```
+# symjit scalar kernel, x86_64, 192 bytes: code 0x0..0xb8, data 0xb8..0xc0
+@self:
+       0:  55                push rbp
+       1:  4881ec30000000    sub rsp, 48
+...
+@main:
+      63:  4881eca0020000    sub rsp, 0x2a0
+      6a:  4881e4c0ffffff    and rsp, -64
+      71:  488bdc            {load} mov rbx, rsp
+      74:  c4c17b105500      vmovsd xmm2, qword ptr [r13]
+      7a:  c4c17b104d08      vmovsd xmm1, qword ptr [r13+0x8]
+      80:  c4e36b58d9        vaddsd xmm3, xmm2, xmm1
+...
+```
+
+Each line is an instruction's offset, its bytes (on AArch64 and RISC-V the instruction word) and the
+instruction; labels (`@main`, ...) name the branch targets and label references. The machine code is
+followed by a data area (the constants and the function table), which the listing shows after `@data:`,
+each constant under its label and with its value. `disassemble(f, asm=True)` gives the kernel as assembler
+input instead: GNU `as` (Intel syntax on x86-64) assembles it back to the same bytes. A function can be
+compiled for another architecture (`ty="arm"`, `"riscv"`, `"amd"`) to inspect its code on any host without
+running it.
+
+More keyword arguments select what is listed: `body=True`, only the code between the prologue and the
+epilogue (the replayed program, between the labels `@body` and `@body_end`; an error if it jumps outside
+itself, as the SIMD kernel of a function with branches does when its lanes diverge); `code=False` or
+`data=False`, the data area or the code alone; `exact=False`, plain instructions without what makes `as`
+encode them exactly as symjit did (`{load}`, `{disp8}`, `.insn`), for code whose operands will be rewritten;
+`comments=False`; and `code_prefix`, `data_prefix`, the prefixes of the code and the data labels in the
+assembly form (default `.L_`), e.g. to put several kernels into one file:
+
+```python
+body = disassembly(f, "simd", asm=True, body=True, data=False, code_prefix=".Lk0_", data_prefix=".Ld0_")
+consts = disassembly(f, "simd", asm=True, code=False, data_prefix=".Ld0_")
+```
+
+`dump` of the various `Func` callables writes the raw machine code to a file, and `dumps` returns it as a hex
+string; `what='simd'` and `what='fast'` select the other kernels, and `what='asm-scalar'` or
+`what='listing-scalar'` (`simd`, `fast`) the disassembler's text. The output of `dump` is a flat binary file
+with no header:
+
+```python
 f.dump('test.bin', what='scalar')
 ```
 
-Passing `what='simd'` dumps the vectorized version of the function and `what='fast'` to dump the fast function. 
-
-On a Linux x64 system, we can invoke `objdump` to disassemble the output as below:
-
-```
-objdump -b binary -m i386:x86-64 -M intel -D test.bin
-```
-
-Similarly for a riscv system:
-
-```
-objdump -b binary -m riscv:rv64 -D test.bin
-```
-
-On a MacOS `aarch64` (Apple Silicon), the `-b` option is not available. You need to first use `objcopy` to make
-an object file:
-
-```
-objcopy -I binary -O elf64-littleaarch64 test.bin test.elf
-objdump -D test.bin
-```
-
-
-The output (assuming a Linux x86-64 machine) is
-
-```
-0000000000000000 <.data>:
-   0:	55                   	push   rbp
-   1:	53                   	push   rbx
-   2:	48 8b ef             	mov    rbp,rdi
-   5:	48 81 ec 88 00 00 00 	sub    rsp,0x88
-   c:	c5 fb 10 5d 00       	vmovsd xmm3,QWORD PTR [rbp+0x0]
-  11:	c5 fb 10 55 08       	vmovsd xmm2,QWORD PTR [rbp+0x8]
-  16:	c5 e3 58 da          	vaddsd xmm3,xmm3,xmm2
-  1a:	c5 fb 11 5d 18       	vmovsd QWORD PTR [rbp+0x18],xmm3
-  1f:	c5 fb 10 5d 00       	vmovsd xmm3,QWORD PTR [rbp+0x0]
-  24:	c5 fb 10 55 08       	vmovsd xmm2,QWORD PTR [rbp+0x8]
-  29:	c5 e3 59 da          	vmulsd xmm3,xmm3,xmm2
-  2d:	c5 fb 11 5d 20       	vmovsd QWORD PTR [rbp+0x20],xmm3
-  32:	c5 f8 77             	vzeroupper
-  35:	48 81 c4 88 00 00 00 	add    rsp,0x88
-  3c:	5b                   	pop    rbx
-  3d:	5d                   	pop    rbp
-  3e:	c3                   	ret
-```
-
-Note that this is the output from an older version, and the more recent versions have a more complex prologue and epilogue.
-
-The machine code is followed by a data area (the constants and the function table), which a disassembler
-decodes as instructions unless it knows where the code ends. From Rust, a compiled kernel
-(`Application::compiled`, `compiled_simd` after `prepare_simd`, `compiled_fast` after `prepare_fast`; the
-type is `symjit::backend::MachineCode`) has its assembler's labels, `labels()`: (offset, name) pairs
-sorted by offset. They hold the code's labels (`@main`, the compress-mode entries `@f_..`, ...), the
+From Rust, `Application::disassemble(kernel, &DisassemblerOptions)` (feature `disasm`) returns the same
+text (`DisassemblerOptions::new().asm(true).body(true)`, or `DisassemblerOptions::parse("asm;body")`, the
+form `dump` takes after the kernel: `what='asm-simd;body;data=0;code_prefix=.Lk0_'`), and a compiled
+kernel (`Application::compiled`, `compiled_simd` after `prepare_simd`, `compiled_fast` after `prepare_fast`;
+the type is `symjit::backend::MachineCode`) has its assembler's labels, `labels()`: (offset, name) pairs
+sorted by offset. They hold the code's labels (`@main`, `@body`, `@body_end`, the compress-mode entries
+`@f_..`, ...), the
 constants (`_const_N_`), the function table entries (`_func_op_`, ...) and `@data`, where the data area
-starts. The offsets index the bytes `dump` writes (`dumps()` in Rust). A kernel can be compiled for
-another architecture (`ty = "arm"`, `"riscv"`, `"amd"`) to inspect its code without running it.
+starts. The offsets index the bytes `dump` writes (`dumps()` in Rust).
 
 To see the intermediate representation in a pseudo-LLVM textual format (useful for debugging), pass `what='bytecode'`. For example:
 

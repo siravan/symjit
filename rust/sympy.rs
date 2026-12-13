@@ -43,7 +43,7 @@ fn error_message<E: Debug>(msg: &str, err: E) -> CString {
 /// Both model and ty are pointers to null-terminated strings.
 /// The output is a raw pointer to a CompilerResults.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn compile(
     model: *const c_char,
     ty: *const c_char,
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn compile(
 /// Both model and ty are pointers to null-terminated strings.
 /// The output is a raw pointer to a CompilerResults.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn translate(
     json: *const c_char,
     ty: *const c_char,
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn translate(
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn check_status(q: *const CompilerResult) -> *const c_char {
     let q: &CompilerResult = unsafe { &*q };
     q.msg.as_ptr() as *const _
@@ -231,7 +231,7 @@ pub unsafe extern "C" fn check_status(q: *const CompilerResult) -> *const c_char
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn save(q: *const CompilerResult, file: *const c_char) -> bool {
     let q: &CompilerResult = unsafe { &*q };
     let file = unsafe {
@@ -259,7 +259,7 @@ pub unsafe extern "C" fn save(q: *const CompilerResult, file: *const c_char) -> 
 /// # Safety
 /// `text` must be a null-terminated string and `df` NULL or a valid `Defuns`.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn load_json(text: *const c_char, df: *mut Defuns) -> *const CompilerResult {
     let mut res = CompilerResult {
         app: None,
@@ -307,7 +307,7 @@ pub unsafe extern "C" fn load_json(text: *const c_char, df: *mut Defuns) -> *con
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn load(file: *const c_char, df: *mut Defuns) -> *const CompilerResult {
     let mut res = CompilerResult {
         app: None,
@@ -359,7 +359,7 @@ pub unsafe extern "C" fn load(file: *const c_char, df: *mut Defuns) -> *const Co
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn get_config(q: *const CompilerResult) -> usize {
     let q: &CompilerResult = unsafe { &*q };
 
@@ -390,7 +390,7 @@ pub unsafe extern "C" fn get_config(q: *const CompilerResult) -> usize {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn count_states(q: *const CompilerResult) -> usize {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -406,7 +406,7 @@ pub unsafe extern "C" fn count_states(q: *const CompilerResult) -> usize {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn count_params(q: *const CompilerResult) -> usize {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -422,7 +422,7 @@ pub unsafe extern "C" fn count_params(q: *const CompilerResult) -> usize {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn count_obs(q: *const CompilerResult) -> usize {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -440,7 +440,7 @@ pub unsafe extern "C" fn count_obs(q: *const CompilerResult) -> usize {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn count_diffs(q: *const CompilerResult) -> usize {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -455,7 +455,7 @@ pub unsafe extern "C" fn count_diffs(q: *const CompilerResult) -> usize {
 ///
 /// # Safety
 /// Deprecated. No effects.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn run(
     _q: *mut CompilerResult,
     _du: *mut f64,
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn run(
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn execute(q: *mut CompilerResult) -> bool {
     let q: &mut CompilerResult = unsafe { &mut *q };
 
@@ -517,7 +517,7 @@ pub unsafe extern "C" fn execute(q: *mut CompilerResult) -> bool {
 /// valid CompilerResult. In addition, buf should points to a valid matrix of
 /// correct dimensions.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn execute_vectorized(
     q: *mut CompilerResult,
     buf: *mut f64,
@@ -549,7 +549,7 @@ pub unsafe extern "C" fn execute_vectorized(
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn evaluate(
     q: *mut CompilerResult,
     args: *const f64,
@@ -575,7 +575,7 @@ pub unsafe extern "C" fn evaluate(
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn evaluate_matrix(
     q: *mut CompilerResult,
     args: *const f64,
@@ -608,7 +608,7 @@ pub unsafe extern "C" fn evaluate_matrix(
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ptr_states(q: *mut CompilerResult) -> *mut f64 {
     let q: &mut CompilerResult = unsafe { &mut *q };
     if let Some(app) = &mut q.app {
@@ -630,7 +630,7 @@ pub unsafe extern "C" fn ptr_states(q: *mut CompilerResult) -> *mut f64 {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ptr_params(q: *mut CompilerResult) -> *mut f64 {
     let q: &mut CompilerResult = unsafe { &mut *q };
     if let Some(app) = &mut q.app {
@@ -649,7 +649,7 @@ pub unsafe extern "C" fn ptr_params(q: *mut CompilerResult) -> *mut f64 {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ptr_obs(q: *mut CompilerResult) -> *const f64 {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -674,7 +674,7 @@ pub unsafe extern "C" fn ptr_obs(q: *mut CompilerResult) -> *const f64 {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ptr_diffs(q: *mut CompilerResult) -> *const f64 {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -697,7 +697,7 @@ pub unsafe extern "C" fn ptr_diffs(q: *mut CompilerResult) -> *const f64 {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dump(
     q: *mut CompilerResult,
     name: *const c_char,
@@ -721,7 +721,7 @@ pub unsafe extern "C" fn dump(
 /// # Safety
 /// `buf` must point to `len` readable bytes and `what` to a null-terminated string.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn sjb_mir_json(
     buf: *const u8,
     len: usize,
@@ -746,7 +746,7 @@ pub unsafe extern "C" fn sjb_mir_json(
 /// # Safety
 /// `s` must be NULL or a string `sjb_mir_json` returned, freed only once.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn free_string(s: *mut c_char) {
     if !s.is_null() {
         let _ = unsafe { CString::from_raw(s) };
@@ -759,7 +759,7 @@ pub unsafe extern "C" fn free_string(s: *mut c_char) {
 /// It is the responsibility of the calling function to ensure that q points
 /// to a valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn measure(q: *mut CompilerResult, what: *const c_char) -> usize {
     let q: &CompilerResult = unsafe { &*q };
     if let Some(app) = &q.app {
@@ -777,7 +777,7 @@ pub unsafe extern "C" fn measure(q: *mut CompilerResult, what: *const c_char) ->
 /// valid CompilerResult and that after calling this function, q is invalid and
 /// should not be used anymore.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn finalize(q: *mut CompilerResult) {
     if !q.is_null() {
         let _ = unsafe { Box::from_raw(q) };
@@ -791,7 +791,7 @@ pub unsafe extern "C" fn finalize(q: *mut CompilerResult) {
 /// # Safety
 /// The return value is a null-terminated string that should not be freed.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn info() -> *const c_char {
     // let msg = c"symjit 1.3.3";
     let msg = CString::new(env!("CARGO_PKG_VERSION")).unwrap();
@@ -804,7 +804,7 @@ pub unsafe extern "C" fn info() -> *const c_char {
 /// If the model cannot be compiled to a fast function, NULL is returned.
 /// A fast function code memory is leaked and is not deallocated.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn fast_func(q: *mut CompilerResult) -> *const usize {
     let q: &mut CompilerResult = unsafe { &mut *q };
     if let Some(app) = &mut q.app {
@@ -823,7 +823,7 @@ pub unsafe extern "C" fn fast_func(q: *mut CompilerResult) -> *const usize {
 /// If the model cannot be compiled to a fast function, NULL is returned.
 /// The resulting function lives as long as q does and should not be stored separately.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn callable_quad(n: usize, xx: *const f64, q: *mut CompilerResult) -> f64 {
     let q: &mut CompilerResult = unsafe { &mut *q };
     let xx: &[f64] = unsafe { std::slice::from_raw_parts(xx, n) };
@@ -841,7 +841,7 @@ pub unsafe extern "C" fn callable_quad(n: usize, xx: *const f64, q: *mut Compile
 /// If the model cannot be compiled to a fast function, NULL is returned.
 /// The resulting function lives as long as q does and should not be stored separately.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn callable_quad_fast(n: usize, xx: *const f64, f: *const usize) -> f64 {
     let xx: &[f64] = unsafe { std::slice::from_raw_parts(xx, n) };
 
@@ -890,7 +890,7 @@ pub unsafe extern "C" fn callable_quad_fast(n: usize, xx: *const f64, f: *const 
 /// If the model cannot be compiled to a fast function, NULL is returned.
 /// The resulting function lives as long as q does and should not be stored separately.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn callable_filter(
     buffer: *const f64,
     filter_size: usize,
@@ -917,7 +917,7 @@ pub unsafe extern "C" fn callable_filter(
 /// It returns a pointer to the allocated Matrix, which needs to be
 /// deallocated eventually.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn create_matrix<'a>() -> *const Matrix<'a> {
     let mat = Matrix::new();
     Box::into_raw(Box::new(mat)) as *const Matrix
@@ -929,7 +929,7 @@ pub unsafe extern "C" fn create_matrix<'a>() -> *const Matrix<'a> {
 /// mat should point to a valid Matrix object created by create_matrix.
 /// After finalize_matrix is called, mat is invalid.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn finalize_matrix(mat: *mut Matrix) {
     if !mat.is_null() {
         let _ = unsafe { Box::from_raw(mat) };
@@ -943,10 +943,10 @@ pub unsafe extern "C" fn finalize_matrix(mat: *mut Matrix) {
 /// v should point to a valid array of doubles of length at least n.
 /// v should remains valid for the lifespan of mat.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn add_row(mat: *mut Matrix, v: *mut f64, n: usize) {
     let mat: &mut Matrix = unsafe { &mut *mat };
-    mat.add_row(v, n);
+    unsafe { mat.add_row(v, n) };
 }
 
 /// Executes (runs) the matrix model encoded by q.
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn add_row(mat: *mut Matrix, v: *mut f64, n: usize) {
 /// states should point to a valid Matrix of at least count_states rows.
 /// obs should point to a valid Matrix of at least count_obs rows.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn execute_matrix(
     q: *mut CompilerResult,
     states: *mut Matrix,
@@ -990,7 +990,7 @@ pub unsafe extern "C" fn execute_matrix(
 /// It returns a pointer to the allocated Defun, which needs to be
 /// deallocated eventually.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn create_defuns() -> *const Defuns {
     let df = Defuns::new();
     Box::into_raw(Box::new(df)) as *const Defuns
@@ -1002,7 +1002,7 @@ pub unsafe extern "C" fn create_defuns() -> *const Defuns {
 /// df should point to a valid Defun object created by create_defuns.
 /// After finalize_defun is called, df is invalid.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn finalize_defuns(_df: *mut Defuns) {
     // if !df.is_null() {
     //     let _ = unsafe { Box::from_raw(df) };
@@ -1016,7 +1016,7 @@ pub unsafe extern "C" fn finalize_defuns(_df: *mut Defuns) {
 /// name should be a valid utf8 string.
 /// p should point to a valid C-styple function pointer that accepts num_args double arguments.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn add_func(
     df: *mut Defuns,
     name: *const c_char,
@@ -1025,7 +1025,7 @@ pub unsafe extern "C" fn add_func(
 ) {
     let df: &mut Defuns = unsafe { &mut *df };
     let name = unsafe { CStr::from_ptr(name).to_str().unwrap() };
-    df.add_func(name, p, num_args);
+    unsafe { df.add_func(name, p, num_args) };
 }
 
 /// Adds self (recursive) to a Defun.
@@ -1035,7 +1035,7 @@ pub unsafe extern "C" fn add_func(
 /// name should be a valid utf8 string.
 /// p should point to a valid C-styple function pointer that accepts num_args double arguments.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn add_self(df: *mut Defuns, name: *const c_char) {
     let df: &mut Defuns = unsafe { &mut *df };
     let name = unsafe { CStr::from_ptr(name).to_str().unwrap() };
@@ -1051,7 +1051,7 @@ pub unsafe extern "C" fn add_self(df: *mut Defuns, name: *const c_char) {
 /// It is the responsibility of the calling function to ensure that q points to a
 /// valid CompilerResult.
 ///
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn complexify(q: *mut CompilerResult) -> bool {
     let q: &mut CompilerResult = unsafe { &mut *q };
 

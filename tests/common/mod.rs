@@ -9,10 +9,15 @@ static TEST_TOML: Once = Once::new();
 /// environment again; the library's own `Config::default()` calls see the same file.
 pub fn base_config() -> Config {
     TEST_TOML.call_once(|| {
-        std::env::set_var(
-            "SYMJIT_TOML",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symjit.toml"),
-        );
+        // SAFETY: the tests take their configuration from here (see the module), so the others wait
+        // on `call_once` while it is set; std's own environment access is locked, and no test reads
+        // the environment through C in another thread.
+        unsafe {
+            std::env::set_var(
+                "SYMJIT_TOML",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symjit.toml"),
+            )
+        };
     });
     Config::default()
 }

@@ -42,6 +42,10 @@ mod lockstep;
 #[allow(non_upper_case_globals)]
 mod riscv64;
 
+// the disassembler of the kernels' machine code (`Application::disassemble`, `dump(.., "asm-simd")`)
+#[cfg(feature = "disasm")]
+pub mod disasm;
+
 // the C interface used by the Python package (compiling SymPy models)
 #[cfg(feature = "sympy")]
 pub mod sympy;
@@ -51,6 +55,8 @@ pub use compiler::{Compiler, FastFunc, Translator};
 pub use composer::Composer;
 pub use config::Config;
 pub use defuns::Defuns;
+#[cfg(feature = "disasm")]
+pub use disasm::DisassemblerOptions;
 pub use downgrade::Kernel as F32Kernel;
 pub use expr::Expr;
 pub use instruction::{BuiltinSymbol, Instruction, Slot, SymbolicaModel};

@@ -33,12 +33,13 @@ fn unreadable_or_malformed_symjit_toml_is_ignored() -> anyhow::Result<()> {
     // A path below a regular file: on Unix, checking whether it exists fails (ENOTDIR).
     let unreadable = malformed.join("symjit.toml");
 
-    std::env::set_var("SYMJIT_TOML", &missing);
+    // SAFETY (here and below): the only test of this binary: no other thread reads the environment.
+    unsafe { std::env::set_var("SYMJIT_TOML", &missing) };
     let defaults = options(&Config::default());
     let bytes = saved_product()?;
 
     for path in [&malformed, &unreadable] {
-        std::env::set_var("SYMJIT_TOML", path);
+        unsafe { std::env::set_var("SYMJIT_TOML", path) };
         assert_eq!(options(&Config::default()), defaults, "{}", path.display());
 
         let loader = Config::new(CompilerType::Native, 0)?;
@@ -48,7 +49,7 @@ fn unreadable_or_malformed_symjit_toml_is_ignored() -> anyhow::Result<()> {
         assert_eq!(out[0], Complex::new(5.0, 5.0), "{}", path.display());
     }
 
-    std::env::remove_var("SYMJIT_TOML");
+    unsafe { std::env::remove_var("SYMJIT_TOML") };
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }

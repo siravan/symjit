@@ -44,9 +44,9 @@ pub unsafe extern "C" fn trampoline_homogenous<T>(
 where
     T: Sized + Copy + Default,
 {
-    let closure = &*(env as *const ExternalFunction<T>);
-    let slice = from_raw_parts(slice_ptr, slice_len);
-    *res = closure(slice);
+    let closure = unsafe { &*(env as *const ExternalFunction<T>) };
+    let slice = unsafe { from_raw_parts(slice_ptr, slice_len) };
+    unsafe { *res = closure(slice) };
     false
 }
 
@@ -62,11 +62,11 @@ where
 {
     assert!(slice_len <= SLICE_CAP && size_of::<T>() > size_of::<F>());
 
-    let closure = &*(env as *const ExternalFunction<F>);
+    let closure = unsafe { &*(env as *const ExternalFunction<F>) };
     let mut buf = [F::default(); SLICE_CAP];
     let step = size_of::<T>() / size_of::<F>();
-    let slice = from_raw_parts(slice_ptr as *mut F, step * slice_len);
-    let res = from_raw_parts_mut(res as *mut F, step);
+    let slice = unsafe { from_raw_parts(slice_ptr as *mut F, step * slice_len) };
+    let res = unsafe { from_raw_parts_mut(res as *mut F, step) };
 
     for i in 0..step {
         for j in 0..slice_len {
@@ -92,9 +92,9 @@ unsafe extern "C" fn trampoline_call_scalar_complex(
 ) -> bool {
     assert!(slice_len <= SLICE_CAP);
     let lanes = size_of::<NativeSimd>() / size_of::<f64>();
-    let closure = &*(env as *const ExternalFunction<Complex<f64>>);
-    let slice = from_raw_parts(slice_ptr as *const f64, 2 * lanes * slice_len);
-    let result = from_raw_parts_mut(res as *mut f64, 2 * lanes);
+    let closure = unsafe { &*(env as *const ExternalFunction<Complex<f64>>) };
+    let slice = unsafe { from_raw_parts(slice_ptr as *const f64, 2 * lanes * slice_len) };
+    let result = unsafe { from_raw_parts_mut(res as *mut f64, 2 * lanes) };
     let mut buffer = [Complex::new(0.0, 0.0); SLICE_CAP];
     for lane in 0..lanes {
         for argument in 0..slice_len {
@@ -111,15 +111,15 @@ unsafe extern "C" fn trampoline_call_scalar_complex(
 
 unsafe fn real<T: Element>(x: T) -> f64 {
     let p = &x as *const _ as *const f64;
-    *p
+    unsafe { *p }
 }
 
 unsafe fn imag<T: Element>(x: T) -> f64 {
     match T::get_type(x) {
         ElemType::RealF64(_) | ElemType::RealF64x2(_) | ElemType::RealF64x4(_) => 0.0,
         ElemType::ComplexF64(x) => x.re,
-        ElemType::ComplexF64x2(x) => real(x.re),
-        ElemType::ComplexF64x4(x) => real(x.re),
+        ElemType::ComplexF64x2(x) => unsafe { real(x.re) },
+        ElemType::ComplexF64x4(x) => unsafe { real(x.re) },
     }
 }
 
@@ -135,11 +135,11 @@ where
 {
     assert!(slice_len <= SLICE_CAP && size_of::<T>() < size_of::<F>());
 
-    let closure = &*(env as *const ExternalFunction<F>);
+    let closure = unsafe { &*(env as *const ExternalFunction<F>) };
     let buf = [F::default(); SLICE_CAP];
     let step = size_of::<F>() / size_of::<T>();
-    let slice = from_raw_parts(slice_ptr, slice_len);
-    let p = from_raw_parts_mut(buf.as_ptr() as *mut T, step * slice_len);
+    let slice = unsafe { from_raw_parts(slice_ptr, slice_len) };
+    let p = unsafe { from_raw_parts_mut(buf.as_ptr() as *mut T, step * slice_len) };
 
     for j in 0..slice_len {
         for i in 0..step {
@@ -148,10 +148,11 @@ where
     }
 
     let val = closure(&buf[..slice_len]);
-    let mut res: *mut f64 = res as _;
-    *res = real(val);
-    res = res.add(1);
-    *res = imag(val);
+    let res: *mut f64 = res as _;
+    unsafe {
+        *res = real(val);
+        *res.add(1) = imag(val);
+    }
     false
 }
 

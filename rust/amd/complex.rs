@@ -287,6 +287,10 @@ impl Generator for AmdComplexGenerator {
         self.amd.a.set_label("@data");
     }
 
+    fn mark(&mut self, label: &str) {
+        self.amd.a.set_label(label);
+    }
+
     fn take_labels(&mut self) -> Vec<(usize, String)> {
         self.amd.a.take_labels()
     }

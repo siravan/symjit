@@ -74,7 +74,7 @@
 In complex programs (`dtype="complex128"`, Symbolica's complex evaluators) every function above has a
 complex version except `exp2`, `log2`, `erf`, `erfc`, `gamma`, `loggamma`, `Si`, `Ci`, `Shi`, `Chi` and
 `atan2`, which are real only: a complex program calling one of them fails to compile. Complex `expm1` and
-`log1p` (added after 2.29.6) stay accurate for small |z|, where `exp(z) - 1` and `log(1 + z)` cancel.
+`log1p` (2.29.7) stay accurate for small |z|, where `exp(z) - 1` and `log(1 + z)` cancel.
 
 ## User functions
 

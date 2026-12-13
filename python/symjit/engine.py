@@ -551,7 +551,7 @@ class RustyCompiler:
             b = fd.read()
         os.remove(name)
 
-        if b[0] == ord("#") and b[1] == ord("!"):
+        if what.startswith(("asm-", "listing-")) or (b[0] == ord("#") and b[1] == ord("!")):
             return b.decode("utf8")
         else:
             return b.hex()

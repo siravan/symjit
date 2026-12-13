@@ -448,7 +448,9 @@ impl Builder {
         ir.prologue_indirect(cap, count_states, count_obs, count_params);
 
         Self::save_registers(mir, ir);
+        ir.mark("@body");
         mir.rerun(ir)?;
+        ir.mark("@body_end");
         Self::restore_registers(mir, ir);
 
         ir.epilogue_indirect(cap, count_states, count_obs, count_params);
@@ -474,7 +476,9 @@ impl Builder {
         ir.prologue_fast(cap, count_states, count_obs);
 
         Self::save_registers(mir, ir);
+        ir.mark("@body");
         mir.rerun(ir)?;
+        ir.mark("@body_end");
         Self::restore_registers(mir, ir);
 
         ir.epilogue_fast(cap, count_states, count_obs, idx_ret);

@@ -1,7 +1,7 @@
 [package]
 name = "symjit"
-version = "2.29.6"
-edition = "2021"
+version = "2.30.0"
+edition = "2024"
 authors = ["Shahriar Iravanian <siravan@svtsim.com>"]
 license = "MIT"
 description = "a lightweight just-in-time (JIT) optimizer compiler"
@@ -13,7 +13,6 @@ categories = ["compilers", "hardware-support", "mathematics"]
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-memmap2 = { version = "0.9", optional = true }
 anyhow = "1"
 libc = "0.2"
 # libm = "0.2"
@@ -38,12 +37,14 @@ corosensei = { version = "0.3.4", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
 
 [features]
-selinux-fix = ["memmap2"]
 default = ["async", "sympy"]
 symbolica = []
 libm = []
 async = ["dep:corosensei"]
 sympy = []
+# the disassembler (rust/disasm/): Application::disassemble and dump(.., "asm-<kernel>" | "listing-<kernel>");
+# it only reads finished machine code, so without it symjit is unchanged (the Python wheels enable it)
+disasm = []
 
 [profile.profiling]
   inherits = "release"
