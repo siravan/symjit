@@ -1151,17 +1151,18 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
                 (name, vec![mask(vr(vbytes)), hv(vbytes), wm(vbytes, vbytes)])
             }
         }
-        (2, 0x38) if v.evex && v.pp == 2 && v.w && m.md == 3 => {
+        // W1: the quadwords' (f64 kernels); W0: the doublewords' (their f32 twins, downgrade_f32)
+        (2, 0x38) if v.evex && v.pp == 2 && m.md == 3 => {
             has_vex_form = false;
             (
-                "vpmovm2q".into(),
+                if v.w { "vpmovm2q" } else { "vpmovm2d" }.into(),
                 vec![vr(vbytes), t(&format!("k{}", m.rm))],
             )
         }
-        (2, 0x39) if v.evex && v.pp == 2 && v.w && m.md == 3 => {
+        (2, 0x39) if v.evex && v.pp == 2 && m.md == 3 => {
             has_vex_form = false;
             (
-                "vpmovq2m".into(),
+                if v.w { "vpmovq2m" } else { "vpmovd2m" }.into(),
                 vec![t(&format!("k{}", m.reg)), vreg(rm_n, vbytes)],
             )
         }
@@ -1175,13 +1176,36 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
                 vec![vr(vbytes), wm(vbytes, vbytes), t(&imm.to_string())],
             )
         }
-        (3, 0x09) if kind == "pd" && v.evex && v.w => {
+        // W1 vrndscalepd (0x09), W0 vrndscaleps (0x08: downgrade_f32's)
+        (3, 0x08 | 0x09) if kind == "pd" && v.evex && v.w == (op == 0x09) => {
             has_vex_form = false;
             n = vbytes as i64;
             let imm = c.imm8()?;
             (
-                "vrndscalepd".into(),
+                if op == 0x09 {
+                    "vrndscalepd"
+                } else {
+                    "vrndscaleps"
+                }
+                .into(),
                 vec![mask(vr(vbytes)), wm(vbytes, vbytes), t(&imm.to_string())],
+            )
+        }
+        // W1 vrndscalesd (0x0b), W0 vrndscaless (0x0a)
+        (3, 0x0a | 0x0b) if kind == "pd" && v.evex && v.w == (op == 0x0b) => {
+            has_vex_form = false;
+            lig = true;
+            let size = if op == 0x0b { 8 } else { 4 };
+            n = size as i64;
+            let imm = c.imm8()?;
+            (
+                if op == 0x0b {
+                    "vrndscalesd"
+                } else {
+                    "vrndscaless"
+                }
+                .into(),
+                vec![mask(vr(16)), hv(16), wm(16, size), t(&imm.to_string())],
             )
         }
         (3, 0x0a | 0x0b) if kind == "pd" && !v.evex => {
