@@ -441,10 +441,11 @@ fn dump_writes_the_listing() {
         let path = d.join(what);
         assert!(app.dump(path.to_str().unwrap(), what), "{what}");
         let text = std::fs::read_to_string(&path).unwrap();
-        let first = if cfg!(target_arch = "x86_64") {
-            first.to_string()
-        } else {
+        // the comment marker: `//` on AArch64, `#` on x86-64 and RISC-V
+        let first = if cfg!(target_arch = "aarch64") {
             first.replacen('#', "//", 1)
+        } else {
+            first.to_string()
         };
         assert!(text.starts_with(&first), "{what}: {text}");
     }
@@ -529,8 +530,9 @@ fn the_body_is_the_code_between_prologue_and_epilogue() {
     }
     // the branching model's SIMD kernels (real: if-else) leave their body
     eprintln!("{bodies} bodies, {diverging} leaving them");
+    // (16 and 2 on x86-64 with AVX; without, no x86 SIMD kernels: 14 and 1)
     assert!(
-        bodies >= 15 && diverging >= 1,
+        bodies >= 14 && diverging >= 1,
         "{bodies} bodies, {diverging} diverging"
     );
 }
@@ -556,24 +558,36 @@ fn a_body_must_not_leave_itself() {
     assert!(e.to_string().contains("no @body label"), "{e}");
 }
 
+/// the x86 kernel to list: the SIMD kernel where the host can compile it (x86-64 with AVX), else the
+/// scalar one
+fn x86_kernel(app: &mut Application) -> &'static str {
+    if kernel(app, "simd").is_some() {
+        "simd"
+    } else {
+        "scalar"
+    }
+}
+
 #[test]
 fn label_prefixes_comments_and_exact() {
     let mut app = compile_real(config_for("amd", false));
+    // x86 SIMD kernels need an x86 host with AVX; elsewhere the scalar kernel
+    let k = x86_kernel(&mut app);
     let opts = asm().code_prefix(".Lk3_").data_prefix(".Lkd0_");
-    let text = app.disassemble("simd", &opts).unwrap();
+    let text = app.disassemble(k, &opts).unwrap();
     assert!(text.contains("\n.Lk3_main:\n"), "{text}");
     assert!(text.contains("\n.Lkd0_const_0_:\n"), "{text}");
     assert!(text.contains("[rip+.Lkd0_const_0_]"), "{text}");
     assert!(!text.contains(".L_"), "{text}");
 
     let plain = app
-        .disassemble("simd", &opts.clone().exact(false).comments(false))
+        .disassemble(k, &opts.clone().exact(false).comments(false))
         .unwrap();
     assert!(text.contains('{') && !plain.contains('{'), "{plain}");
     assert!(!plain.contains(".insn") && !plain.contains('#'), "{plain}");
 
     // the data area alone, under its prefix
-    let data = app.disassemble("simd", &opts.clone().code(false)).unwrap();
+    let data = app.disassemble(k, &opts.clone().code(false)).unwrap();
     assert!(
         data.lines()
             .skip(1)
@@ -624,6 +638,7 @@ fn body_and_data_assemble_together() {
         return;
     };
     let mut app = compile_complex(config_for("amd", true));
+    let k = x86_kernel(&mut app);
     let mut src = String::from("\t.intel_syntax noprefix\n\t.text\nf:\n");
     for s in 0..2 {
         let body = asm()
@@ -633,12 +648,12 @@ fn body_and_data_assemble_together() {
             .comments(false)
             .code_prefix(&format!(".Lk{s}_"))
             .data_prefix(".Lkd0_");
-        src += &app.disassemble("simd", &body).unwrap();
+        src += &app.disassemble(k, &body).unwrap();
         src += "\tret\n";
     }
     src += "\t.p2align 6\n";
     src += &app
-        .disassemble("simd", &asm().code(false).data_prefix(".Lkd0_"))
+        .disassemble(k, &asm().code(false).data_prefix(".Lkd0_"))
         .unwrap();
     let d = dir("body-data");
     std::fs::write(d.join("k.s"), &src).unwrap();
