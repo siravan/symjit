@@ -1,4 +1,4 @@
-# Unreleased
+# Version 2.29.7
 
 * Complex `expm1` and `log1p` (`cplx_expm1`, `cplx_log1p`): a complex program calling them failed to
   compile ("op_code cplx_expm1 is not found"). They are accurate for small |z| (re expm1 =
