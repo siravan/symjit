@@ -527,6 +527,12 @@ fn the_body_is_the_code_between_prologue_and_epilogue() {
             }
         }
     }
+    // the branching model's SIMD kernels (real: if-else) leave their body
+    eprintln!("{bodies} bodies, {diverging} leaving them");
+    assert!(
+        bodies >= 15 && diverging >= 1,
+        "{bodies} bodies, {diverging} diverging"
+    );
 }
 
 #[test]
