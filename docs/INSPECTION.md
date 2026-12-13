@@ -41,6 +41,19 @@ input instead: GNU `as` (Intel syntax on x86-64) assembles it back to the same b
 compiled for another architecture (`ty="arm"`, `"riscv"`, `"amd"`) to inspect its code on any host without
 running it.
 
+More keyword arguments select what is listed: `body=True`, only the code between the prologue and the
+epilogue (the replayed program, between the labels `@body` and `@body_end`; an error if it jumps outside
+itself, as the SIMD kernel of a function with branches does when its lanes diverge); `code=False` or
+`data=False`, the data area or the code alone; `exact=False`, plain instructions without what makes `as`
+encode them exactly as symjit did (`{load}`, `{disp8}`, `.insn`), for code whose operands will be rewritten;
+`comments=False`; and `code_prefix`, `data_prefix`, the prefixes of the code and the data labels in the
+assembly form (default `.L_`), e.g. to put several kernels into one file:
+
+```python
+body = disassembly(f, "simd", asm=True, body=True, data=False, code_prefix=".Lk0_", data_prefix=".Ld0_")
+consts = disassembly(f, "simd", asm=True, code=False, data_prefix=".Ld0_")
+```
+
 `dump` of the various `Func` callables writes the raw machine code to a file, and `dumps` returns it as a hex
 string; `what='simd'` and `what='fast'` select the other kernels, and `what='asm-scalar'` or
 `what='listing-scalar'` (`simd`, `fast`) the disassembler's text. The output of `dump` is a flat binary file
@@ -50,10 +63,13 @@ with no header:
 f.dump('test.bin', what='scalar')
 ```
 
-From Rust, `Application::disassemble(kernel, asm)` (feature `disasm`) returns the same text, and a compiled
+From Rust, `Application::disassemble(kernel, &DisassemblerOptions)` (feature `disasm`) returns the same
+text (`DisassemblerOptions::new().asm(true).body(true)`, or `DisassemblerOptions::parse("asm;body")`, the
+form `dump` takes after the kernel: `what='asm-simd;body;data=0;code_prefix=.Lk0_'`), and a compiled
 kernel (`Application::compiled`, `compiled_simd` after `prepare_simd`, `compiled_fast` after `prepare_fast`;
 the type is `symjit::backend::MachineCode`) has its assembler's labels, `labels()`: (offset, name) pairs
-sorted by offset. They hold the code's labels (`@main`, the compress-mode entries `@f_..`, ...), the
+sorted by offset. They hold the code's labels (`@main`, `@body`, `@body_end`, the compress-mode entries
+`@f_..`, ...), the
 constants (`_const_N_`), the function table entries (`_func_op_`, ...) and `@data`, where the data area
 starts. The offsets index the bytes `dump` writes (`dumps()` in Rust).
 

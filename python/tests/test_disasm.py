@@ -36,6 +36,7 @@ except ImportError:
     HAS_SYMBOLICA = False
 
 HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
+HOST_ARCH = "x86_64" if HOST_X86 else "aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "riscv64"
 
 x, y = symbols("x y")
 
@@ -306,6 +307,42 @@ class CrossArchitectureTests(ListingChecks, unittest.TestCase):
             text = disassembly(compile_sample(ty=ty), asm=True)
             self.assertIn(f"symjit scalar kernel, {arch}", text)
             self.assertIn("\t.globl symjit_scalar\n", text)
+
+
+@needs_disasm
+class OptionTests(unittest.TestCase):
+    """the options after `asm`: body, code/data, exact, comments, label prefixes"""
+
+    def setUp(self):
+        # no branches: its SIMD body does not leave for the epilogue
+        self.f = compile_func([x, y], [x * y + 3.5, sin(x) * y])
+
+    def test_body_is_part_of_the_kernel(self):
+        for kernel in ("scalar", "simd"):
+            full = disassembly(self.f, kernel)
+            body = disassembly(self.f, kernel, body=True, data=False)
+            self.assertIn("\n@body:\n", body)
+            rows = [l for l in body.splitlines() if ROW.match(l)]
+            self.assertTrue(rows)
+            self.assertTrue(all(r in full.splitlines() for r in rows))  # the same rows
+            self.assertNotIn("ret", mnemonics(parse_listing(body, HOST_ARCH)))
+
+    def test_asm_body_with_prefixes(self):
+        text = disassembly(self.f, "simd", asm=True, body=True, data=False, exact=False, comments=False,
+                           code_prefix=".Lk3_", data_prefix=".Lkd0_")
+        self.assertTrue(text.startswith(".Lk3_body:\n"), text)
+        self.assertNotIn(".globl", text)
+        self.assertNotIn("{", text)
+        self.assertNotIn(".L_", text)
+
+    def test_data_alone(self):
+        text = disassembly(self.f, asm=True, code=False, comments=False, data_prefix=".Lkd0_")
+        self.assertTrue(all(l.endswith(":") or l.startswith("\t.quad") for l in text.splitlines()), text)
+        self.assertIn(".Lkd0_const_0_:", text)
+
+    def test_bad_prefix(self):
+        with self.assertRaisesRegex(ValueError, "code_prefix"):
+            disassembly(self.f, asm=True, code_prefix="a;body")
 
 
 @needs_disasm

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use symjit::backend::MachineCode;
-use symjit::disasm::{self, Mode};
+use symjit::disasm;
+use symjit::DisassemblerOptions;
 use symjit::{Application, Compiled, Complex, Composer, Config, Slot, Translator};
 
 fn dir(name: &str) -> PathBuf {
@@ -92,6 +93,11 @@ fn compile_complex(config: Config) -> Application {
     t.compile().unwrap()
 }
 
+/// the assembly form
+fn asm() -> DisassemblerOptions {
+    DisassemblerOptions::new().asm(true)
+}
+
 /// the kinds of kernel the decoders' architecture has
 fn kinds(arch: &str) -> &'static [&'static str] {
     if arch == "riscv64" {
@@ -125,7 +131,7 @@ fn disassemble_raw(code: &[u8], arch: &str, kind: &str) -> String {
     } else {
         Vec::new()
     };
-    disasm::listing(arch, kind, code, &labels, Mode::Asm).unwrap()
+    disasm::listing(arch, kind, code, &labels, &asm()).unwrap()
 }
 
 /// the instruction lines of the assembly form before the data area
@@ -275,12 +281,13 @@ fn check_kernels(mut app: Application, arch: &str, name: &str, consts: bool) -> 
             continue;
         };
         let (bytes, labels) = (code.dumps(), code.labels().to_vec());
-        let listing = disasm::listing(arch, kind, &bytes, &labels, Mode::Asm).unwrap();
+        let listing = disasm::listing(arch, kind, &bytes, &labels, &asm()).unwrap();
         check_asm(&listing, arch, kind, consts);
         let d = dir(&format!("{name}-{arch}-{kind}"));
         assembles_to(&listing, arch, kind, &bytes, &d);
 
-        let hex = disasm::listing(arch, kind, &bytes, &labels, Mode::Hex).unwrap();
+        let hex =
+            disasm::listing(arch, kind, &bytes, &labels, &DisassemblerOptions::new()).unwrap();
         assert!(hex.contains("\n@data:\n"), "{hex}");
         assert!(hex.contains(&format!("{} bytes", bytes.len())), "{hex}");
         assert!(hex.lines().any(|l| l.starts_with("       0:  ")), "{hex}");
@@ -312,7 +319,7 @@ fn reloaded(app: &Application, ty: &str) -> Application {
 fn riscv_kernels() {
     let app = compile_real(config_for("riscv", false));
     let mut app = app;
-    let listing = app.disassemble("scalar", true).unwrap();
+    let listing = app.disassemble("scalar", &asm()).unwrap();
     // branches name their labels, label references show the constant they load
     assert!(listing.contains(", .L_main\n"), "{listing}");
     assert!(listing.contains("# .L_const_0_ = 7.5"), "{listing}");
@@ -339,7 +346,7 @@ fn riscv_kernels() {
 fn arm_kernels() {
     let app = compile_real(config_for("arm", false));
     let mut app = app;
-    let listing = app.disassemble("scalar", true).unwrap();
+    let listing = app.disassemble("scalar", &asm()).unwrap();
     // the constants' base register (symjit 2.29.5: x25, then `ldr dN, [x25, #ofs]`)
     assert!(listing.contains("\tadrp x25, .L_const_0_\n"), "{listing}");
     assert!(
@@ -373,7 +380,7 @@ fn arm_kernels() {
 fn x86_kernels() {
     let app = compile_real(config_for("amd", false));
     let mut app = app;
-    let listing = app.disassemble("scalar", true).unwrap();
+    let listing = app.disassemble("scalar", &asm()).unwrap();
     assert!(listing.contains("\t.intel_syntax noprefix\n"), "{listing}");
     assert!(listing.contains("[rip+.L_const_0_]"), "{listing}");
     assert!(listing.contains("# .L_const_0_ = 7.5"), "{listing}");
@@ -442,9 +449,192 @@ fn dump_writes_the_listing() {
         assert!(text.starts_with(&first), "{what}: {text}");
     }
     assert_eq!(
-        app.disassemble("scalar", true).unwrap(),
+        app.disassemble("scalar", &asm()).unwrap(),
         std::fs::read_to_string(d.join("asm-scalar")).unwrap()
     );
-    assert!(app.disassemble("vector", true).is_err());
+    assert!(app.disassemble("vector", &asm()).is_err());
     assert!(!app.dump(d.join("x").to_str().unwrap(), "asm-vector"));
+}
+
+/// the offset of a label
+fn label(labels: &[(usize, String)], name: &str) -> usize {
+    labels.iter().find(|(_, n)| n == name).unwrap().0
+}
+
+/// the rows of a hex listing: (offset, bytes); x86 rows are the bytes, AArch64 and RISC-V rows
+/// the instruction words (little-endian in memory)
+fn hex_rows(listing: &str, arch: &str) -> Vec<(usize, Vec<u8>)> {
+    listing
+        .lines()
+        .filter_map(|l| {
+            let (ofs, rest) = l.trim_start().split_once(":  ")?;
+            let ofs = usize::from_str_radix(ofs, 16).ok()?;
+            let hex = rest.split_whitespace().next()?;
+            let mut bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|k| u8::from_str_radix(&hex[2 * k..2 * k + 2], 16).unwrap())
+                .collect();
+            if arch != "x86_64" || rest.contains(".quad") {
+                bytes.reverse();
+            }
+            Some((ofs, bytes))
+        })
+        .collect()
+}
+
+#[test]
+fn the_body_is_the_code_between_prologue_and_epilogue() {
+    let (mut bodies, mut diverging) = (0, 0);
+    for (ty, arch) in [("riscv", "riscv64"), ("arm", "aarch64"), ("amd", "x86_64")] {
+        for (name, mut app) in [
+            ("real", compile_real(config_for(ty, false))),
+            ("one", compile_one(config_for(ty, false))),
+            ("complex", compile_complex(config_for(ty, true))),
+        ] {
+            for kind in kinds(arch) {
+                let Some(code) = kernel(&mut app, kind) else {
+                    continue;
+                };
+                let (bytes, labels) = (code.machine_code().to_vec(), code.labels().to_vec());
+                let (start, end) = (label(&labels, "@body"), label(&labels, "@body_end"));
+                assert!(start > 0 && start < end, "{name} {arch} {kind}");
+                let ctx = format!("{name} {arch} {kind}");
+                let opts = DisassemblerOptions::new().body(true).data(false);
+                let hex = match disasm::listing(arch, kind, &bytes, &labels, &opts) {
+                    Ok(hex) => hex,
+                    // a SIMD kernel with a branch leaves its body for the epilogue when the lanes
+                    // diverge (non-zero return: the scalar kernel recomputes the rows)
+                    Err(e) if *kind == "simd" && e.to_string().contains("@epilogue") => {
+                        diverging += 1;
+                        continue;
+                    }
+                    Err(e) => panic!("{ctx}: {e}"),
+                };
+                bodies += 1;
+                let rows = hex_rows(&hex, arch);
+                assert_eq!(rows.first().unwrap().0, start, "{ctx}");
+                let joined: Vec<u8> = rows.iter().flat_map(|(_, b)| b.clone()).collect();
+                assert_eq!(&joined[..], &bytes[start..end], "{ctx}");
+
+                let body = disasm::listing(arch, kind, &bytes, &labels, &opts.asm(true)).unwrap();
+                assert!(
+                    !body.contains(".globl") && !body.contains(".size"),
+                    "{ctx}:\n{body}"
+                );
+                assert!(
+                    !code_lines(&body).iter().any(|l| l.trim() == "ret"),
+                    "{ctx}:\n{body}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_body_must_not_leave_itself() {
+    // nop; jmp 0 (outside the body 1..6); ret
+    let code = [0x90, 0xe9, 0xfa, 0xff, 0xff, 0xff, 0xc3, 0, 0];
+    let labels = vec![
+        (1, "@body".to_string()),
+        (6, "@body_end".to_string()),
+        (7, "@data".to_string()),
+    ];
+    let body = DisassemblerOptions::new().asm(true).body(true);
+    let e = disasm::listing("x86_64", "scalar", &code, &labels, &body).unwrap_err();
+    assert!(e.to_string().contains("outside it"), "{e}");
+    // jmp to the body's end (where it finishes): its label ends the body
+    let code = [0x90, 0xe9, 0, 0, 0, 0, 0xc3, 0, 0];
+    let text = disasm::listing("x86_64", "scalar", &code, &labels, &body).unwrap();
+    assert!(text.contains("jmp .L_body_end\n.L_body_end:\n"), "{text}");
+    // without the labels there is no body
+    let e = disasm::listing("x86_64", "scalar", &code, &labels[2..], &body).unwrap_err();
+    assert!(e.to_string().contains("no @body label"), "{e}");
+}
+
+#[test]
+fn label_prefixes_comments_and_exact() {
+    let mut app = compile_real(config_for("amd", false));
+    let opts = asm().code_prefix(".Lk3_").data_prefix(".Lkd0_");
+    let text = app.disassemble("simd", &opts).unwrap();
+    assert!(text.contains("\n.Lk3_main:\n"), "{text}");
+    assert!(text.contains("\n.Lkd0_const_0_:\n"), "{text}");
+    assert!(text.contains("[rip+.Lkd0_const_0_]"), "{text}");
+    assert!(!text.contains(".L_"), "{text}");
+
+    let plain = app
+        .disassemble("simd", &opts.clone().exact(false).comments(false))
+        .unwrap();
+    assert!(text.contains('{') && !plain.contains('{'), "{plain}");
+    assert!(!plain.contains(".insn") && !plain.contains('#'), "{plain}");
+
+    // the data area alone, under its prefix
+    let data = app.disassemble("simd", &opts.clone().code(false)).unwrap();
+    assert!(
+        data.lines()
+            .skip(1)
+            .all(|l| l.ends_with(':') || l.starts_with("\t.quad")),
+        "{data}"
+    );
+    assert!(data.contains(".Lkd0_data:\n"), "{data}");
+}
+
+#[test]
+fn options_from_text() {
+    let o = DisassemblerOptions::parse("asm;body;data=0;exact=false;code_prefix=.Lk3_").unwrap();
+    let want = DisassemblerOptions::new()
+        .asm(true)
+        .body(true)
+        .data(false)
+        .exact(false)
+        .code_prefix(".Lk3_");
+    assert_eq!(o, want);
+    assert_eq!(
+        DisassemblerOptions::parse("").unwrap(),
+        DisassemblerOptions::default()
+    );
+    for bad in [
+        "bogus",
+        "asm=2",
+        "code_prefix=a b",
+        "data_prefix=",
+        "code_prefix=3x",
+    ] {
+        assert!(DisassemblerOptions::parse(bad).is_err(), "{bad}");
+    }
+    // in dump's `what`, after the kernel
+    let mut app = compile_one(config_for("native", false));
+    let d = dir("dump-options");
+    let path = d.join("body.s");
+    assert!(app.dump(path.to_str().unwrap(), "asm-scalar;body;comments=0"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(".L_body:\n"), "{text}");
+    assert!(!app.dump(path.to_str().unwrap(), "asm-scalar;bogus"));
+}
+
+/// a body and the data area, listed apart with their prefixes, assemble together (x86-64)
+#[test]
+fn body_and_data_assemble_together() {
+    let Some([as_, _, _]) = binutils("x86_64") else {
+        eprintln!("no binutils for x86_64");
+        return;
+    };
+    let mut app = compile_complex(config_for("amd", true));
+    let mut src = String::from("\t.intel_syntax noprefix\n\t.text\nf:\n");
+    for s in 0..2 {
+        let body = asm()
+            .body(true)
+            .data(false)
+            .exact(false)
+            .comments(false)
+            .code_prefix(&format!(".Lk{s}_"))
+            .data_prefix(".Lkd0_");
+        src += &app.disassemble("simd", &body).unwrap();
+        src += "\tret\n";
+    }
+    src += "\t.p2align 6\n";
+    src += &app
+        .disassemble("simd", &asm().code(false).data_prefix(".Lkd0_"))
+        .unwrap();
+    let d = dir("body-data");
+    std::fs::write(d.join("k.s"), &src).unwrap();
+    run(&as_, &["-o", "k.o", "k.s"], &d);
 }

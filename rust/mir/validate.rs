@@ -46,7 +46,9 @@ impl Config {
 }
 
 /// the labels the generators define themselves (`set_label("@...")`)
-const GENERATOR_LABELS: [&str; 13] = [
+const GENERATOR_LABELS: [&str; 15] = [
+    "@body",
+    "@body_end",
     "@complex_root",
     "@consts",
     "@data",

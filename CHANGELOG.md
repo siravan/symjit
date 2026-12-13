@@ -1,16 +1,21 @@
 # Version 2.30.0
 
 * A disassembler for symjit's machine code (`rust/disasm/`, cargo feature `disasm`, on in the PyPI
-  wheels; it was symjit-utils' `sjb2asm`): `Application::disassemble(kernel, asm)` and `dump(name,
-  "asm-<kernel>" | "listing-<kernel>")` (kernel `scalar`, `simd` or `fast`) give a kernel of x86-64,
-  AArch64 or RISC-V as assembler input that GNU `as` assembles back to the same bytes, or as a listing
-  with offsets and bytes; labels, label references and constants are named. In Python, `disassemble(f,
-  kernel, asm=False)` and `disassembly(...)` use it alone: objdump and capstone are no longer used, and
-  the `tool` and `show_data` arguments are gone (the listing always shows the data area, each constant
-  under its label). `docs/INSPECTION.md` describes the listing. The decoders' tests are generated from
-  the encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34 kernels
-  back to their bytes. Without the feature symjit is unchanged (the decoders only read finished code);
-  with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
+  wheels; it was symjit-utils' `sjb2asm`): `Application::disassemble(kernel, &DisassemblerOptions)` and
+  `dump(name, "asm-<kernel>[;options]" | "listing-<kernel>[;options]")` (kernel `scalar`, `simd` or
+  `fast`) give a kernel of x86-64, AArch64 or RISC-V as assembler input that GNU `as` assembles back to
+  the same bytes, or as a listing with offsets and bytes; labels, label references and constants are
+  named. `DisassemblerOptions` (builder methods, or `parse("asm;body;data=0")`): `asm`; `body`, only the
+  code between the prologue and the epilogue (an error if it jumps outside itself); `code`/`data`, the
+  code or the data area alone; `exact` (off: no `{load}`/`{disp8}`/`.insn`, for code whose operands are
+  rewritten); `comments`; `code_prefix`/`data_prefix`, the labels' prefixes. In Python, `disassemble(f,
+  kernel, asm=False, body=False, ...)` and `disassembly(...)` take the same options and use symjit's
+  disassembler alone: objdump and capstone are no longer used, and the `tool` and `show_data` arguments
+  are gone. The generators label the body: `MachineCode::labels` has `@body` and `@body_end` (no bytes;
+  the code is unchanged). `docs/INSPECTION.md` describes the listing. The decoders' tests are generated
+  from the encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34
+  kernels back to their bytes. Without the feature symjit is unchanged (the decoders only read finished
+  code); with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
 
 # Version 2.29.7
 

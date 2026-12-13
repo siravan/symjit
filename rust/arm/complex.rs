@@ -255,6 +255,10 @@ impl Generator for ArmComplexGenerator {
         self.a.set_label("@data");
     }
 
+    fn mark(&mut self, label: &str) {
+        self.a.set_label(label);
+    }
+
     fn take_labels(&mut self) -> Vec<(usize, String)> {
         self.a.take_labels()
     }

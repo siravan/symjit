@@ -713,6 +713,9 @@ impl Application {
     }
 
     pub fn dump(&mut self, name: &str, what: &str) -> bool {
+        if what.starts_with("asm-") || what.starts_with("listing-") {
+            return self.dump_listing(name, what);
+        }
         match what {
             "scalar" => {
                 if let Some(f) = &self.compiled {
@@ -765,8 +768,6 @@ impl Application {
                 // application, the only MIR of a real one
                 self.save_mir_json(name, &self.bytecode.mir)
             }
-            "asm-scalar" | "asm-simd" | "asm-fast" | "listing-scalar" | "listing-simd"
-            | "listing-fast" => self.dump_listing(name, what),
             "scalar-f32" | "simd-f32" => {
                 let kernel = if what == "simd-f32" {
                     Kernel::Simd
@@ -786,14 +787,19 @@ impl Application {
     }
 
     /// A kernel ("scalar", "simd" or "fast") of the compiled application as text, by the
-    /// disassembler (`crate::disasm`, cargo feature `disasm`): `asm`, assembler input that GNU `as`
-    /// assembles back to the kernel's bytes (labels as local symbols, the constants as `.quad`s);
-    /// else a listing with each instruction's offset and bytes. The kernel is the one this
+    /// disassembler (`crate::disasm`, cargo feature `disasm`), as `opts` asks: by default a listing
+    /// with each instruction's offset and bytes; `asm`, assembler input that GNU `as` assembles back
+    /// to the kernel's bytes; `body`, only the code between the prologue and the epilogue; label
+    /// prefixes, the data area alone, ... (`DisassemblerOptions`). The kernel is the one this
     /// application runs (x86-64, aarch64 or riscv64, as compiled); the SIMD and fast kernels are
     /// compiled first if they are not yet. Nothing else is affected: the disassembler only reads
     /// the finished machine code and its labels (`MachineCode::labels`).
     #[cfg(feature = "disasm")]
-    pub fn disassemble(&mut self, kernel: &str, asm: bool) -> Result<String> {
+    pub fn disassemble(
+        &mut self,
+        kernel: &str,
+        opts: &crate::disasm::DisassemblerOptions,
+    ) -> Result<String> {
         let arch = if self.config.is_amd64() {
             "x86_64"
         } else if self.config.is_arm64() {
@@ -817,19 +823,19 @@ impl Application {
         }
         .filter(|c| c.size > 0)
         .ok_or_else(|| anyhow!("the application has no {kernel} kernel"))?;
-        let mode = if asm {
-            crate::disasm::Mode::Asm
-        } else {
-            crate::disasm::Mode::Hex
-        };
-        crate::disasm::listing(arch, kernel, code.machine_code(), code.labels(), mode)
+        crate::disasm::listing(arch, kernel, code.machine_code(), code.labels(), opts)
     }
 
-    /// `dump(name, "asm-<kernel>" | "listing-<kernel>")`: `disassemble`'s text in the file `name`
+    /// `dump(name, "asm-<kernel>[;options]" | "listing-<kernel>[;options]")`: `disassemble`'s text
+    /// in the file `name`; the options as `DisassemblerOptions::parse` reads them
+    /// (`"asm-simd;body;data=0;code_prefix=.Lk3_"`)
     #[cfg(feature = "disasm")]
     fn dump_listing(&mut self, name: &str, what: &str) -> bool {
-        let (form, kernel) = what.split_once('-').unwrap_or((what, ""));
-        match self.disassemble(kernel, form == "asm") {
+        let (head, spec) = what.split_once(';').unwrap_or((what, ""));
+        let (form, kernel) = head.split_once('-').unwrap_or((head, ""));
+        let text = crate::disasm::DisassemblerOptions::parse(spec)
+            .and_then(|opts| self.disassemble(kernel, &opts.asm(form == "asm")));
+        match text {
             Ok(text) => std::fs::write(name, text).is_ok(),
             Err(e) => {
                 eprintln!("{what}: {e}");

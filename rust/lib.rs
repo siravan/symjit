@@ -55,6 +55,8 @@ pub use compiler::{Compiler, FastFunc, Translator};
 pub use composer::Composer;
 pub use config::Config;
 pub use defuns::Defuns;
+#[cfg(feature = "disasm")]
+pub use disasm::DisassemblerOptions;
 pub use downgrade::Kernel as F32Kernel;
 pub use expr::Expr;
 pub use instruction::{BuiltinSymbol, Instruction, Slot, SymbolicaModel};

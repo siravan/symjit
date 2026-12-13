@@ -14,6 +14,7 @@ into the PyPI wheels): no external tool is needed, and code generated for anothe
 """
 
 import os
+import re
 import sys
 import tempfile
 
@@ -54,7 +55,23 @@ def _dump_text(compiler, what):
         os.remove(path)
 
 
-def disassembly(f, kernel="scalar", asm=False):
+def _spec(asm, body, code, data, exact, comments, code_prefix, data_prefix):
+    """the options as `dump`'s `what` reads them after the kernel (`;body;data=0;...`)"""
+    items = []
+    for key, value, default in (("body", body, False), ("code", code, True), ("data", data, True),
+                                ("exact", exact, True), ("comments", comments, True)):
+        if bool(value) != default:
+            items.append(f"{key}={int(bool(value))}")
+    for key, value in (("code_prefix", code_prefix), ("data_prefix", data_prefix)):
+        if value is not None:
+            if not re.fullmatch(r"[A-Za-z_.$][A-Za-z0-9_.$]*", value):
+                raise ValueError(f"{key} `{value}`: letters, digits, `_`, `.`, `$`")
+            items.append(f"{key}={value}")
+    return "".join(";" + i for i in items)
+
+
+def disassembly(f, kernel="scalar", asm=False, body=False, code=True, data=True, exact=True,
+                comments=True, code_prefix=None, data_prefix=None):
     """Returns the disassembled machine code of a compiled Symjit function as a string.
 
     See `disassemble` for the parameters.
@@ -71,16 +88,19 @@ def disassembly(f, kernel="scalar", asm=False):
     if ty == "bytecode":
         raise ValueError("the compiler type `bytecode` does not generate machine code")
 
+    spec = _spec(asm, body, code, data, exact, comments, code_prefix, data_prefix)
     try:
-        return _dump_text(compiler, f"{'asm' if asm else 'listing'}-{kernel}").rstrip("\n")
+        return _dump_text(compiler, f"{'asm' if asm else 'listing'}-{kernel}{spec}").rstrip("\n")
     except ValueError:
+        why = " (its body refers to code outside it?)" if body else ""
         raise ValueError(
-            f"the `{kernel}` kernel is not available for this function, or this symjit was built "
-            "without its disassembler (cargo feature `disasm`)"
+            f"the `{kernel}` kernel is not available for this function{why}, or this symjit was "
+            "built without its disassembler (cargo feature `disasm`); symjit's reason is on stderr"
         ) from None
 
 
-def disassemble(f, kernel="scalar", asm=False, file=None):
+def disassemble(f, kernel="scalar", asm=False, body=False, code=True, data=True, exact=True,
+                comments=True, code_prefix=None, data_prefix=None, file=None):
     """Prints the disassembled machine code of a compiled Symjit function.
 
     Parameters
@@ -95,6 +115,16 @@ def disassemble(f, kernel="scalar", asm=False, file=None):
     asm (default `False`): the kernel as assembler input (GNU `as`; Intel syntax on x86-64)
         that assembles back to the same bytes, instead of a listing with each instruction's
         offset and bytes.
+    body (default `False`): only the body, the code between the prologue and the epilogue (no
+        function directives). A body that jumps outside itself is an error: e.g. the SIMD kernel
+        of a function with branches, which leaves for the epilogue when its lanes diverge.
+    code, data (default `True`): the code and the data area (the constants and the function
+        table); `code=False` lists the data area alone.
+    exact (default `True`): keep what makes GNU `as` encode each instruction as symjit did
+        (`{load}`, `{disp8}`, `.insn` on x86-64); `False` writes plain instructions.
+    comments (default `True`): the header line and the comments (label references, constants).
+    code_prefix, data_prefix (default `None`, i.e. `.L_`): the prefixes of the code and the data
+        labels in the assembly form, e.g. to put several kernels into one file.
     file (default `None`): the stream to print to (`sys.stdout` if `None`).
 
     The listing names the assembler's labels (`@main`, ...) and the targets of branches and
@@ -107,4 +137,6 @@ def disassemble(f, kernel="scalar", asm=False, file=None):
     >>> f = compile_func([x, y], [x * y + 1.0])
     >>> disassemble(f, "simd")
     """
-    print(disassembly(f, kernel=kernel, asm=asm), file=file or sys.stdout)
+    text = disassembly(f, kernel=kernel, asm=asm, body=body, code=code, data=data, exact=exact,
+                       comments=comments, code_prefix=code_prefix, data_prefix=data_prefix)
+    print(text, file=file or sys.stdout)

@@ -57,6 +57,12 @@ pub trait Generator {
     /// bytes. Generators that do not emit machine code (`Complexifier`) ignore it.
     fn mark_data(&mut self) {}
 
+    /// Marks the current point of the code with a label of the generator's own (no bytes):
+    /// `@body` and `@body_end` around the replayed MIR (`Builder::compile_from_mir`), where the
+    /// prologue ends and the epilogue starts (the disassembler's `body` option). Generators that do
+    /// not emit machine code ignore it.
+    fn mark(&mut self, _label: &str) {}
+
     /// Moves the labels out (offset, name), sorted by offset, after `seal`: kept in the
     /// kernel's `MachineCode::labels`. Generators without labels return none.
     fn take_labels(&mut self) -> Vec<(usize, String)> {
