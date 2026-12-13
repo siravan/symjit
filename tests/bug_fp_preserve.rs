@@ -29,20 +29,22 @@ unsafe fn observe(
     let status: usize;
     // Explicit clobbers make this wrapper preserve its caller's original
     // registers even when the generated function violates the ABI.
-    asm!(
-        "ldp d8, d9, [x20, #0]", "ldp d10, d11, [x20, #16]",
-        "ldp d12, d13, [x20, #32]", "ldp d14, d15, [x20, #48]",
-        "blr x16",
-        "stp d8, d9, [x21, #0]", "stp d10, d11, [x21, #16]",
-        "stp d12, d13, [x21, #32]", "stp d14, d15, [x21, #48]",
-        in("x16") function,
-        inlateout("x0") 0usize => status,
-        in("x1") planes, in("x2") 0usize, in("x3") params,
-        in("x21") actual.as_mut_ptr(), in("x20") SENTINELS.as_ptr(),
-        out("v8") _, out("v9") _, out("v10") _, out("v11") _,
-        out("v12") _, out("v13") _, out("v14") _, out("v15") _,
-        clobber_abi("C"),
-    );
+    unsafe {
+        asm!(
+            "ldp d8, d9, [x20, #0]", "ldp d10, d11, [x20, #16]",
+            "ldp d12, d13, [x20, #32]", "ldp d14, d15, [x20, #48]",
+            "blr x16",
+            "stp d8, d9, [x21, #0]", "stp d10, d11, [x21, #16]",
+            "stp d12, d13, [x21, #32]", "stp d14, d15, [x21, #48]",
+            in("x16") function,
+            inlateout("x0") 0usize => status,
+            in("x1") planes, in("x2") 0usize, in("x3") params,
+            in("x21") actual.as_mut_ptr(), in("x20") SENTINELS.as_ptr(),
+            out("v8") _, out("v9") _, out("v10") _, out("v11") _,
+            out("v12") _, out("v13") _, out("v14") _, out("v15") _,
+            clobber_abi("C"),
+        );
+    }
     (status as i32, actual)
 }
 

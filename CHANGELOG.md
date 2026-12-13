@@ -16,6 +16,12 @@
   from the encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34
   kernels back to their bytes. Without the feature symjit is unchanged (the decoders only read finished
   code); with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
+* Rust edition 2024 (building symjit needs Rust 1.85 or newer): the C interface's functions are
+  `#[unsafe(no_mangle)]`, `extern` blocks `unsafe extern`, and the unsafe operations in `unsafe fn`s
+  (the trampolines of user functions in `rust/defuns.rs`) have their own `unsafe` blocks. `rustfmt.toml`
+  keeps the 2021 formatting style. The code is otherwise unchanged.
+* The cargo feature `selinux-fix` is removed (memmap2's anonymous maps instead of the page allocator,
+  from Cranelift's `memory.rs`): it was never enabled and had not built for a long time.
 
 # Version 2.29.7
 

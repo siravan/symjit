@@ -12,7 +12,8 @@ fn only_default_reads_the_file() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("symjit.toml");
     std::fs::write(&path, "ty = \"bytecode\"\n").unwrap();
-    std::env::set_var("SYMJIT_TOML", &path);
+    // SAFETY: the only test of this binary: no other thread reads the environment.
+    unsafe { std::env::set_var("SYMJIT_TOML", &path) };
 
     assert!(Config::default().is_bytecode());
     assert!(!Config::builtin().is_bytecode());

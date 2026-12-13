@@ -250,7 +250,10 @@ per-host baseline (run by hand, not in the test suite).
   (GNU `as`, Keystone, or Capstone-checked encoders). Keep them generated, not hand-edited; record
   intentional deviations as `NOTE:` comments or `#[ignore = "reason"]`.
 - **Never run rustfmt on `lib.rs` or a `mod.rs`**: it recurses into every module (several files are not
-  rustfmt-clean). Format single leaf files, or check with `rustfmt --edition 2021 --check <file>`.
+  rustfmt-clean). Format single leaf files, or check with `rustfmt --check <file>`: `rustfmt.toml` sets
+  the crate's edition (2024, since 2.30.0) and keeps the 2021 style (`style_edition`), so that formatted
+  files stay as they are. Edition 2024 needs Rust 1.85 or newer; `unsafe fn` bodies wrap their unsafe
+  operations in `unsafe {}` (`unsafe_op_in_unsafe_fn`), and the C interface is `#[unsafe(no_mangle)]`.
 - **Known open defects**: RISC-V `round`/`trunc`/`floor`/`ceiling` go through `fcvt.l.d` (sign of zero lost,
   wrong for |x| ≥ 2^63, ±inf, NaN; to be fixed with Zfa's `fround.d` in the RVA23 backend, not in the
   current one); Cephes' `gamma(±0)` is NaN and its `loggamma` is inaccurate near 1 and 2

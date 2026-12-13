@@ -88,7 +88,7 @@ impl fmt::Debug for Func {
 // std already links libm; an explicit #[link(name = "m")] moves it ahead of
 // compiler_builtins and silently replaces the real cbrt with glibc's (~3 ulp).
 #[cfg(all(target_family = "unix", feature = "libm"))]
-extern "C" {
+unsafe extern "C" {
     fn csin(z: Complex<f64>) -> Complex<f64>;
     fn ccos(z: Complex<f64>) -> Complex<f64>;
     fn ctan(z: Complex<f64>) -> Complex<f64>;

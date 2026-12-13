@@ -1,0 +1,3 @@
+# rustfmt on single files (see CLAUDE.md): parse as the crate's edition, keep the 2021 style
+edition = "2024"
+style_edition = "2021"
