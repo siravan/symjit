@@ -37,6 +37,8 @@ except ImportError:
 
 HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
 HOST_ARCH = "x86_64" if HOST_X86 else "aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "riscv64"
+# the host's kernels (RISC-V has no SIMD kernel)
+HOST_KERNELS = ("scalar",) if HOST_ARCH == "riscv64" else ("scalar", "simd")
 
 x, y = symbols("x y")
 
@@ -318,7 +320,7 @@ class OptionTests(unittest.TestCase):
         self.f = compile_func([x, y], [x * y + 3.5, sin(x) * y])
 
     def test_body_is_part_of_the_kernel(self):
-        for kernel in ("scalar", "simd"):
+        for kernel in HOST_KERNELS:
             full = disassembly(self.f, kernel)
             body = disassembly(self.f, kernel, body=True, data=False)
             self.assertIn("\n@body:\n", body)
@@ -328,7 +330,7 @@ class OptionTests(unittest.TestCase):
             self.assertNotIn("ret", mnemonics(parse_listing(body, HOST_ARCH)))
 
     def test_asm_body_with_prefixes(self):
-        text = disassembly(self.f, "simd", asm=True, body=True, data=False, exact=False, comments=False,
+        text = disassembly(self.f, HOST_KERNELS[-1], asm=True, body=True, data=False, exact=False, comments=False,
                            code_prefix=".Lk3_", data_prefix=".Lkd0_")
         self.assertTrue(text.startswith(".Lk3_body:\n"), text)
         self.assertNotIn(".globl", text)
