@@ -14,7 +14,7 @@ use std::process::Command;
 use symjit::backend::MachineCode;
 use symjit::disasm;
 use symjit::DisassemblerOptions;
-use symjit::{Application, Compiled, Complex, Composer, Config, Slot, Translator};
+use symjit::{Application, Compiled, Complex, Composer, Config, F32Kernel, Slot, Translator};
 
 fn dir(name: &str) -> PathBuf {
     let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -658,4 +658,79 @@ fn body_and_data_assemble_together() {
     let d = dir("body-data");
     std::fs::write(d.join("k.s"), &src).unwrap();
     run(&as_, &["-o", "k.o", "k.s"], &d);
+}
+
+/// x y + 3.5 and (x - y) / (x x + 1.25) of two states: no function calls, no branches (the f32
+/// downgrade refuses both)
+fn compile_plain(config: Config) -> Application {
+    let mut config = config;
+    config.set_symbolica(false);
+    let (x, y) = (symjit::var("x"), symjit::var("y"));
+    let f = &(&x * &y) + &symjit::Expr::from(3.5);
+    let g = &(&x - &y) / &(&(&x * &x) + &symjit::Expr::from(1.25));
+    symjit::Compiler::with_config(config)
+        .compile(&[x, y], &[f, g])
+        .unwrap()
+}
+
+#[test]
+fn f32_kernels() {
+    // the f32 twins (`downgrade_f32`): listed with the f64 kernel's labels, the constants as floats;
+    // the assembly form assembles back to the downgraded bytes. Every architecture on any host
+    // (`downgrade_f32` rewrites the application's machine code, not the host's).
+    let mut checked = 0;
+    let mut done = Vec::new();
+    for (ty, arch) in [("amd", "x86_64"), ("arm", "aarch64"), ("riscv", "riscv64")] {
+        for complex in [false, true] {
+            let mut app = compile_plain(config_for(ty, complex));
+            for (kind, k) in [
+                ("scalar-f32", F32Kernel::Scalar),
+                ("simd-f32", F32Kernel::Simd),
+            ] {
+                if arch == "riscv64" && k == F32Kernel::Simd {
+                    assert!(app.disassemble(kind, &asm()).is_err());
+                    continue;
+                }
+                let bytes = match app.downgrade_f32(k) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        // x86 kernels are SSE ones without an AVX host (no f32 rules; no SIMD
+                        // kernel); the downgrade has no rule for some complex kernels' instructions
+                        // (x86-64: vshufpd)
+                        let avx_host = cfg!(target_arch = "x86_64");
+                        assert!(
+                            complex || (arch == "x86_64" && (k == F32Kernel::Simd || !avx_host)),
+                            "{ty} {kind} {complex}: {e}"
+                        );
+                        continue;
+                    }
+                };
+                let listing = app.disassemble(kind, &asm()).unwrap();
+                let entry = kind.replace('-', "_");
+                let ctx = format!("{arch} {kind} complex={complex}:\n{listing}");
+                assert!(
+                    listing.contains(&format!("symjit {kind} kernel, {arch},")),
+                    "{ctx}"
+                );
+                assert!(listing.contains(&format!("\nsymjit_{entry}:\n")), "{ctx}");
+                check_decoded(&listing, &ctx);
+                // a constant's note is its float (3.5 = 0x40600000 in both halves)
+                assert!(listing.contains(".quad 0x4060000040600000"), "{ctx}");
+                assert!(!listing.contains("= 2.0000004731118679"), "{ctx}");
+                let d = dir(&format!("f32-{arch}-{kind}-{complex}"));
+                assembles_to(&listing, arch, &entry, &bytes, &d);
+                // the hex form covers the whole kernel
+                let hex = app.disassemble(kind, &DisassemblerOptions::new()).unwrap();
+                assert!(hex.contains(&format!("{} bytes", bytes.len())), "{hex}");
+                checked += 1;
+                done.push(format!(
+                    "{arch} {kind}{}",
+                    if complex { " complex" } else { "" }
+                ));
+            }
+        }
+    }
+    // at least the real kernels: AArch64 scalar and SIMD, RISC-V scalar (and x86-64 scalar on an x86 host)
+    assert!(checked >= 3, "{checked}");
+    eprintln!("f32 listings checked: {}", done.join(", "));
 }

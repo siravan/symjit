@@ -312,6 +312,22 @@ class CrossArchitectureTests(ListingChecks, unittest.TestCase):
 
 
 @needs_disasm
+class F32Tests(unittest.TestCase):
+    """the f32 twins of the kernels (no math calls: the downgrade refuses them)"""
+
+    def test_scalar_f32(self):
+        f = compile_func([x, y], [x * y + 3.5])
+        text = disassembly(f, "scalar-f32", asm=True)
+        self.assertIn(f"symjit scalar-f32 kernel, {HOST_ARCH}", text)
+        self.assertIn("\nsymjit_scalar_f32:\n", text)
+        self.assertIn(".quad 0x4060000040600000", text)  # 3.5 as a float in both halves
+
+    def test_math_calls_are_refused(self):
+        with self.assertRaises(ValueError):
+            disassembly(compile_sample(), "scalar-f32")
+
+
+@needs_disasm
 class OptionTests(unittest.TestCase):
     """the options after `asm`: body, code/data, exact, comments, label prefixes"""
 

@@ -335,7 +335,9 @@ fn plain(text: &str) -> &str {
 }
 
 /// the data area as items: `.quad`s, split where a label falls inside one
-fn data_items(code: &[u8], code_end: usize, labels: &BTreeMap<usize, Vec<&str>>) -> Vec<Item> {
+/// (`f32`: an f32 kernel's data area, each double converted to its float in both halves: the notes
+/// show the float)
+fn data_items(code: &[u8], code_end: usize, labels: &BTreeMap<usize, Vec<&str>>, f32: bool) -> Vec<Item> {
     let mut items = Vec::new();
     let mut ofs = code_end;
     let mut kind_address = false;
@@ -357,6 +359,8 @@ fn data_items(code: &[u8], code_end: usize, labels: &BTreeMap<usize, Vec<&str>>)
             let q = u64::from_le_bytes(code[ofs..ofs + 8].try_into().unwrap());
             let note = if kind_address {
                 "address in the process that compiled the kernel".to_string()
+            } else if f32 {
+                format!("{:?}", f32::from_bits(q as u32))
             } else {
                 format!("{:?}", f64::from_bits(q))
             };
@@ -378,7 +382,8 @@ fn data_items(code: &[u8], code_end: usize, labels: &BTreeMap<usize, Vec<&str>>)
     items
 }
 
-/// the listing of a kernel (`kind`: "scalar", "simd" or "fast") as `opts` asks
+/// the listing of a kernel (`kind`: "scalar", "simd" or "fast", or the f32 twins "scalar-f32" and
+/// "simd-f32", whose constants are floats) as `opts` asks
 pub fn listing(
     arch: &str,
     kind: &str,
@@ -417,7 +422,7 @@ pub fn listing(
     };
 
     let mut items = dec.decode(&code[..code_end]);
-    items.extend(data_items(code, code_end, &by_offset));
+    items.extend(data_items(code, code_end, &by_offset, kind.ends_with("-f32")));
 
     // the points a label can be written at: item starts and the end
     let mut points: HashSet<usize> = items.iter().map(|i| i.pc).collect();
@@ -546,7 +551,7 @@ pub fn listing(
     };
 
     let mut out = String::new();
-    let entry = format!("symjit_{}", kind);
+    let entry = format!("symjit_{}", kind.replace('-', "_"));
     // the function's directives: the whole code in the assembly form
     let function = mode == Mode::Asm && opts.code && !opts.body;
 

@@ -2,7 +2,9 @@
 
 `symjit.disassemble(f, kernel)` prints the machine code of a compiled function (`Func`, `FuncComplex` or
 `SymbolicaFunc`), and `symjit.disassembly(f, kernel)` returns it as a string. `kernel` is `"scalar"` (the
-default: one point a call), `"simd"` (the vectorized kernel) or `"fast"`; the listings come from symjit's own
+default: one point a call), `"simd"` (the vectorized kernel) or `"fast"`, or `"scalar-f32"` / `"simd-f32"`,
+the f32 twin of the scalar or SIMD kernel (`Application::downgrade_f32`: its constants are listed as floats;
+not for kernels that call math functions); the listings come from symjit's own
 disassembler (the Rust library's cargo feature `disasm`, built into the PyPI wheels), so no external tool is
 needed. For example,
 

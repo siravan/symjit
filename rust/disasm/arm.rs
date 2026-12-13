@@ -113,6 +113,56 @@ const M_A: u32 = 0x1f << 10;
 
 /// decodes one instruction word; `None` if symjit does not emit it
 pub fn decode_word(w: u32) -> Option<Ins> {
+    decode_double(w).or_else(|| decode_single(w))
+}
+
+/// the single-precision twins of the double instructions (the f32 kernels, `downgrade_f32`; the
+/// rules of `arm/downgrade.rs`): the size bit (bit 22; bit 29 for the vector `fmov #imm`) of a
+/// scalar floating-point or Advanced SIMD word flipped back, decoded as its double twin, the
+/// registers renamed (d to s, .2d to .4s, d[i] to s[i])
+fn decode_single(w: u32) -> Option<Ins> {
+    if (w >> 25) & 7 != 7 {
+        return None;
+    }
+    let (twin, scalar_pair) = if w & 0x9ff80000 == 0x0f000000 {
+        // the vector fmov #imm: op (bit 29) 0
+        (w | (1 << 29), false)
+    } else if w & (1 << 22) == 0 {
+        (w | (1 << 22), w & 0xff3ffc00 == 0x7e30d800)
+    } else {
+        return None;
+    };
+    let double = decode_double(twin)?;
+    let ops = double
+        .ops
+        .into_iter()
+        .map(|op| match op {
+            Op::Text(s) => Op::Text(single_reg(&s, scalar_pair)),
+            op => op,
+        })
+        .collect();
+    Some(Ins {
+        mnemonic: double.mnemonic,
+        ops,
+    })
+}
+
+/// a double register's single name: `d3` → `s3`, `v3.2d` → `v3.4s` (`v3.2s` for `faddp`'s
+/// source), `v3.d[1]` → `v3.s[1]`
+fn single_reg(s: &str, scalar_pair: bool) -> String {
+    if let Some(n) = s.strip_prefix('d') {
+        if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() {
+            return format!("s{n}");
+        }
+    }
+    if let Some(r) = s.strip_suffix(".2d") {
+        return format!("{r}.{}", if scalar_pair { "2s" } else { "4s" });
+    }
+    s.replace(".d[", ".s[")
+}
+
+/// the instructions of symjit's double kernels
+fn decode_double(w: u32) -> Option<Ins> {
     let rd = w & 0x1f;
     let rn = (w >> 5) & 0x1f;
     let rm = (w >> 16) & 0x1f;

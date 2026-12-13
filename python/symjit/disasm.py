@@ -22,7 +22,7 @@ from .func import Func, FuncComplex, SymbolicaFunc
 
 __all__ = ["disassemble", "disassembly"]
 
-KERNELS = ("scalar", "simd", "fast", "bytecode")
+KERNELS = ("scalar", "simd", "fast", "scalar-f32", "simd-f32", "bytecode")
 
 
 def _compiler_of(f):
@@ -111,6 +111,9 @@ def disassemble(f, kernel="scalar", asm=False, body=False, code=True, data=True,
         * "scalar": the kernel used for scalar (single-point) calls.
         * "simd": the SIMD kernel used for vectorized calls on arrays.
         * "fast": the fast kernel, if the function has one.
+        * "scalar-f32", "simd-f32": the f32 twin of the scalar or SIMD kernel (the kernel rewritten
+          into f32, its constants rounded; x86-64 with AVX, AArch64, RISC-V scalar only). Not
+          for functions that call math functions, or SIMD kernels that branch on their lanes.
         * "bytecode": prints the intermediate bytecode instead of machine code.
     asm (default `False`): the kernel as assembler input (GNU `as`; Intel syntax on x86-64)
         that assembles back to the same bytes, instead of a listing with each instruction's

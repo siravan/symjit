@@ -786,29 +786,41 @@ impl Application {
         }
     }
 
-    /// A kernel ("scalar", "simd" or "fast") of the compiled application as text, by the
+    /// A kernel ("scalar", "simd" or "fast", or the f32 twin of the scalar or SIMD kernel, "scalar-f32"
+    /// or "simd-f32", as `downgrade_f32` makes it) of the compiled application as text, by the
     /// disassembler (`crate::disasm`, cargo feature `disasm`), as `opts` asks: by default a listing
-    /// with each instruction's offset and bytes; `asm`, assembler input that GNU `as` assembles back
-    /// to the kernel's bytes; `body`, only the code between the prologue and the epilogue; label
-    /// prefixes, the data area alone, ... (`DisassemblerOptions`). The kernel is the one this
-    /// application runs (x86-64, aarch64 or riscv64, as compiled); the SIMD and fast kernels are
-    /// compiled first if they are not yet. Nothing else is affected: the disassembler only reads
-    /// the finished machine code and its labels (`MachineCode::labels`).
+    /// with each instruction's offset and bytes; `asm`, assembler input that GNU `as` assembles back to
+    /// the kernel's bytes; `body`, only the code between the prologue and the epilogue; label prefixes,
+    /// the data area alone, ... (`DisassemblerOptions`). The kernel is the one this application runs
+    /// (x86-64, aarch64 or riscv64, as compiled); the SIMD and fast kernels are compiled first if they
+    /// are not yet. Nothing else is affected: the disassembler only reads the finished machine code and
+    /// its labels (`MachineCode::labels`).
     #[cfg(feature = "disasm")]
     pub fn disassemble(
         &mut self,
         kernel: &str,
         opts: &crate::disasm::DisassemblerOptions,
     ) -> Result<String> {
-        let arch = if self.config.is_amd64() {
-            "x86_64"
-        } else if self.config.is_arm64() {
-            "aarch64"
-        } else if self.config.is_riscv64() {
-            "riscv64"
-        } else {
-            return Err(anyhow!("the application is not compiled to machine code"));
-        };
+        let arch = self.machine_arch()?;
+        if let Some(base) = kernel.strip_suffix("-f32") {
+            let k = match base {
+                "scalar" => Kernel::Scalar,
+                "simd" => Kernel::Simd,
+                _ => {
+                    return Err(anyhow!(
+                        "unknown kernel `{kernel}` (scalar-f32 or simd-f32)"
+                    ))
+                }
+            };
+            let code = self.downgrade_f32(k)?;
+            let m = match k {
+                Kernel::Scalar => self.compiled.as_ref(),
+                Kernel::Simd => self.compiled_simd.as_ref(),
+            }
+            .ok_or_else(|| anyhow!("no compiled {k:?} kernel"))?;
+            // the same lengths and offsets as the f64 kernel: its labels
+            return crate::disasm::listing(arch, kernel, &code, m.labels(), opts);
+        }
         let code = match kernel {
             "scalar" => self.compiled.as_ref(),
             "simd" => {
@@ -819,7 +831,11 @@ impl Application {
                 self.prepare_fast();
                 self.compiled_fast.as_ref()
             }
-            _ => return Err(anyhow!("unknown kernel `{kernel}` (scalar, simd or fast)")),
+            _ => {
+                return Err(anyhow!(
+                    "unknown kernel `{kernel}` (scalar, simd, fast, scalar-f32 or simd-f32)"
+                ));
+            }
         }
         .filter(|c| c.size > 0)
         .ok_or_else(|| anyhow!("the application has no {kernel} kernel"))?;
@@ -857,15 +873,7 @@ impl Application {
     /// functions, and SIMD kernels that branch on their lanes, are refused; riscv64 has only the
     /// scalar kernel.
     pub fn downgrade_f32(&mut self, kernel: Kernel) -> Result<Vec<u8>> {
-        let arch = if cfg!(target_arch = "x86_64") {
-            "x86_64"
-        } else if cfg!(target_arch = "aarch64") {
-            "aarch64"
-        } else if cfg!(target_arch = "riscv64") {
-            "riscv64"
-        } else {
-            return Err(anyhow!("no f32 kernels on this architecture"));
-        };
+        let arch = self.machine_arch()?;
 
         if kernel == Kernel::Simd {
             if arch == "riscv64" {
@@ -881,6 +889,20 @@ impl Application {
         .ok_or_else(|| anyhow!("no compiled {kernel:?} kernel"))?;
 
         downgrade_f32(arch, kernel, m.machine_code(), m.labels())
+    }
+
+    /// the architecture of the application's machine code (its configuration's, which may be another
+    /// than the host's: `ty = "arm"` on x86-64)
+    fn machine_arch(&self) -> Result<&'static str> {
+        if self.config.is_amd64() {
+            Ok("x86_64")
+        } else if self.config.is_arm64() {
+            Ok("aarch64")
+        } else if self.config.is_riscv64() {
+            Ok("riscv64")
+        } else {
+            Err(anyhow!("the application is not compiled to machine code"))
+        }
     }
 
     pub fn dumps(&self) -> Vec<u8> {

@@ -16,6 +16,11 @@
   from the encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34
   kernels back to their bytes. Without the feature symjit is unchanged (the decoders only read finished
   code); with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
+* The f32 kernels in the disassembler: `disassemble("scalar-f32" | "simd-f32", ..)` and
+  `dump(.., "asm-simd-f32")` (Python: `disassemble(f, "simd-f32")`) list the f32 twin that
+  `downgrade_f32` makes, with the f64 kernel's labels and the constants as floats; the AArch64 and
+  RISC-V decoders read the single-precision forms. `downgrade_f32` rewrites the application's
+  machine code by the application's architecture, not the host's (`ty = "arm"` on x86-64).
 * Rust edition 2024 (building symjit needs Rust 1.85 or newer): the C interface's functions are
   `#[unsafe(no_mangle)]`, `extern` blocks `unsafe extern`, and the unsafe operations in `unsafe fn`s
   (the trampolines of user functions in `rust/defuns.rs`) have their own `unsafe` blocks. `rustfmt.toml`

@@ -82,6 +82,60 @@ fn rm(f3: u32) -> Vec<Op> {
 
 /// decodes one instruction word; `None` if symjit does not emit it
 pub fn decode_word(w: u32) -> Option<Ins> {
+    decode_double(w).or_else(|| decode_single(w))
+}
+
+/// the single-precision twins of the double instructions (the f32 kernels, `downgrade_f32`): `flw`/`fsw`
+/// (funct3 2 for 3) and the F forms (fmt 00 for 01), decoded as their double twin and renamed
+fn decode_single(w: u32) -> Option<Ins> {
+    let opcode = w & 0x7f;
+    let twin = match opcode {
+        0x07 | 0x27 if (w >> 12) & 7 == 2 => w | (1 << 12),
+        0x53 | 0x43 | 0x47 | 0x4b | 0x4f if (w >> 25) & 3 == 0 => w | (1 << 25),
+        _ => return None,
+    };
+    let double = decode_double(twin)?;
+    let m = match double.mnemonic {
+        "fld" => "flw",
+        "fsd" => "fsw",
+        "fmv.x.d" => "fmv.x.w",
+        "fmv.d.x" => "fmv.w.x",
+        "fcvt.w.d" => "fcvt.w.s",
+        "fcvt.l.d" => "fcvt.l.s",
+        "fcvt.d.l" => "fcvt.s.l",
+        "fcvt.d.w" => {
+            // not exact in single precision: the rounding mode is written
+            let mut ops = double.ops;
+            ops.extend(rm((w >> 12) & 7));
+            return ins("fcvt.s.w", ops);
+        }
+        "fadd.d" => "fadd.s",
+        "fsub.d" => "fsub.s",
+        "fmul.d" => "fmul.s",
+        "fdiv.d" => "fdiv.s",
+        "fsqrt.d" => "fsqrt.s",
+        "fmv.d" => "fmv.s",
+        "fneg.d" => "fneg.s",
+        "fabs.d" => "fabs.s",
+        "fsgnj.d" => "fsgnj.s",
+        "fsgnjn.d" => "fsgnjn.s",
+        "fsgnjx.d" => "fsgnjx.s",
+        "fmin.d" => "fmin.s",
+        "fmax.d" => "fmax.s",
+        "feq.d" => "feq.s",
+        "flt.d" => "flt.s",
+        "fle.d" => "fle.s",
+        "fmadd.d" => "fmadd.s",
+        "fmsub.d" => "fmsub.s",
+        "fnmsub.d" => "fnmsub.s",
+        "fnmadd.d" => "fnmadd.s",
+        _ => return None,
+    };
+    ins(m, double.ops)
+}
+
+/// the instructions of symjit's double kernels
+fn decode_double(w: u32) -> Option<Ins> {
     use Op::*;
 
     let rd = (w >> 7) & 0x1f;
