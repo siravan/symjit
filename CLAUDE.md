@@ -14,8 +14,9 @@ talks to it over a C ABI with `ctypes`. The crate also has a public Rust API (`C
 [symjit-utils](https://github.com/siravan/symjit-utils)). Prose docs are in `docs/`
 (COMPILATION, COMPOSER, FUNCTIONS, INSPECTION, OPTIMIZATION, SYMBOLICA, COMPANIONS).
 
-Branches: `v228` is the 2.28.x line (2.28.0, 2.28.1, ...), `v227` the 2.27.x line; each minor version
-gets its own branch (`v229` for 2.29).
+Branches: `v230` is the main branch (the 2.30.x line; GitHub's default): new work branches off it and
+is merged into it. Each earlier minor version has its own maintenance branch: `v229` (2.29.x), `v228`
+(2.28.x), `v227` (2.27.x).
 
 ## Build, test, run
 
