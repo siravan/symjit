@@ -20,7 +20,10 @@
   `dump(.., "asm-simd-f32")` (Python: `disassemble(f, "simd-f32")`) list the f32 twin that
   `downgrade_f32` makes, with the f64 kernel's labels and the constants as floats; the AArch64 and
   RISC-V decoders read the single-precision forms. `downgrade_f32` rewrites the application's
-  machine code by the application's architecture, not the host's (`ty = "arm"` on x86-64).
+  machine code by the application's architecture, not the host's (`ty = "arm"` on x86-64). The x86-64
+  decoder reads the AVX-512 single-precision forms `downgrade_f32` writes (`vpmovd2m`, `vpmovm2d`,
+  `vrndscaleps`, `vrndscaless`; an AVX-512 f32 kernel with an `ifelse` could not be listed before); its
+  tests include the f32 side of every pair in `rust/amd/downgrade.rs`.
 * Rust edition 2024 (building symjit needs Rust 1.85 or newer): the C interface's functions are
   `#[unsafe(no_mangle)]`, `extern` blocks `unsafe extern`, and the unsafe operations in `unsafe fn`s
   (the trampolines of user functions in `rust/defuns.rs`) have their own `unsafe` blocks. `rustfmt.toml`
