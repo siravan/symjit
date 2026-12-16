@@ -287,8 +287,9 @@ impl Mir {
         if let Instruction::Save { .. } = *q0 {
             if let Instruction::Load { .. } = *q1 {
                 if let Instruction::Save { .. } = *q2 {
-                    code.push(q0);
+                    // q0 is pushed only on a match: else the caller emits it (a second store)
                     if q0.src() == Reg::Ret && q0.loc() == q1.loc() && q1.dst() == q2.src() {
+                        code.push(q0);
                         return Some(Instruction::Save {
                             src: Reg::Ret,
                             loc: q2.loc(),
