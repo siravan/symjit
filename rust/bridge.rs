@@ -20,6 +20,7 @@ struct Span {
     end: usize,
     count: usize,
     valid: bool,
+    first_is_load: bool, // the earliest access reads the slot (written outside this code)
     reg: Option<Reg>,
 }
 
@@ -27,6 +28,8 @@ struct Span {
 pub struct BridgeAllocator {
     config: Config,
     live: Vec<u32>,
+    defs: Vec<u32>, // registers written by each instruction (live or not)
+    fixed: u32,     // slots below are the ABI/argument area, read by callees
     spans: HashMap<Loc, Span>,
     available: u32,
     is_complexified: bool,
@@ -35,8 +38,10 @@ pub struct BridgeAllocator {
 impl BridgeAllocator {
     pub fn new(config: Config) -> BridgeAllocator {
         BridgeAllocator {
-            config,
+            config: config.clone(),
             live: Vec::new(),
+            defs: Vec::new(),
+            fixed: config.fixed(),
             spans: HashMap::new(),
             available: 0,
             is_complexified: false,
@@ -103,12 +108,14 @@ impl BridgeAllocator {
     }
 
     fn load(&mut self, loc: &Loc, ip: usize, cond: bool) {
-        if let Loc::Stack(_) = &loc {
+        if let Loc::Stack(idx) = &loc {
+            let cond = cond || *idx < self.fixed;
             match self.spans.get_mut(loc) {
                 Some(s) => {
                     s.count += 1;
                     s.valid &= !cond;
                     s.start = ip;
+                    s.first_is_load = true;
                 }
                 None => {
                     self.spans.insert(
@@ -119,6 +126,7 @@ impl BridgeAllocator {
                             end: ip,
                             count: 1,
                             valid: !cond,
+                            first_is_load: true,
                             reg: None,
                         },
                     );
@@ -128,10 +136,13 @@ impl BridgeAllocator {
     }
 
     fn save(&mut self, loc: &Loc, ip: usize) {
-        if let Loc::Stack(_) = loc {
+        if let Loc::Stack(idx) = loc {
+            let fixed = *idx < self.fixed;
             match self.spans.get_mut(loc) {
                 Some(s) => {
                     s.start = ip;
+                    s.first_is_load = false;
+                    s.valid &= !fixed;
                 }
                 None => {
                     self.spans.insert(
@@ -141,7 +152,8 @@ impl BridgeAllocator {
                             start: ip,
                             end: ip,
                             count: 0,
-                            valid: true,
+                            valid: !fixed,
+                            first_is_load: false,
                             reg: None,
                         },
                     );
@@ -155,6 +167,7 @@ impl BridgeAllocator {
 
         for (i, q) in code.iter().rev().enumerate() {
             let ip = code.len() - i - 1;
+            self.defs.push(Self::written(q));
 
             match q {
                 Instruction::Nop | Instruction::End => {}
@@ -188,7 +201,12 @@ impl BridgeAllocator {
                     u = Self::rhs(u, ys);
                     self.save(loc, ip);
                 }
-                Instruction::LoadArgs { .. } => {}
+                Instruction::LoadArgs { locs, .. } => {
+                    // the arguments are read here, not through Load: keep them on the stack
+                    for loc in locs {
+                        self.load(loc, ip, true);
+                    }
+                }
                 Instruction::SaveArgs { .. } => {}
                 Instruction::Mov { dst, s1 } => {
                     u = Self::lhs(u, dst);
@@ -212,7 +230,9 @@ impl BridgeAllocator {
                     self.load(cond, ip, true);
                 }
                 Instruction::Branch { .. } => {}
-                Instruction::BranchIf { .. } => {}
+                Instruction::BranchIf { cond, .. } => {
+                    u = Self::rhs(u, cond);
+                }
                 Instruction::Call { .. } => {
                     u = self.available;
                 }
@@ -247,12 +267,43 @@ impl BridgeAllocator {
         }
 
         self.live.reverse();
+        self.defs.reverse();
+    }
+
+    fn written(q: &Instruction) -> u32 {
+        let mut d = 0;
+        let mut w = |r: &Reg| {
+            if let Gen(r) = r {
+                d |= 1 << r;
+            }
+        };
+        match q {
+            Instruction::Bi { dst, .. }
+            | Instruction::Uni { dst, .. }
+            | Instruction::LoadConst { dst, .. }
+            | Instruction::Load { dst, .. }
+            | Instruction::Mov { dst, .. }
+            | Instruction::Fused { dst, .. }
+            | Instruction::IfElse { dst, .. }
+            | Instruction::LoadMath { dst, .. }
+            | Instruction::LoadConstMath { dst, .. } => w(dst),
+            Instruction::LoadComplex { xd, yd, .. } | Instruction::ComplexBi { xd, yd, .. } => {
+                w(xd);
+                w(yd)
+            }
+            _ => {}
+        }
+        d
     }
 
     fn used(&self, s: &Span) -> u32 {
         let mut u = 0;
         for i in s.start..=s.end {
             u |= self.live[i];
+        }
+        // a register written inside the span is clobbered even if its value is never read
+        for i in s.start..s.end {
+            u |= self.defs[i];
         }
         u
     }
@@ -261,15 +312,21 @@ impl BridgeAllocator {
         let mut spans: Vec<Span> = self
             .spans
             .values()
-            .filter(|s| s.valid)
+            .filter(|s| s.valid && !s.first_is_load && s.count > 0)
             .map(|s| s.clone())
             .collect();
         spans.sort_by(|a, b| (a.end - a.start).cmp(&(b.end - b.start)));
 
         for s in spans {
             let u = self.used(&s);
-            if (!u & self.available).count_ones() >= if self.is_complexified { 2 } else { 1 } {
-                let r = (!u & self.available).trailing_zeros();
+            let free = !u & self.available;
+            let free = if self.is_complexified {
+                free & (free >> 1) & 0x5555_5555 // r even, r and r + 1 free
+            } else {
+                free
+            };
+            if free != 0 {
+                let r = free.trailing_zeros();
                 let t = self.spans.get_mut(&s.loc).unwrap();
                 t.reg = Some(Reg::Gen(r as u8));
 
