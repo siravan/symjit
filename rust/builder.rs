@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 
+use crate::bridge::BridgeAllocator;
+
 use super::allocator::GreedyAllocator;
 use super::block::Block;
 use super::compactor::Compactor;
@@ -404,7 +406,7 @@ impl Builder {
                 combining sin and cos into sin_cos
                 currently inactive because it is in fact slower!
             */
-            // mir.optimize_peephole(2);
+            mir.optimize_peephole(2);
         }
 
         if opt_level >= 2 {
@@ -413,7 +415,7 @@ impl Builder {
         }
 
         if opt_level >= 3 {
-            // ColoringAllocator::new(self.config.clone()).optimize(mir)?;
+            BridgeAllocator::new(self.config.clone()).optimize(mir)?;
         }
 
         if self.config.compact() {
