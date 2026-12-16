@@ -1173,6 +1173,14 @@ impl Application {
         // the code generators trust the MIR: a corrupt or hand-made file is refused here
         mir.validate(&prog)?;
 
+        // opt_level 3: the bridge allocator (and its coalescing) on the loaded MIR, e.g. a kernel
+        // assembled outside symjit from compiled fragments. On MIR that went through it already,
+        // it finds little or nothing more to do.
+        let mut mir = mir;
+        if prog.config().opt_level() >= 3 {
+            super::bridge::BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
+        }
+
         let mut app = Application::with_mir(prog, reals, mir)?;
 
         if mask & 2 != 0 {
