@@ -1,0 +1,315 @@
+//! `BridgeAllocator` (opt_level 3) moves stack slots into free registers. Register allocation must
+//! not change a result: random programs with many shared subexpressions (stack slots), calls and
+//! if/else blocks give the same bits at opt_level 2 and 3, real and complex, scalar and SIMD,
+//! with and without `simd_branch`; and the code is the same from one compilation to the next.
+mod common;
+
+use anyhow::Result;
+use common::base_config;
+use num_complex::Complex;
+use symjit::{Applet, Application, Composer, Config, Slot, Translator};
+
+const PARAMS: usize = 4;
+const ROWS: usize = 8;
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Add,
+    Mul,
+    Div,
+    Sin,
+    Exp,
+}
+
+/// A program as a list of steps over values (params 0..PARAMS, then the temporaries in order).
+#[derive(Debug)]
+enum Step {
+    Calc(Op, usize, usize, usize), // op, a, b, constant
+    // if p0 != 0 { then } else { other }, joined into a new value
+    If(Box<Step>, Box<Step>),
+}
+
+struct Program {
+    steps: Vec<Step>,
+    outputs: Vec<usize>,
+}
+
+fn random_step(rng: &mut Rng, n: usize, calls: bool) -> Step {
+    // operands: mostly the recent values, sometimes any earlier one (long-lived shared values)
+    let pick = |rng: &mut Rng| {
+        if rng.below(3) == 0 {
+            rng.below(n as u64) as usize
+        } else {
+            n - 1 - rng.below(n.min(6) as u64) as usize
+        }
+    };
+    let (a, b) = (pick(rng), pick(rng));
+    let op = match rng.below(if calls { 10 } else { 8 }) {
+        0..=2 => Op::Add,
+        3..=5 => Op::Mul,
+        6 | 7 => Op::Div,
+        8 => Op::Sin,
+        _ => Op::Exp,
+    };
+    Step::Calc(op, a, b, rng.below(3) as usize)
+}
+
+fn random_program(seed: u64, len: usize, calls: bool, branches: bool) -> Program {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut steps = Vec::new();
+    for i in 0..len {
+        let n = PARAMS + i;
+        if branches && rng.below(6) == 0 {
+            let then = random_step(&mut rng, n, calls);
+            let other = random_step(&mut rng, n, calls);
+            steps.push(Step::If(Box::new(then), Box::new(other)));
+        } else {
+            steps.push(random_step(&mut rng, n, calls));
+        }
+    }
+    let n = PARAMS + len;
+    let mut outputs: Vec<usize> = (0..4).map(|_| PARAMS + rng.below(len as u64) as usize).collect();
+    outputs.push(n - 1);
+    Program { steps, outputs }
+}
+
+struct Emitter {
+    t: Translator,
+    values: Vec<Slot>,
+    temps: usize,
+    labels: usize,
+    complex: bool,
+}
+
+impl Emitter {
+    fn temp(&mut self) -> Slot {
+        self.temps += 1;
+        Slot::Temp(self.temps - 1)
+    }
+
+    fn calc(&mut self, step: &Step) -> Result<Slot> {
+        let Step::Calc(op, a, b, c) = step else {
+            unreachable!()
+        };
+        let (a, b, c) = (self.values[*a], self.values[*b], Slot::Const(*c));
+        let complex = self.complex;
+        let r = move |n: usize| if complex { 0 } else { n };
+        let dst = self.temp();
+        match op {
+            Op::Add => self.t.append_add(&dst, &[a, b, c], r(3))?,
+            Op::Mul => self.t.append_mul(&dst, &[a, b], r(2))?,
+            Op::Div => {
+                // a / (b * b + c): no division by zero
+                let s = self.temp();
+                self.t.append_mul(&s, &[b, b], r(2))?;
+                let d = self.temp();
+                self.t.append_add(&d, &[s, c], r(2))?;
+                self.t.append_div(&dst, &a, &d, !self.complex, !self.complex)?
+            }
+            Op::Sin => self.t.append_fun(&dst, "sin", &[a], false)?,
+            Op::Exp => {
+                // exp(sin(a)): bounded
+                let s = self.temp();
+                self.t.append_fun(&s, "sin", &[a], false)?;
+                self.t.append_fun(&dst, "exp", &[s], false)?
+            }
+        }
+        Ok(dst)
+    }
+
+    fn step(&mut self, step: &Step) -> Result<()> {
+        let v = match step {
+            Step::Calc(..) => self.calc(step)?,
+            Step::If(then, other) => {
+                let (l_else, l_end) = (self.labels, self.labels + 1);
+                self.labels += 2;
+                let cond = Slot::Param(0);
+                self.t.append_if_else(&cond, l_else)?;
+                let x = self.calc(then)?;
+                self.t.append_goto(l_end)?;
+                self.t.append_label(l_else)?;
+                let y = self.calc(other)?;
+                self.t.append_label(l_end)?;
+                let j = self.temp();
+                self.t.append_join(&j, &cond, &x, &y)?;
+                j
+            }
+        };
+        self.values.push(v);
+        Ok(())
+    }
+}
+
+fn compile(p: &Program, config: Config) -> Result<Application> {
+    let complex = config.is_complex();
+    let mut t = Translator::new(config);
+    t.set_num_params(PARAMS);
+    for c in [0.5, 2.0, -1.25] {
+        t.append_constant(Complex::new(c, 0.0))?;
+    }
+    let mut e = Emitter {
+        t,
+        values: (0..PARAMS).map(Slot::Param).collect(),
+        temps: 0,
+        labels: 0,
+        complex,
+    };
+    for s in &p.steps {
+        e.step(s)?;
+    }
+    for (k, v) in p.outputs.iter().enumerate() {
+        let v = e.values[*v];
+        e.t.append_assign(&Slot::Out(k), &v)?;
+    }
+    let mut app = e.t.compile()?;
+    app.prepare_simd();
+    Ok(app)
+}
+
+/// the inputs: p0 is the condition (0 or 1, mixed across the rows), p1..p3 in [0.5, 1.5)
+fn inputs(seed: u64) -> Vec<f64> {
+    let mut rng = Rng(seed | 1);
+    let mut x = Vec::new();
+    for row in 0..ROWS {
+        x.push(((row + seed as usize) % 3 == 0) as u8 as f64);
+        for _ in 1..PARAMS {
+            x.push(0.5 + rng.below(1000) as f64 / 1000.0);
+        }
+    }
+    x
+}
+
+/// the outputs as bits: SIMD over all rows, then the scalar kernel on row 0
+fn run(app: &Applet, complex: bool, x: &[f64], outs: usize) -> Vec<u64> {
+    let mut bits = Vec::new();
+    if complex {
+        // complex inputs: p0 stays real (the condition), the others get imaginary parts
+        let xc: Vec<Complex<f64>> = x
+            .iter()
+            .enumerate()
+            .map(|(i, v)| Complex::new(*v, if i % PARAMS == 0 { 0.0 } else { 0.25 - v / 3.0 }))
+            .collect();
+        let mut o = vec![Complex::new(f64::NAN, f64::NAN); ROWS * outs];
+        app.evaluate_matrix(&xc, &mut o, ROWS);
+        bits.extend(o.iter().flat_map(|z| [z.re.to_bits(), z.im.to_bits()]));
+        let mut o = vec![Complex::new(f64::NAN, f64::NAN); outs];
+        app.evaluate_matrix(&xc[..PARAMS], &mut o, 1);
+        bits.extend(o.iter().flat_map(|z| [z.re.to_bits(), z.im.to_bits()]));
+    } else {
+        let mut o = vec![f64::NAN; ROWS * outs];
+        app.evaluate_matrix(x, &mut o, ROWS);
+        bits.extend(o.iter().map(|v| v.to_bits()));
+        let mut o = vec![f64::NAN; outs];
+        app.evaluate_matrix(&x[..PARAMS], &mut o, 1);
+        bits.extend(o.iter().map(|v| v.to_bits()));
+    }
+    bits
+}
+
+fn config(opt_level: u8, complex: bool, simd_branch: bool, simd: bool) -> Config {
+    let mut c = base_config();
+    c.set_opt_level(opt_level);
+    c.set_complex(complex);
+    c.set_simd_branch(simd_branch);
+    c.set_simd(simd);
+    c
+}
+
+fn check(len: usize, calls: bool, branches: bool, seeds: std::ops::Range<u64>) -> Result<()> {
+    for seed in seeds {
+        let p = random_program(seed, len, calls, branches);
+        let x = inputs(seed);
+        for complex in [false, true] {
+            for simd_branch in [false, true] {
+                if simd_branch && !branches {
+                    continue;
+                }
+                for simd in [true, false] {
+                    let what = format!(
+                        "seed {seed}, len {len}, calls {calls}, branches {branches}, complex {complex}, simd_branch {simd_branch}, simd {simd}"
+                    );
+                    let want = run(
+                        &compile(&p, config(2, complex, simd_branch, simd))?.seal()?,
+                        complex,
+                        &x,
+                        p.outputs.len(),
+                    );
+                    let got = run(
+                        &compile(&p, config(3, complex, simd_branch, simd))?.seal()?,
+                        complex,
+                        &x,
+                        p.outputs.len(),
+                    );
+                    if got != want {
+                        let f = |b: &[u64]| b.iter().map(|u| f64::from_bits(*u)).collect::<Vec<_>>();
+                        panic!("{what}:\n opt 3 {:?}\n opt 2 {:?}\n{p:?}", f(&got), f(&want), p = p.steps);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn straight_line_arithmetic() -> Result<()> {
+    check(12, false, false, 0..40)?;
+    check(80, false, false, 100..130)
+}
+
+#[test]
+fn straight_line_with_calls() -> Result<()> {
+    check(12, true, false, 200..240)?;
+    check(80, true, false, 300..330)
+}
+
+#[test]
+fn branches() -> Result<()> {
+    check(12, false, true, 400..440)?;
+    check(60, false, true, 500..530)
+}
+
+#[test]
+fn branches_with_calls() -> Result<()> {
+    check(12, true, true, 600..640)?;
+    check(60, true, true, 700..730)
+}
+
+/// the MIR after allocation, as `dump(.., "bytecode")` writes it (not the machine code: the order of
+/// the function table, `Builder::ft`, is a HashSet's and changes the calls' displacements)
+fn bytecode(app: &mut Application, tag: &str) -> String {
+    let path = std::env::temp_dir().join(format!("symjit-bridge-{}-{tag}.txt", std::process::id()));
+    let path = path.to_str().unwrap().to_string();
+    assert!(app.dump(&path, "bytecode"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    text
+}
+
+/// the allocation does not depend on a HashMap's iteration order: the same MIR each time
+#[test]
+fn deterministic() -> Result<()> {
+    for seed in 800..810 {
+        let p = random_program(seed, 80, true, true);
+        for complex in [false, true] {
+            let first = bytecode(&mut compile(&p, config(3, complex, true, true))?, "first");
+            for _ in 0..4 {
+                let again = bytecode(&mut compile(&p, config(3, complex, true, true))?, "again");
+                assert_eq!(again, first, "seed {seed}, complex {complex}");
+            }
+        }
+    }
+    Ok(())
+}

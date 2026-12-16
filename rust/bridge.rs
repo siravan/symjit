@@ -68,7 +68,8 @@ impl BridgeAllocator {
 
         // println!("{:?}", &self.spans);
 
-        mir.code = std::mem::take(&mut self.rewrite(&code));
+        let code = self.rewrite(&code);
+        mir.code = Self::peephole(code.iter().collect());
         Ok(())
     }
 
@@ -315,7 +316,9 @@ impl BridgeAllocator {
             .filter(|s| s.valid && !s.first_is_load && s.count > 0)
             .map(|s| s.clone())
             .collect();
-        spans.sort_by(|a, b| (a.end - a.start).cmp(&(b.end - b.start)));
+        // shortest first; ties by position, so that the allocation does not depend on the
+        // HashMap's (per-process random) iteration order
+        spans.sort_by_key(|s| (s.end - s.start, s.start, s.end));
 
         for s in spans {
             let u = self.used(&s);
@@ -336,6 +339,46 @@ impl BridgeAllocator {
                     self.live[i] |= mask;
                 }
             }
+        }
+    }
+
+    /// Removes the moves the rewrite leaves redundant: `r := r`, and `d := s` when an earlier
+    /// `d := s` still holds (neither register written since, no label, branch or call between).
+    fn peephole(code: Vec<Instruction>) -> MirWriter {
+        let mut l = MirWriter::new();
+        let mut copies: Vec<(Reg, Reg)> = Vec::new();
+
+        for q in code.iter() {
+            match q {
+                Instruction::Mov { dst, s1 } => {
+                    if dst == s1 || copies.contains(&(*dst, *s1)) {
+                        continue;
+                    }
+                    copies.retain(|(d, s)| d != dst && s != dst);
+                    copies.push((*dst, *s1));
+                }
+                Instruction::Label { .. }
+                | Instruction::Branch { .. }
+                | Instruction::BranchIf { .. }
+                | Instruction::Call { .. }
+                | Instruction::LoadArgs { .. }
+                | Instruction::SaveArgs { .. }
+                | Instruction::End => copies.clear(),
+                q => {
+                    let w = Self::written(q);
+                    copies.retain(|(d, s)| !Self::is_in(d, w) && !Self::is_in(s, w));
+                }
+            }
+            l.push(q);
+        }
+
+        l
+    }
+
+    fn is_in(r: &Reg, mask: u32) -> bool {
+        match r {
+            Gen(r) => mask & (1 << r) != 0,
+            _ => true, // a special register (%$, ...) may be written implicitly
         }
     }
 
