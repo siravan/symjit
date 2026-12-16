@@ -65,8 +65,15 @@ impl BridgeAllocator {
         }
 
         self.is_complexified = mir.code.is_complexified;
-        let n = self.config.count_scratch() * if self.is_complexified { 2 } else { 1 };
-        self.available = (1 << n) - 1;
+        // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
+        // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
+        // TODO: a per-target count of the registers the bridge may use
+        let (n, shift) = if self.is_complexified {
+            (2 * self.config.count_scratch() as u32, 4)
+        } else {
+            (self.config.count_scratch() as u32, 0)
+        };
+        self.available = ((((1u64 << n) - 1) << shift) & 0xffff_ffff) as u32;
 
         self.find_live(&code);
         self.allocate();
