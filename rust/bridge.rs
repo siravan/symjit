@@ -330,6 +330,12 @@ impl BridgeAllocator {
     /// `MIN_READS` times, and no label inside its span (a jump into the span would skip the load
     /// at its first access).
     fn eligible(&self, s: &Span) -> bool {
+        // a long span rarely finds a free register, and walking it costs O(length): in the GL297
+        // evaluators (up to 139k instructions) no span longer than 570 (x86) / 4507 (AArch64) got
+        // one, and spans under 2048 are 99.8-100% of those that did, at 1-2% of the time
+        if s.end - s.start >= Self::MAX_SPAN {
+            return false;
+        }
         if s.read_only {
             s.first_is_load
                 && s.count >= Self::MIN_READS
@@ -340,6 +346,8 @@ impl BridgeAllocator {
     }
 
     const MIN_READS: usize = 2;
+
+    const MAX_SPAN: usize = 2048;
 
     fn used(&self, s: &Span) -> u32 {
         let mut u = 0;
