@@ -21,6 +21,7 @@ struct Span {
     count: usize,
     valid: bool,
     first_is_load: bool, // the earliest access reads the slot (written outside this code)
+    read_only: bool,     // a Mem or Param location, never written here: loaded at its first access
     reg: Option<Reg>,
 }
 
@@ -33,6 +34,8 @@ pub struct BridgeAllocator {
     spans: HashMap<Loc, Span>,
     available: u32,
     is_complexified: bool,
+    loaded: HashSet<Loc>, // read-only locations already loaded into their register (rewrite)
+    labels: Vec<usize>,   // the positions of the labels
 }
 
 impl BridgeAllocator {
@@ -45,6 +48,8 @@ impl BridgeAllocator {
             spans: HashMap::new(),
             available: 0,
             is_complexified: false,
+            loaded: HashSet::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -113,57 +118,66 @@ impl BridgeAllocator {
         }
     }
 
+    /// A read of `loc` at `ip` (the code is walked backwards: the last access comes first).
+    /// `cond`: read where it cannot be replaced by a register (an IfElse condition, LoadArgs).
     fn load(&mut self, loc: &Loc, ip: usize, cond: bool) {
-        if let Loc::Stack(idx) = &loc {
-            let cond = cond || *idx < self.fixed;
-            match self.spans.get_mut(loc) {
-                Some(s) => {
-                    s.count += 1;
-                    s.valid &= !cond;
-                    s.start = ip;
-                    s.first_is_load = true;
-                }
-                None => {
-                    self.spans.insert(
-                        *loc,
-                        Span {
-                            loc: *loc,
-                            start: ip,
-                            end: ip,
-                            count: 1,
-                            valid: !cond,
-                            first_is_load: true,
-                            reg: None,
-                        },
-                    );
-                }
+        let (cond, read_only) = match loc {
+            // the ABI/argument area is read by callees
+            Loc::Stack(idx) => (cond || *idx < self.fixed, false),
+            Loc::Mem(_) | Loc::Param(_) => (cond, true),
+        };
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.count += 1;
+                s.valid &= !cond;
+                s.start = ip;
+                s.first_is_load = true;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 1,
+                        valid: !cond,
+                        first_is_load: true,
+                        read_only,
+                        reg: None,
+                    },
+                );
             }
         }
     }
 
+    /// A write of `loc` at `ip`. A Mem or Param location that is written is not promoted: the
+    /// write must reach memory (an output), and its reads may come before or after it.
     fn save(&mut self, loc: &Loc, ip: usize) {
-        if let Loc::Stack(idx) = loc {
-            let fixed = *idx < self.fixed;
-            match self.spans.get_mut(loc) {
-                Some(s) => {
-                    s.start = ip;
-                    s.first_is_load = false;
-                    s.valid &= !fixed;
-                }
-                None => {
-                    self.spans.insert(
-                        *loc,
-                        Span {
-                            loc: *loc,
-                            start: ip,
-                            end: ip,
-                            count: 0,
-                            valid: !fixed,
-                            first_is_load: false,
-                            reg: None,
-                        },
-                    );
-                }
+        let keep = match loc {
+            Loc::Stack(idx) => *idx >= self.fixed,
+            Loc::Mem(_) | Loc::Param(_) => false,
+        };
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.start = ip;
+                s.first_is_load = false;
+                s.valid &= keep;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 0,
+                        valid: keep,
+                        first_is_load: false,
+                        read_only: false,
+                        reg: None,
+                    },
+                );
             }
         }
     }
@@ -242,7 +256,9 @@ impl BridgeAllocator {
                 Instruction::Call { .. } => {
                     u = self.available;
                 }
-                Instruction::Label { .. } => {}
+                Instruction::Label { .. } => {
+                    self.labels.push(ip);
+                }
                 Instruction::LoadMath { dst, s1, loc, .. } => {
                     u = Self::lhs(u, dst);
                     u = Self::rhs(u, s1);
@@ -274,6 +290,7 @@ impl BridgeAllocator {
 
         self.live.reverse();
         self.defs.reverse();
+        self.labels.reverse();
     }
 
     fn written(q: &Instruction) -> u32 {
@@ -302,6 +319,21 @@ impl BridgeAllocator {
         d
     }
 
+    /// A stack slot: written before it is read, and read. A read-only location: read at least
+    /// `MIN_READS` times, and no label inside its span (a jump into the span would skip the load
+    /// at its first access).
+    fn eligible(&self, s: &Span) -> bool {
+        if s.read_only {
+            s.first_is_load
+                && s.count >= Self::MIN_READS
+                && !self.labels.iter().any(|&l| l > s.start && l <= s.end)
+        } else {
+            !s.first_is_load && s.count > 0
+        }
+    }
+
+    const MIN_READS: usize = 2;
+
     fn used(&self, s: &Span) -> u32 {
         let mut u = 0;
         for i in s.start..=s.end {
@@ -318,8 +350,8 @@ impl BridgeAllocator {
         let mut spans: Vec<Span> = self
             .spans
             .values()
-            .filter(|s| s.valid && !s.first_is_load && s.count > 0)
-            .map(|s| s.clone())
+            .filter(|s| s.valid && self.eligible(s))
+            .cloned()
             .collect();
         // shortest first; ties by position, so that the allocation does not depend on the
         // HashMap's (per-process random) iteration order
@@ -387,28 +419,31 @@ impl BridgeAllocator {
         }
     }
 
-    fn alloc_reg(&self, loc: &Loc) -> Option<Reg> {
-        if let Loc::Stack(_) = loc {
-            if let Some(s) = self.spans.get(loc) {
-                s.reg
-            } else {
-                None
-            }
-        } else {
-            None
+    /// The register of `loc`, if it has one; a read-only location is loaded into it at its first
+    /// access (`l` gets the load).
+    fn alloc_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<Reg> {
+        let s = self.spans.get(loc)?;
+        let r = s.reg?;
+        if s.read_only && self.loaded.insert(*loc) {
+            l.push(&Instruction::Load { dst: r, loc: *loc });
         }
+        Some(r)
     }
 
-    fn alloc_complex_reg(&self, loc: &Loc) -> Option<(Reg, Reg)> {
-        if let Some(s) = self.spans.get(loc) {
-            if let Some(Reg::Gen(t)) = s.reg {
-                Some((Reg::Gen(t), Reg::Gen(t + 1)))
-            } else {
-                None
-            }
-        } else {
-            None
+    fn alloc_complex_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<(Reg, Reg)> {
+        let s = self.spans.get(loc)?;
+        let (x, y) = match s.reg? {
+            Reg::Gen(t) => (Reg::Gen(t), Reg::Gen(t + 1)),
+            _ => unreachable!(),
+        };
+        if s.read_only && self.loaded.insert(*loc) {
+            l.push(&Instruction::LoadComplex {
+                xd: x,
+                yd: y,
+                loc: *loc,
+            });
         }
+        Some((x, y))
     }
 
     fn rewrite(&mut self, code: &[Instruction]) -> MirWriter {
@@ -417,23 +452,23 @@ impl BridgeAllocator {
         for q in code.iter() {
             match q {
                 Instruction::Load { dst, loc } => {
-                    if let Some(s1) = self.alloc_reg(&loc) {
+                    if let Some(s1) = self.alloc_reg(loc, &mut l) {
                         let p = Instruction::Mov { dst: *dst, s1 };
                         l.push(&p);
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::Save { src, loc } => {
-                    if let Some(dst) = self.alloc_reg(&loc) {
+                    if let Some(dst) = self.alloc_reg(loc, &mut l) {
                         let p = Instruction::Mov { dst, s1: *src };
                         l.push(&p);
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::LoadMath { op, dst, s1, loc } => {
-                    if let Some(s2) = self.alloc_reg(&loc) {
+                    if let Some(s2) = self.alloc_reg(loc, &mut l) {
                         let op = match op {
                             ArithOp::Plus => BinOp::Plus,
                             ArithOp::Minus => BinOp::Minus,
@@ -450,26 +485,26 @@ impl BridgeAllocator {
                         l.push(&p);
                         // println!("{:?} <- {:?}", &p, &q);
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::LoadComplex { xd, yd, loc } => {
-                    if let Some((x, y)) = self.alloc_complex_reg(loc) {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
                         l.push(&Instruction::Mov { dst: *xd, s1: x });
                         l.push(&Instruction::Mov { dst: *yd, s1: y });
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::SaveComplex { xs, ys, loc } => {
-                    if let Some((x, y)) = self.alloc_complex_reg(loc) {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
                         l.push(&Instruction::Mov { dst: x, s1: *xs });
                         l.push(&Instruction::Mov { dst: y, s1: *ys });
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
-                q => l.push(&q),
+                q => l.push(q),
             }
         }
 

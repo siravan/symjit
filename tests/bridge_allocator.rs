@@ -41,17 +41,24 @@ enum Step {
     Calc(Op, usize, usize, usize), // op, a, b, constant
     // if p0 != 0 { then } else { other }, joined into a new value
     If(Box<Step>, Box<Step>),
+    // an output written in the middle of the program, then read as a value (a written Mem slot)
+    Out(usize),
 }
 
 struct Program {
     steps: Vec<Step>,
     outputs: Vec<usize>,
+    mids: usize, // outputs written in the middle (Out(outputs.len()) ..)
 }
 
 fn random_step(rng: &mut Rng, n: usize, calls: bool) -> Step {
-    // operands: mostly the recent values, sometimes any earlier one (long-lived shared values)
+    // operands: mostly the recent values, sometimes any earlier one (long-lived shared values),
+    // often an input itself (inputs read many times: promoted Param registers)
     let pick = |rng: &mut Rng| {
-        if rng.below(3) == 0 {
+        let k = rng.below(12);
+        if k < 3 {
+            rng.below(PARAMS as u64) as usize
+        } else if k < 6 {
             rng.below(n as u64) as usize
         } else {
             n - 1 - rng.below(n.min(6) as u64) as usize
@@ -76,7 +83,9 @@ fn random_program(seed: u64, len: usize, calls: bool, branches: bool) -> Program
     let mut steps = Vec::new();
     for i in 0..len {
         let n = PARAMS + i;
-        if branches && rng.below(6) == 0 {
+        if i > 0 && rng.below(10) == 0 {
+            steps.push(Step::Out(PARAMS + rng.below(i as u64) as usize));
+        } else if branches && rng.below(6) == 0 {
             let then = random_step(&mut rng, n, calls);
             let other = random_step(&mut rng, n, calls);
             steps.push(Step::If(Box::new(then), Box::new(other)));
@@ -87,12 +96,14 @@ fn random_program(seed: u64, len: usize, calls: bool, branches: bool) -> Program
     let n = PARAMS + len;
     let mut outputs: Vec<usize> = (0..4).map(|_| PARAMS + rng.below(len as u64) as usize).collect();
     outputs.push(n - 1);
-    Program { steps, outputs }
+    let mids = steps.iter().filter(|s| matches!(s, Step::Out(_))).count();
+    Program { steps, outputs, mids }
 }
 
 struct Emitter {
     t: Translator,
     values: Vec<Slot>,
+    next_out: usize,
     temps: usize,
     labels: usize,
     complex: bool,
@@ -147,6 +158,13 @@ impl Emitter {
     fn step(&mut self, step: &Step) -> Result<()> {
         let v = match step {
             Step::Calc(..) => self.calc(step)?,
+            Step::Out(v) => {
+                let o = Slot::Out(self.next_out);
+                self.next_out += 1;
+                let v = self.values[*v];
+                self.t.append_assign(&o, &v)?;
+                o
+            }
             Step::If(then, other) => {
                 let (l_else, l_end) = (self.labels, self.labels + 1);
                 self.labels += 2;
@@ -177,6 +195,7 @@ fn compile(p: &Program, config: Config) -> Result<Application> {
     let mut e = Emitter {
         t,
         values: (0..PARAMS).map(Slot::Param).collect(),
+        next_out: p.outputs.len(),
         temps: 0,
         labels: 0,
         complex,
@@ -234,7 +253,13 @@ fn run(app: &Applet, complex: bool, x: &[f64], outs: usize) -> Vec<u64> {
 }
 
 fn config(opt_level: u8, complex: bool, simd_branch: bool, simd: bool) -> Config {
+    config_direct(opt_level, complex, simd_branch, simd, false)
+}
+
+/// `direct`: the direct translator, which writes the outputs (Mem) as it goes and reads them back
+fn config_direct(opt_level: u8, complex: bool, simd_branch: bool, simd: bool, direct: bool) -> Config {
     let mut c = base_config();
+    c.set_direct(direct);
     c.set_opt_level(opt_level);
     c.set_complex(complex);
     c.set_simd_branch(simd_branch);
@@ -251,21 +276,21 @@ fn check(len: usize, calls: bool, branches: bool, seeds: std::ops::Range<u64>) -
                 if simd_branch && !branches {
                     continue;
                 }
-                for simd in [true, false] {
+                for (simd, direct) in [(true, false), (false, false), (true, true), (false, true)] {
                     let what = format!(
-                        "seed {seed}, len {len}, calls {calls}, branches {branches}, complex {complex}, simd_branch {simd_branch}, simd {simd}"
+                        "seed {seed}, len {len}, calls {calls}, branches {branches}, complex {complex}, simd_branch {simd_branch}, simd {simd}, direct {direct}"
                     );
                     let want = run(
-                        &compile(&p, config(2, complex, simd_branch, simd))?.seal()?,
+                        &compile(&p, config_direct(2, complex, simd_branch, simd, direct))?.seal()?,
                         complex,
                         &x,
-                        p.outputs.len(),
+                        p.outputs.len() + p.mids,
                     );
                     let got = run(
-                        &compile(&p, config(3, complex, simd_branch, simd))?.seal()?,
+                        &compile(&p, config_direct(3, complex, simd_branch, simd, direct))?.seal()?,
                         complex,
                         &x,
-                        p.outputs.len(),
+                        p.outputs.len() + p.mids,
                     );
                     if got != want {
                         let f = |b: &[u64]| b.iter().map(|u| f64::from_bits(*u)).collect::<Vec<_>>();
@@ -337,3 +362,5 @@ fn deterministic() -> Result<()> {
     }
     Ok(())
 }
+
+
