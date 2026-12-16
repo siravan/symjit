@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::mir::ArithOp;
 use crate::utils::Reg::Gen;
 
-use super::config::Config;
+use super::config::{Config, Generated};
 use super::mir::{BinOp, Instruction, Mir};
 use super::serializer::MirWriter;
 use super::symbol::Loc;
@@ -67,13 +67,15 @@ impl BridgeAllocator {
         self.is_complexified = mir.code.is_complexified;
         // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
         // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
-        // TODO: a per-target count of the registers the bridge may use
         let (n, shift) = if self.is_complexified {
             (2 * self.config.count_scratch() as u32, 4)
         } else {
             (self.config.count_scratch() as u32, 0)
         };
-        self.available = ((((1u64 << n) - 1) << shift) & 0xffff_ffff) as u32;
+        // and only registers every kernel's generator can encode (the scalar one has the fewest)
+        let direct = self.config.is_complex() && !self.is_complexified;
+        let gens = self.config.addressable_gens(Generated::Scalar, direct) as u32;
+        self.available = ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32;
 
         self.find_live(&code);
         self.allocate();

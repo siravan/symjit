@@ -177,24 +177,8 @@ impl Application {
     /// The output is a `Vec<f64>`, corresponding to the observables (the expressions passed
     /// to `compile`).
     pub fn call(&mut self, args: &[f64]) -> Vec<f64> {
-        if let Some(f) = &mut self.compiled {
-            {
-                let mem = f.mem_mut();
-                let states = &mut mem[self.first_state..self.first_state + self.count_states];
-                states.copy_from_slice(args);
-            }
-
-            f.exec(&self.params[..]);
-
-            let obs = {
-                let mem = f.mem();
-                &mem[self.first_obs..self.first_obs + self.count_obs]
-            };
-
-            obs.to_vec()
-        } else {
-            Vec::new()
-        }
+        let params = self.params.clone();
+        self.call_params(args, &params)
     }
 
     /// Sets the params and calls the compiled function.
@@ -205,23 +189,19 @@ impl Application {
     /// The output is a `Vec<f64>`, corresponding to the observables (the expressions passed
     /// to `compile`).
     pub fn call_params(&mut self, args: &[f64], params: &[f64]) -> Vec<f64> {
+        let (first_state, first_obs) = (self.first_state, self.first_obs);
+        let (count_states, count_obs) = (self.count_states, self.count_obs);
+        // without a scalar kernel (a loaded MIR whose registers only a SIMD generator can
+        // encode, or `ty = bytecode`) the bytecode runs it
         if let Some(f) = &mut self.compiled {
-            {
-                let mem = f.mem_mut();
-                let states = &mut mem[self.first_state..self.first_state + self.count_states];
-                states.copy_from_slice(args);
-            }
-
+            f.mem_mut()[first_state..first_state + count_states].copy_from_slice(args);
             f.exec(params);
-
-            let obs = {
-                let mem = f.mem();
-                &mem[self.first_obs..self.first_obs + self.count_obs]
-            };
-
-            obs.to_vec()
+            f.mem()[first_obs..first_obs + count_obs].to_vec()
         } else {
-            Vec::new()
+            let b = &mut self.bytecode;
+            b.mem_mut()[first_state..first_state + count_states].copy_from_slice(args);
+            b.exec(params);
+            b.mem()[first_obs..first_obs + count_obs].to_vec()
         }
     }
 

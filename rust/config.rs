@@ -130,6 +130,17 @@ pub struct DebugOptions {
     instructions: bool,
 }
 
+/// A kind of machine code symjit generates from one MIR: the scalar kernel, the fast function, and
+/// the SIMD kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generated {
+    Scalar,
+    Fast,
+    SimdF64x2,
+    SimdF64x4,
+    SimdF64x8,
+}
+
 #[derive(Debug)]
 pub enum KernelType {
     ColumnFirst(bool),
@@ -804,6 +815,46 @@ impl Config {
             29 // three scratch registers
         } else {
             16
+        }
+    }
+
+    /// The `Gen` registers, `Gen(0)` to `Gen(n - 1)`, that the generator of `kernel` can encode on
+    /// this target; `direct_complex` for the fast-complex generators, which take complex MIR as
+    /// it is (not complexified). A MIR with a register beyond it would be encoded as another
+    /// register, so the generators refuse it (`Mir::check_gens`).
+    ///
+    /// - x86-64: `Gen(n)` is xmm(n + 2) (xmm(n + 4) in the fast-complex generators); VEX and the
+    ///   legacy SSE encoding reach xmm15, EVEX (the AVX-512 kernel) xmm31
+    /// - AArch64 and RISC-V: `FMAP`, whose entries 27 to 29 are the generators' scratch registers
+    ///   (T0 to T2 on AArch64) and 30, 31 `Ret` and `Temp`
+    pub fn addressable_gens(&self, kernel: Generated, direct_complex: bool) -> u8 {
+        if self.is_arm64() || self.is_riscv64() {
+            27
+        } else {
+            let last = if kernel == Generated::SimdF64x8 { 31 } else { 15 };
+            if direct_complex {
+                last + 1 - 4
+            } else {
+                last + 1 - 2
+            }
+        }
+    }
+
+    /// The most `Gen` registers any kernel of this target can encode (the bound of a loaded MIR):
+    /// for complex MIR that is not complexified, also those its complexified form (`Gen(n)` to
+    /// `Gen(4 + 2n)`, `Gen(5 + 2n)`) can, which the bytecode and the real generators run.
+    pub fn loadable_gens(&self, complex_uncomplexified: bool) -> u8 {
+        // x86-64 and the bytecode (which has every register the binary MIR encodes): xmm31
+        let widest = if self.is_arm64() || self.is_riscv64() {
+            Generated::Scalar
+        } else {
+            Generated::SimdF64x8
+        };
+        let real = self.addressable_gens(widest, false);
+        if complex_uncomplexified {
+            self.addressable_gens(widest, true).min((real - 4) / 2)
+        } else {
+            real
         }
     }
 

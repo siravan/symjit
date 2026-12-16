@@ -1544,6 +1544,33 @@ impl Mir {
     }
 }
 
+impl Mir {
+    /// The highest `Gen` register the code uses.
+    pub fn max_gen(&self) -> Option<u8> {
+        self.code
+            .iter()
+            .flat_map(|q| q.regs())
+            .filter_map(|r| if let Reg::Gen(n) = r { Some(n) } else { None })
+            .max()
+    }
+
+    /// Refuses a MIR that uses a register the generator of `kernel` cannot encode
+    /// (`Config::addressable_gens`): it would be encoded as another register.
+    pub fn check_gens(&self, config: &crate::config::Config, kernel: crate::config::Generated) -> Result<()> {
+        let direct = config.is_complex() && !self.code.is_complexified;
+        let n = config.addressable_gens(kernel, direct);
+        match self.max_gen() {
+            Some(m) if m >= n => Err(anyhow::anyhow!(
+                "the MIR uses Gen({}): the {:?} kernel's generator encodes Gen(0) to Gen({})",
+                m,
+                kernel,
+                n - 1
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl Instruction {
     fn regs(&self) -> Vec<Reg> {
         match self {

@@ -13,7 +13,7 @@ use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
 use super::code::Func;
 use super::complexify::Complexifier;
-use super::config::Config;
+use super::config::{Config, Generated};
 use super::downgrade::{downgrade_f32, Kernel};
 use super::generator::{Generator, GeneratorType};
 use super::machine::MachineCode;
@@ -120,7 +120,11 @@ impl Application {
                 prog.builder.consts = complexified.consts.clone();
             }
 
-            if config.fast_complex() {
+            if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
+                // registers only a SIMD generator can encode (hand-made MIR): the bytecode
+                // runs the scalar calls
+                compiled = None;
+            } else if config.fast_complex() {
                 /*
                 let mut c = config.clone();
                 c.set_simd(false);
@@ -128,11 +132,17 @@ impl Application {
                 super::allocator::GreedyAllocator::new(c, n).optimize(&mut mir)?;
                 */
                 compiled = Self::compile_ty(&config, &mir, &mut prog)?;
+            } else if complexified.check_gens(&config, Generated::Scalar).is_err() {
+                compiled = None;
             } else {
                 compiled = Self::compile_ty(&config, &complexified, &mut prog)?;
             }
 
             mir = complexified;
+        } else if mir.check_gens(&config, Generated::Scalar).is_err() {
+            // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
+            // AVX-512 kernels): the bytecode runs the scalar calls
+            compiled = None;
         } else {
             compiled = Self::compile_ty(&config, &mir, &mut prog)?;
         }
@@ -287,6 +297,7 @@ impl Application {
     }
 
     fn compile_sse(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<AmdSSEGenerator>(
             mir,
             prog,
@@ -298,6 +309,7 @@ impl Application {
     }
 
     fn compile_avx(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         if prog.config().is_complex() && prog.config().fast_complex() {
             Self::compile::<AmdComplexGenerator>(
                 mir,
@@ -337,6 +349,12 @@ impl Application {
         };
 
         match p {
+            GeneratorType::AmdVectorF64x8(_) => mir.check_gens(prog.config(), Generated::SimdF64x8)?,
+            GeneratorType::AmdVectorF64x4(_) => mir.check_gens(prog.config(), Generated::SimdF64x4)?,
+            _ => {}
+        }
+
+        match p {
             GeneratorType::AmdVectorF64x8(_) => Self::compile::<AmdVectorF64x8Generator>(
                 mir,
                 prog,
@@ -361,6 +379,7 @@ impl Application {
     }
 
     fn compile_arm(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         if prog.config().is_complex() && prog.config().fast_complex() {
             Self::compile::<ArmComplexGenerator>(
                 mir,
@@ -387,6 +406,7 @@ impl Application {
         let stack_limit = prog.config().stack_limit();
 
         if prog.config().use_simd() {
+            mir.check_gens(prog.config(), Generated::SimdF64x2)?;
             if stack_size * std::mem::size_of::<f64x2>() <= stack_limit {
                 return Self::compile::<ArmSimdGenerator>(
                     mir,
@@ -411,6 +431,7 @@ impl Application {
     }
 
     fn compile_riscv(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<RiscV>(
             mir,
             prog,
@@ -422,6 +443,7 @@ impl Application {
     }
 
     fn compile_amd_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         if prog.config().has_avx() {
             Self::compile_fast(
                 mir,
@@ -442,6 +464,7 @@ impl Application {
     }
 
     fn compile_arm_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         Self::compile_fast(
             mir,
             prog,
@@ -452,6 +475,7 @@ impl Application {
     }
 
     fn compile_riscv_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         Self::compile_fast(
             mir,
             prog,
@@ -563,9 +587,46 @@ impl Application {
                 self.exec_vectorized_scalar(states, obs, self.use_threads);
             }
         } else {
-            // no machine code (`ty = "bytecode"`): one column at a time on the bytecode
-            // interpreter
-            self.exec_vectorized_simple(states, obs);
+            // no scalar kernel: `ty = "bytecode"`, or a loaded MIR whose registers only a SIMD
+            // generator can encode (`Mir::check_gens`; pacrunner's AVX-512 kernels). A SIMD
+            // kernel, if any, takes the full groups of lanes, the bytecode interpreter the rest
+            self.prepare_simd();
+            if let Some(lanes) = self.compiled_simd.as_ref().map(|g| g.count_lanes()) {
+                self.exec_vectorized_simd_bytecode(states, obs, lanes);
+            } else {
+                self.exec_vectorized_simple(states, obs);
+            }
+        }
+    }
+
+    /// The SIMD kernel on each group of `l` points, the bytecode on the points left (fewer than
+    /// `l` at the end, or a group whose lanes take different sides of a branch): for an
+    /// application without a scalar kernel.
+    fn exec_vectorized_simd_bytecode(&mut self, states: &mut Matrix, obs: &mut Matrix, l: usize) {
+        assert!(states.vecsize == obs.vecsize);
+        let n = states.vecsize;
+        let params = self.params.clone();
+        let mut v = combine_matrixes(states, obs);
+        let f_simd = self.compiled_simd.as_ref().unwrap().func();
+
+        let mut rest: Vec<usize> = (l * (n / l)..n).collect();
+        for t in (0..n / l).map(|k| k * l) {
+            if Self::exec_single(t, &v, &params, f_simd) != 0 {
+                rest.extend(t..t + l);
+            }
+        }
+
+        for t in rest {
+            let mem = self.bytecode.mem_mut();
+            for i in 0..self.count_states {
+                mem[self.first_state + i] = v.get(i, t);
+            }
+            self.bytecode.exec(&params);
+            let mem = self.bytecode.mem_mut();
+            for i in 0..self.count_obs {
+                let x = mem[self.first_obs + i];
+                v.set(self.count_states + i, t, x);
+            }
         }
     }
 
