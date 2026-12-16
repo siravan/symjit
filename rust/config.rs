@@ -642,6 +642,17 @@ impl Config {
         self.test(ENABLE_SIMD512) && self.test(USE_SIMD) && Self::cpu_has_avx512()
     }
 
+    /// x86-64 with the AVX-512 kernel enabled: opt_level 3 gives it its own MIR, bridged with
+    /// its 30 registers (the scalar and AVX2 generators encode 14). opt_level 3 may be machine
+    /// dependent; opt_level 2 is not.
+    pub fn wants_simd512_mir(&self) -> bool {
+        self.is_amd64()
+            && self.has_avx()
+            && self.use_simd512()
+            && self.opt_level() >= 3
+            && !self.compress() // the bridge skips compress mode
+    }
+
     pub fn simd_branch(&self) -> bool {
         self.test(SIMD_BRANCH) && (self.has_avx() || self.is_arm64())
     }
@@ -831,7 +842,11 @@ impl Config {
         if self.is_arm64() || self.is_riscv64() {
             27
         } else {
-            let last = if kernel == Generated::SimdF64x8 { 31 } else { 15 };
+            let last = if kernel == Generated::SimdF64x8 {
+                31
+            } else {
+                15
+            };
             if direct_complex {
                 last + 1 - 4
             } else {

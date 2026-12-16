@@ -11,6 +11,7 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
+use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
 use super::config::{Config, Generated};
@@ -76,6 +77,9 @@ pub struct Application {
     pub count_diffs: usize,
     /// Set by `complexify`: `save` writes the complexified MIR instead of `original`.
     pub save_complexified: bool,
+    /// opt_level 3: the AVX-512 kernel's own MIR, bridged with its 30 registers
+    /// (`Builder::optimize_mir`), complexified as `bytecode.mir` is.
+    pub simd512: Option<KernelMir>,
 }
 
 impl Application {
@@ -109,6 +113,7 @@ impl Application {
 
         let config = prog.config().clone();
         let mut original: Option<Mir> = None;
+        let mut simd512 = prog.builder.simd512.take();
         let compiled: Option<MachineCode<f64>>;
 
         if config.is_complex() {
@@ -139,6 +144,10 @@ impl Application {
             }
 
             mir = complexified;
+
+            if let Some(k) = simd512.as_mut() {
+                k.mir = Complexifier::new(&reals, config.clone()).complexify(&k.mir)?;
+            }
         } else if mir.check_gens(&config, Generated::Scalar).is_err() {
             // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
             // AVX-512 kernels): the bytecode runs the scalar calls
@@ -181,6 +190,7 @@ impl Application {
             reals,
             original,
             save_complexified: false,
+            simd512,
         })
     }
 
@@ -349,8 +359,12 @@ impl Application {
         };
 
         match p {
-            GeneratorType::AmdVectorF64x8(_) => mir.check_gens(prog.config(), Generated::SimdF64x8)?,
-            GeneratorType::AmdVectorF64x4(_) => mir.check_gens(prog.config(), Generated::SimdF64x4)?,
+            GeneratorType::AmdVectorF64x8(_) => {
+                mir.check_gens(prog.config(), Generated::SimdF64x8)?
+            }
+            GeneratorType::AmdVectorF64x4(_) => {
+                mir.check_gens(prog.config(), Generated::SimdF64x4)?
+            }
             _ => {}
         }
 
@@ -522,8 +536,18 @@ impl Application {
         });
         if self.compiled_simd.is_none() && self.use_simd && applets_have_simd {
             if self.config.has_avx() {
-                self.compiled_simd =
-                    Self::compile_avx_simd(&self.bytecode.mir, &mut self.prog).ok();
+                // the AVX-512 kernel from its own MIR (with its stack); if it cannot be built
+                // (e.g. its stack is over the limit), the common MIR's kernel
+                if let Some(k) = &self.simd512 {
+                    let count_stack = self.prog.builder.count_stack;
+                    self.prog.builder.count_stack = k.count_stack;
+                    self.compiled_simd = Self::compile_avx_simd(&k.mir, &mut self.prog).ok();
+                    self.prog.builder.count_stack = count_stack;
+                }
+                if self.compiled_simd.is_none() {
+                    self.compiled_simd =
+                        Self::compile_avx_simd(&self.bytecode.mir, &mut self.prog).ok();
+                }
             } else if self.config.is_arm64() {
                 self.compiled_simd =
                     Self::compile_arm_simd(&self.bytecode.mir, &mut self.prog).ok();
@@ -1238,6 +1262,19 @@ impl Application {
         // assembled outside symjit from compiled fragments. On MIR that went through it already,
         // it finds little or nothing more to do.
         let mut mir = mir;
+        let mut prog = prog;
+        prog.builder.simd512 = None;
+        if prog.config().wants_simd512_mir() {
+            // the AVX-512 kernel's own MIR (`Builder::optimize_mir`), in the loaded stack
+            let mut m = mir.clone();
+            super::bridge::BridgeAllocator::for_kernel(prog.config().clone(), Generated::SimdF64x8)
+                .optimize(&mut m)?;
+            let count_stack = prog.builder.count_stack;
+            prog.builder.simd512 = Some(KernelMir {
+                mir: m,
+                count_stack,
+            });
+        }
         if prog.config().opt_level() >= 3 {
             super::bridge::BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
         }

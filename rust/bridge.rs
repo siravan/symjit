@@ -28,6 +28,7 @@ struct Span {
 // #[derive(Clone)]
 pub struct BridgeAllocator {
     config: Config,
+    kernel: Generated, // the generator the MIR is for: its registers make the pool
     live: Vec<u32>,
     defs: Vec<u32>, // registers written by each instruction (live or not)
     fixed: u32,     // slots below are the ABI/argument area, read by callees
@@ -39,9 +40,17 @@ pub struct BridgeAllocator {
 }
 
 impl BridgeAllocator {
+    /// For the MIR every generator compiles: the scalar generator's registers (the fewest).
     pub fn new(config: Config) -> BridgeAllocator {
+        Self::for_kernel(config, Generated::Scalar)
+    }
+
+    /// For the MIR only `kernel`'s generator compiles: `Generated::SimdF64x8`, the AVX-512 kernel
+    /// (EVEX encodes xmm16-31), on a copy of the MIR (`Builder::optimize_mir`).
+    pub fn for_kernel(config: Config, kernel: Generated) -> BridgeAllocator {
         BridgeAllocator {
             config: config.clone(),
+            kernel,
             live: Vec::new(),
             defs: Vec::new(),
             fixed: config.fixed(),
@@ -68,28 +77,51 @@ impl BridgeAllocator {
         // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
         // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
         let (n, shift) = if self.is_complexified {
-            (2 * self.config.count_scratch() as u32, 4)
+            (2 * self.count_scratch(), 4)
         } else {
-            (self.config.count_scratch() as u32, 0)
+            (self.count_scratch(), 0)
         };
-        // and only registers every kernel's generator can encode (the scalar one has the fewest)
-        let direct = self.config.is_complex() && !self.is_complexified;
-        let gens = self.config.addressable_gens(Generated::Scalar, direct) as u32;
+        // and only registers the kernel's generator can encode (the AVX-512 kernel compiles
+        // complex MIR complexified, never as it is)
+        let direct = self.config.is_complex()
+            && !self.is_complexified
+            && self.kernel != Generated::SimdF64x8;
+        let gens = self.config.addressable_gens(self.kernel, direct) as u32;
         self.available = ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32;
 
-        self.find_live(&code);
-        self.allocate();
+        let code = self.run(&code);
 
-        // println!("{:?}", &self.spans);
-
-        let code = self.rewrite(&code);
-        let code = Self::peephole(code.iter().collect());
         let mut l = MirWriter::new();
-        for q in crate::coalesce::coalesce(code.iter().collect()) {
-            l.push(&q);
+        for q in code.iter() {
+            l.push(q);
         }
         mir.code = l;
+        // the bytecode interpreter jumps by them, and the code moved (a loaded MIR has no
+        // `optimize_mir` after this to recompute them)
+        mir.populate_labels();
         Ok(())
+    }
+
+    /// The allocation of straight-line `code`, its rewrite and coalescing.
+    fn run(&mut self, code: &[Instruction]) -> Vec<Instruction> {
+        self.find_live(code);
+        self.allocate();
+        let code = self.rewrite(code);
+        let code = Self::peephole(code.iter().collect());
+        crate::coalesce::coalesce(code.iter().collect())
+    }
+
+    /// `Config::count_scratch` for the kernel: the AVX-512 kernel has 32 registers
+    fn count_scratch(&self) -> u32 {
+        if self.kernel == Generated::SimdF64x8 {
+            if self.config.is_complex() {
+                (32 - 6) / 2
+            } else {
+                32 - 2
+            }
+        } else {
+            self.config.count_scratch() as u32
+        }
     }
 
     fn has_loop(code: &[Instruction]) -> bool {

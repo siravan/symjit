@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 
 use crate::bridge::BridgeAllocator;
+use crate::config::Generated;
 
 use super::allocator::GreedyAllocator;
 use super::block::Block;
@@ -26,6 +27,26 @@ pub struct Builder {
     pub config: Config,
     pub count_stack: Option<usize>,
     pub salt: Option<String>,
+    /// opt_level 3, AVX-512 kernel enabled: the MIR for that kernel alone (`optimize_mir`), taken
+    /// by `Application::with_mir`. Not saved: a loaded application makes it again.
+    pub simd512: Option<KernelMir>,
+}
+
+/// A MIR one kernel's generator compiles (a bridge pass with its registers), and its stack.
+#[derive(Clone)]
+pub struct KernelMir {
+    pub mir: Mir,
+    pub count_stack: Option<usize>,
+}
+
+impl std::fmt::Debug for KernelMir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KernelMir({} instructions)",
+            self.mir.code.iter().count()
+        )
+    }
 }
 
 impl Default for Builder {
@@ -41,6 +62,7 @@ impl Default for Builder {
             config,
             count_stack: None,
             salt: None,
+            simd512: None,
         }
     }
 }
@@ -57,6 +79,7 @@ impl Builder {
             config,
             count_stack: None,
             salt: None,
+            simd512: None,
         }
     }
 
@@ -412,6 +435,24 @@ impl Builder {
         if opt_level >= 2 {
             GreedyAllocator::new(self.config.clone(), self.config.count_scratch() as usize)
                 .optimize(mir)?;
+        }
+
+        self.simd512 = None;
+        if opt_level >= 3 && self.config.wants_simd512_mir() {
+            let mut m = mir.clone();
+            BridgeAllocator::for_kernel(self.config.clone(), Generated::SimdF64x8)
+                .optimize(&mut m)?;
+            let count_stack = if self.config.compact() {
+                Compactor::new(self.config.clone()).compact(&mut m).ok()
+            } else {
+                None
+            };
+            m.add_consts(&self.consts);
+            m.populate_labels();
+            self.simd512 = Some(KernelMir {
+                mir: m,
+                count_stack,
+            });
         }
 
         if opt_level >= 3 {
