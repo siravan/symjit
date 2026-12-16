@@ -31,6 +31,8 @@ enum Op {
     Div,
     Sin,
     Exp,
+    Sub,    // a + (-1) b: a negation, folded into a subtraction
+    NegNeg, // (-1) ((-1) a)
 }
 
 /// A program as a list of steps over values (params 0..PARAMS, then the temporaries in order).
@@ -56,11 +58,14 @@ fn random_step(rng: &mut Rng, n: usize, calls: bool) -> Step {
         }
     };
     let (a, b) = (pick(rng), pick(rng));
-    let op = match rng.below(if calls { 10 } else { 8 }) {
-        0..=2 => Op::Add,
-        3..=5 => Op::Mul,
-        6 | 7 => Op::Div,
-        8 => Op::Sin,
+    let op = match rng.below(if calls { 12 } else { 10 }) {
+        0 | 1 => Op::Add,
+        2..=4 => Op::Mul,
+        5 => Op::Div,
+        6 | 7 => Op::Sub,
+        8 => Op::NegNeg,
+        9 if calls => Op::Sin,
+        9 => Op::Sub,
         _ => Op::Exp,
     };
     Step::Calc(op, a, b, rng.below(3) as usize)
@@ -119,6 +124,16 @@ impl Emitter {
                 self.t.append_div(&dst, &a, &d, !self.complex, !self.complex)?
             }
             Op::Sin => self.t.append_fun(&dst, "sin", &[a], false)?,
+            Op::Sub => {
+                let m = self.temp();
+                self.t.append_mul(&m, &[Slot::Const(3), b], r(2))?;
+                self.t.append_add(&dst, &[a, m], r(2))?
+            }
+            Op::NegNeg => {
+                let m = self.temp();
+                self.t.append_mul(&m, &[Slot::Const(3), a], r(2))?;
+                self.t.append_mul(&dst, &[Slot::Const(3), m], r(2))?
+            }
             Op::Exp => {
                 // exp(sin(a)): bounded
                 let s = self.temp();
@@ -156,7 +171,7 @@ fn compile(p: &Program, config: Config) -> Result<Application> {
     let complex = config.is_complex();
     let mut t = Translator::new(config);
     t.set_num_params(PARAMS);
-    for c in [0.5, 2.0, -1.25] {
+    for c in [0.5, 2.0, -1.25, -1.0] {
         t.append_constant(Complex::new(c, 0.0))?;
     }
     let mut e = Emitter {
@@ -285,6 +300,15 @@ fn branches() -> Result<()> {
 fn branches_with_calls() -> Result<()> {
     check(12, true, true, 600..640)?;
     check(60, true, true, 700..730)
+}
+
+/// the random programs do exercise the negation rules: their MIR at opt_level 2 has Neg
+#[test]
+fn programs_have_negations() -> Result<()> {
+    let p = random_program(900, 40, false, false);
+    let text = bytecode(&mut compile(&p, config(2, false, false, true))?, "neg");
+    assert!(text.contains("Neg"), "{text}");
+    Ok(())
 }
 
 /// the MIR after allocation, as `dump(.., "bytecode")` writes it (not the machine code: the order of

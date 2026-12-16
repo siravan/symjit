@@ -69,7 +69,12 @@ impl BridgeAllocator {
         // println!("{:?}", &self.spans);
 
         let code = self.rewrite(&code);
-        mir.code = Self::peephole(code.iter().collect());
+        let code = Self::peephole(code.iter().collect());
+        let mut l = MirWriter::new();
+        for q in crate::coalesce::coalesce(code.iter().collect()) {
+            l.push(&q);
+        }
+        mir.code = l;
         Ok(())
     }
 
