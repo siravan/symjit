@@ -30,6 +30,7 @@ pub struct BridgeAllocator {
     spans: HashMap<Loc, Span>,
     available: u32,
     is_complexified: bool,
+    loaded: HashSet<Loc>,
 }
 
 impl BridgeAllocator {
@@ -40,6 +41,7 @@ impl BridgeAllocator {
             spans: HashMap::new(),
             available: 0,
             is_complexified: false,
+            loaded: HashSet::new(),
         }
     }
 
@@ -61,6 +63,8 @@ impl BridgeAllocator {
         self.find_live(&code);
         self.allocate();
 
+        self.live.clear();
+
         // println!("{:?}", &self.spans);
 
         mir.code = std::mem::take(&mut self.rewrite(&code));
@@ -75,10 +79,10 @@ impl BridgeAllocator {
                 Instruction::Label { label } => {
                     labels.insert(label.clone());
                 }
-                Instruction::Branch { label } | Instruction::BranchIf { label, .. } => {
-                    if labels.contains(label) {
-                        return true;
-                    }
+                Instruction::Branch { label } | Instruction::BranchIf { label, .. }
+                    if labels.contains(label) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
@@ -103,51 +107,52 @@ impl BridgeAllocator {
     }
 
     fn load(&mut self, loc: &Loc, ip: usize, cond: bool) {
-        if let Loc::Stack(_) = &loc {
-            match self.spans.get_mut(loc) {
-                Some(s) => {
-                    s.count += 1;
-                    s.valid &= !cond;
-                    s.start = ip;
-                }
-                None => {
-                    self.spans.insert(
-                        *loc,
-                        Span {
-                            loc: *loc,
-                            start: ip,
-                            end: ip,
-                            count: 1,
-                            valid: !cond,
-                            reg: None,
-                        },
-                    );
-                }
+        // if let Loc::Stack(_) = &loc {
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.count += 1;
+                s.valid &= !cond;
+                s.start = ip;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 1,
+                        valid: !cond,
+                        reg: None,
+                    },
+                );
             }
         }
+        //}
     }
 
     fn save(&mut self, loc: &Loc, ip: usize) {
-        if let Loc::Stack(_) = loc {
-            match self.spans.get_mut(loc) {
-                Some(s) => {
-                    s.start = ip;
-                }
-                None => {
-                    self.spans.insert(
-                        *loc,
-                        Span {
-                            loc: *loc,
-                            start: ip,
-                            end: ip,
-                            count: 0,
-                            valid: true,
-                            reg: None,
-                        },
-                    );
-                }
+        //if let Loc::Stack(_) = loc {
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.start = ip;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 0,
+                        valid: matches!(loc, Loc::Stack(_)),
+                        reg: None,
+                    },
+                );
+                self.loaded.insert(*loc);
             }
         }
+        //}
     }
 
     fn find_live(&mut self, code: &[Instruction]) {
@@ -258,13 +263,8 @@ impl BridgeAllocator {
     }
 
     fn allocate(&mut self) {
-        let mut spans: Vec<Span> = self
-            .spans
-            .values()
-            .filter(|s| s.valid)
-            .map(|s| s.clone())
-            .collect();
-        spans.sort_by(|a, b| (a.end - a.start).cmp(&(b.end - b.start)));
+        let mut spans: Vec<Span> = self.spans.values().filter(|s| s.valid).cloned().collect();
+        spans.sort_by_key(|a| a.end - a.start);
 
         for s in spans {
             let u = self.used(&s);
@@ -282,28 +282,56 @@ impl BridgeAllocator {
         }
     }
 
-    fn alloc_reg(&self, loc: &Loc) -> Option<Reg> {
-        if let Loc::Stack(_) = loc {
-            if let Some(s) = self.spans.get(loc) {
-                s.reg
-            } else {
-                None
-            }
-        } else {
-            None
+    fn alloc_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<Reg> {
+        if !self.spans.contains_key(loc) {
+            return None;
         }
+
+        let s = self.spans.get(loc).unwrap();
+        let r = s.reg?;
+
+        if !self.loaded.contains(loc) {
+            match loc {
+                Loc::Mem(_) => l.push(&Instruction::Load { dst: r, loc: *loc }),
+                Loc::Param(_) => l.push(&Instruction::Load { dst: r, loc: *loc }),
+                _ => {}
+            };
+            self.loaded.insert(*loc);
+        }
+
+        Some(r)
     }
 
-    fn alloc_complex_reg(&self, loc: &Loc) -> Option<(Reg, Reg)> {
-        if let Some(s) = self.spans.get(loc) {
-            if let Some(Reg::Gen(t)) = s.reg {
-                Some((Reg::Gen(t), Reg::Gen(t + 1)))
-            } else {
-                None
-            }
-        } else {
-            None
+    fn alloc_complex_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<(Reg, Reg)> {
+        if !self.spans.contains_key(loc) {
+            return None;
         }
+
+        let s = self.spans.get(loc).unwrap();
+        let x = s.reg?;
+        let y = match x {
+            Reg::Gen(r) => Reg::Gen(r + 1),
+            _ => unreachable!(),
+        };
+
+        if !self.loaded.contains(loc) {
+            match loc {
+                Loc::Mem(_) => l.push(&Instruction::LoadComplex {
+                    xd: x,
+                    yd: y,
+                    loc: *loc,
+                }),
+                Loc::Param(_) => l.push(&Instruction::LoadComplex {
+                    xd: x,
+                    yd: y,
+                    loc: *loc,
+                }),
+                _ => {}
+            };
+            self.loaded.insert(*loc);
+        }
+
+        Some((x, y))
     }
 
     fn rewrite(&mut self, code: &[Instruction]) -> MirWriter {
@@ -312,7 +340,7 @@ impl BridgeAllocator {
         for q in code.iter() {
             match q {
                 Instruction::Load { dst, loc } => {
-                    if let Some(s1) = self.alloc_reg(&loc) {
+                    if let Some(s1) = self.alloc_reg(&loc, &mut l) {
                         let p = Instruction::Mov { dst: *dst, s1 };
                         l.push(&p);
                     } else {
@@ -320,15 +348,15 @@ impl BridgeAllocator {
                     }
                 }
                 Instruction::Save { src, loc } => {
-                    if let Some(dst) = self.alloc_reg(&loc) {
+                    if let Some(dst) = self.alloc_reg(&loc, &mut l) {
                         let p = Instruction::Mov { dst, s1: *src };
                         l.push(&p);
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::LoadMath { op, dst, s1, loc } => {
-                    if let Some(s2) = self.alloc_reg(&loc) {
+                    if let Some(s2) = self.alloc_reg(&loc, &mut l) {
                         let op = match op {
                             ArithOp::Plus => BinOp::Plus,
                             ArithOp::Minus => BinOp::Minus,
@@ -345,26 +373,26 @@ impl BridgeAllocator {
                         l.push(&p);
                         // println!("{:?} <- {:?}", &p, &q);
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::LoadComplex { xd, yd, loc } => {
-                    if let Some((x, y)) = self.alloc_complex_reg(loc) {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
                         l.push(&Instruction::Mov { dst: *xd, s1: x });
                         l.push(&Instruction::Mov { dst: *yd, s1: y });
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
                 Instruction::SaveComplex { xs, ys, loc } => {
-                    if let Some((x, y)) = self.alloc_complex_reg(loc) {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
                         l.push(&Instruction::Mov { dst: x, s1: *xs });
                         l.push(&Instruction::Mov { dst: y, s1: *ys });
                     } else {
-                        l.push(&q);
+                        l.push(q);
                     }
                 }
-                q => l.push(&q),
+                q => l.push(q),
             }
         }
 
