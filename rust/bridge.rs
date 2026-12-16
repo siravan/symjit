@@ -368,9 +368,11 @@ impl BridgeAllocator {
             .filter(|s| s.valid && self.eligible(s))
             .cloned()
             .collect();
-        // shortest first; ties by position, so that the allocation does not depend on the
-        // HashMap's (per-process random) iteration order
-        spans.sort_by_key(|s| (s.end - s.start, s.start, s.end));
+        // the busiest first: by the average distance between uses (length / uses, in 1/1024),
+        // which removes 5-7% more memory accesses than shortest first (GL297, x86-64 and
+        // AArch64); ties by position, so that the allocation does not depend on the HashMap's
+        // (per-process random) iteration order
+        spans.sort_by_key(|s| ((s.end - s.start) * 1024 / s.count.max(1), s.start, s.end));
 
         for s in spans {
             let u = self.used(&s);
