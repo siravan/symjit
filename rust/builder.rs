@@ -30,6 +30,8 @@ pub struct Builder {
     /// opt_level 3, AVX-512 kernel enabled: the MIR for that kernel alone (`optimize_mir`), taken
     /// by `Application::with_mir`. Not saved: a loaded application makes it again.
     pub simd512: Option<KernelMir>,
+    /// opt_level 3, `fast_complex`: the MIR for the fast-complex scalar kernel alone, as `simd512`
+    pub fast_complex: Option<KernelMir>,
 }
 
 /// A MIR one kernel's generator compiles (a bridge pass with its registers), and its stack.
@@ -63,6 +65,7 @@ impl Default for Builder {
             count_stack: None,
             salt: None,
             simd512: None,
+            fast_complex: None,
         }
     }
 }
@@ -80,6 +83,7 @@ impl Builder {
             count_stack: None,
             salt: None,
             simd512: None,
+            fast_complex: None,
         }
     }
 
@@ -439,20 +443,14 @@ impl Builder {
 
         self.simd512 = None;
         if opt_level >= 3 && self.config.wants_simd512_mir() {
-            let mut m = mir.clone();
-            BridgeAllocator::for_kernel(self.config.clone(), Generated::SimdF64x8)
-                .optimize(&mut m)?;
-            let count_stack = if self.config.compact() {
-                Compactor::new(self.config.clone()).compact(&mut m).ok()
-            } else {
-                None
-            };
-            m.add_consts(&self.consts);
-            m.populate_labels();
-            self.simd512 = Some(KernelMir {
-                mir: m,
-                count_stack,
-            });
+            let b = BridgeAllocator::for_kernel(self.config.clone(), Generated::SimdF64x8);
+            self.simd512 = Some(self.kernel_mir(mir, b)?);
+        }
+
+        self.fast_complex = None;
+        if opt_level >= 3 && self.config.wants_fast_complex_mir() {
+            let b = BridgeAllocator::for_fast_complex(self.config.clone());
+            self.fast_complex = Some(self.kernel_mir(mir, b)?);
         }
 
         if opt_level >= 3 {
@@ -467,6 +465,24 @@ impl Builder {
         mir.populate_labels();
 
         Ok(())
+    }
+
+    /// A kernel's own MIR: a copy of `mir` (after the greedy allocator) bridged by `bridge`, with
+    /// its stack
+    fn kernel_mir(&self, mir: &Mir, mut bridge: BridgeAllocator) -> Result<KernelMir> {
+        let mut m = mir.clone();
+        bridge.optimize(&mut m)?;
+        let count_stack = if self.config.compact() {
+            Compactor::new(self.config.clone()).compact(&mut m).ok()
+        } else {
+            None
+        };
+        m.add_consts(&self.consts);
+        m.populate_labels();
+        Ok(KernelMir {
+            mir: m,
+            count_stack,
+        })
     }
 
     fn save_registers(mir: &Mir, ir: &mut impl Generator) {

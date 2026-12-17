@@ -86,3 +86,75 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
     assert_eq!(vectorized(&mut loaded, &xs, &ys), got);
     Ok(())
 }
+
+/// The fast-complex scalar kernel (a complex value per register) gets its own MIR at opt_level 3,
+/// bridged with all its generator's registers: x86-64 12 (`Gen(0)` to `Gen(11)`), AArch64 27, not
+/// the few (5, 11) the complexified kernels leave for the MIR they share.
+#[test]
+fn fast_complex_kernel_has_its_own_mir() -> Result<()> {
+    use num_complex::Complex;
+    let (x, y) = (var("x"), var("y"));
+    let f = pressure(&x, &y, 24);
+    // x and y are parameters: `Applet::evaluate` is the Symbolica convention (the kernel's memory
+    // is `outs`)
+    let config = |opt: u8| -> Config {
+        let mut c = base_config();
+        c.set_opt_level(opt);
+        c.set_complex(true);
+        c.set_fast_complex(true);
+        c
+    };
+    if !config(3).fast_complex() {
+        return Ok(()); // no fast-complex generator here
+    }
+    let common = config(3).count_scratch() as usize;
+
+    let app2 = Compiler::with_config(config(2)).compile_params(
+        &[],
+        &[f.clone()],
+        &[x.clone(), y.clone()],
+    )?;
+    assert!(app2.fast_complex.is_none(), "opt_level 2 is portable");
+
+    let app = Compiler::with_config(config(3)).compile_params(
+        &[],
+        &[f.clone()],
+        &[x.clone(), y.clone()],
+    )?;
+    let k = app
+        .fast_complex
+        .as_ref()
+        .expect("the fast-complex kernel's MIR");
+    let m = k.mir.max_gen().unwrap_or(0) as usize;
+    assert!(m >= common, "the fast-complex MIR uses Gen({m}) at most");
+    assert!(
+        app.original.as_ref().unwrap().max_gen().unwrap_or(0) < common as u8,
+        "the common MIR"
+    );
+
+    // the same values as opt_level 2 and as the complexified (bytecode) MIR, bit for bit
+    let loaded = Application::from_json(&app.to_json()?, &config(3))?;
+    assert!(
+        loaded.fast_complex.is_some(),
+        "a loaded application makes it again"
+    );
+    let (app, app2, loaded) = (app.seal()?, app2.seal()?, loaded.seal()?);
+    for i in 0..13 {
+        let z = [
+            Complex::new(0.1 + 0.37 * i as f64, -0.2 + 0.05 * i as f64),
+            Complex::new(-0.6 + 0.21 * i as f64, 0.3 - 0.07 * i as f64),
+        ];
+        let (mut got, mut want, mut back) = (
+            [Complex::default()],
+            [Complex::default()],
+            [Complex::default()],
+        );
+        app.evaluate(&z, &mut got);
+        app2.evaluate(&z, &mut want);
+        loaded.evaluate(&z, &mut back);
+        assert_eq!(got[0].re.to_bits(), want[0].re.to_bits(), "point {i}");
+        assert_eq!(got[0].im.to_bits(), want[0].im.to_bits(), "point {i}");
+        assert_eq!(back[0], got[0], "point {i}, loaded");
+    }
+    Ok(())
+}

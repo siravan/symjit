@@ -653,6 +653,18 @@ impl Config {
             && !self.compress() // the bridge skips compress mode
     }
 
+    /// opt_level 3: whether the fast-complex scalar kernel gets its own MIR (`Builder::optimize_mir`),
+    /// bridged with the registers its generator has (a complex value per register: x86-64 12,
+    /// AArch64 27), not the few the complexified kernels leave for the MIR they share
+    /// (`count_scratch`: a complex value in two registers).
+    pub fn wants_fast_complex_mir(&self) -> bool {
+        self.is_complex()
+            && self.fast_complex()
+            && self.opt_level() >= 3
+            && !self.compress() // the bridge skips compress mode
+            && self.addressable_gens(Generated::Scalar, true) > self.count_scratch()
+    }
+
     pub fn simd_branch(&self) -> bool {
         self.test(SIMD_BRANCH) && (self.has_avx() || self.is_arm64())
     }

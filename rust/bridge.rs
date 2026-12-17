@@ -28,7 +28,8 @@ struct Span {
 // #[derive(Clone)]
 pub struct BridgeAllocator {
     config: Config,
-    kernel: Generated, // the generator the MIR is for: its registers make the pool
+    kernel: Generated,  // the generator the MIR is for: its registers make the pool
+    fast_complex: bool, // the fast-complex scalar generator's MIR (`for_fast_complex`)
     live: Vec<u32>,
     defs: Vec<u32>, // registers written by each instruction (live or not)
     fixed: u32,     // slots below are the ABI/argument area, read by callees
@@ -51,6 +52,7 @@ impl BridgeAllocator {
         BridgeAllocator {
             config: config.clone(),
             kernel,
+            fast_complex: false,
             live: Vec::new(),
             defs: Vec::new(),
             fixed: config.fixed(),
@@ -111,9 +113,21 @@ impl BridgeAllocator {
         crate::coalesce::coalesce(code.iter().collect())
     }
 
-    /// `Config::count_scratch` for the kernel: the AVX-512 kernel has 32 registers
+    /// For the MIR only the fast-complex scalar generator compiles (complex MIR as it is, a complex
+    /// value per register), on a copy of the MIR (`Builder::optimize_mir`): all the registers that
+    /// generator has.
+    pub fn for_fast_complex(config: Config) -> BridgeAllocator {
+        let mut b = Self::for_kernel(config, Generated::Scalar);
+        b.fast_complex = true;
+        b
+    }
+
+    /// `Config::count_scratch` for the kernel: the AVX-512 kernel has 32 registers, the
+    /// fast-complex generator a complex value per register
     fn count_scratch(&self) -> u32 {
-        if self.kernel == Generated::SimdF64x8 {
+        if self.fast_complex {
+            self.config.addressable_gens(Generated::Scalar, true) as u32
+        } else if self.kernel == Generated::SimdF64x8 {
             if self.config.is_complex() {
                 (32 - 6) / 2
             } else {
