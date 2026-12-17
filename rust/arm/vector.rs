@@ -151,6 +151,10 @@ impl Generator for ArmSimdGenerator {
     }
 
     fn mark_data(&mut self) {
+        // the constants are 16-byte aligned (add_consts): label the data where they start
+        while self.a.ip() & 15 != 0 {
+            self.emit(arm! {nop});
+        }
         self.a.set_label("@data");
     }
 

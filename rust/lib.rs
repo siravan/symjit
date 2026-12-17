@@ -6,6 +6,8 @@ mod applet;
 mod arm;
 mod assembler;
 mod block;
+mod bridge;
+mod coalesce;
 mod builder;
 mod code;
 mod compactor;

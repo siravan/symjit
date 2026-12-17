@@ -1,6 +1,6 @@
 [package]
 name = "symjit"
-version = "2.30.0"
+version = "2.30.1"
 edition = "2024"
 authors = ["Shahriar Iravanian <siravan@svtsim.com>"]
 license = "MIT"

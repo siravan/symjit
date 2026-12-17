@@ -63,6 +63,7 @@ def compile_func(
     compress: bool=False,
     coroutines: bool=False,
     fast_complex: bool=True,
+    promote: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -103,6 +104,8 @@ def compile_func(
     cse (default `True`): performs common-subexpression elimination.
     fastmath (default `True`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
+    promote (default `False`): register promotion: move stack slots and inputs read more than once to free
+        registers (`opt_level=3` implies it). The saved code stays portable between machines.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -111,7 +114,7 @@ def compile_func(
     compact (default `True`): compacts the stack frame by reusing temporary variables.
     opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
-        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation.
+        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
     defuns (default `None`): a dictionary of Symbol => Definition to pass external Python or Symjit-generated functions.
 
     ==> returns a `Func` object, is a callable object `f` with signature `f(x_1,...,x_n,p_1,...,p_m)`,
@@ -146,6 +149,7 @@ def compile_func(
             compress=compress,
             coroutines=coroutines,
             fast_complex=fast_complex,
+            promote=promote,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -197,6 +201,7 @@ def compile_ode(
     compress: bool=False,
     coroutines: bool=False,
     fast_complex: bool=True,
+    promote: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -225,6 +230,8 @@ def compile_ode(
     cse (default `True`): performs common-subexpression elimination.
     fastmath (default `True`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
+    promote (default `False`): register promotion: move stack slots and inputs read more than once to free
+        registers (`opt_level=3` implies it). The saved code stays portable between machines.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -233,7 +240,7 @@ def compile_ode(
     compact (default `True`): compacts the stack frame by reusing temporary variables.
     opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
-        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation.
+        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
     defuns (default `None`): a dictionary of Symbol => Definition to pass external Python or
         Symjit-generated functions.
 
@@ -272,6 +279,7 @@ def compile_ode(
             defuns=defuns,
             dtype=dtype,
             fast_complex=fast_complex,
+            promote=promote,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -308,6 +316,7 @@ def compile_jac(
     defuns: engine.Defuns|None=None,
     dtype: str="float64",
     fast_complex: bool=True,
+    promote: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -334,6 +343,8 @@ def compile_jac(
         cse (default `True`): performs common-subexpression elimination.
         fastmath (default `True`): use fastmath floating point operations, especially fused multiply-addition.
         fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
+        promote (default `False`): register promotion: move stack slots and inputs read more than once to free
+            registers (`opt_level=3` implies it). The saved code stays portable between machines.
         parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
         stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
         ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -342,7 +353,7 @@ def compile_jac(
         compact (default `True`): compacts the stack frame by reusing temporary variables.
         opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
             options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
-            Levels 2 and 3 use improved graph-coloring algorithms for better register allocation.
+            Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
         defuns (default `None`): a dictionary of Symbol => Definition to pass external Python or
             Symjit-generated functions.
 
@@ -367,6 +378,7 @@ def compile_jac(
             defuns=defuns,
             dtype=dtype,
             fast_complex=fast_complex,
+            promote=promote,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -415,6 +427,7 @@ def compile_json(
     opt_level: int=2,
     dtype: str="float64",
     fast_complex: bool=True,
+    promote: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -444,6 +457,7 @@ def compile_json(
             defuns=None,
             dtype=dtype,
             fast_complex=fast_complex,
+            promote=promote,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -483,6 +497,7 @@ def compile_evaluator(
     order: str="c",
     simd_branch: bool=False,
     fast_complex: bool=True,
+    promote: bool=False,
     direct: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -515,6 +530,8 @@ def compile_evaluator(
     cse (default `False`): performs common-subexpression elimination.
     fastmath (default `False`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
+    promote (default `False`): register promotion: move stack slots and inputs read more than once to free
+        registers (`opt_level=3` implies it). The saved code stays portable between machines.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -526,7 +543,7 @@ def compile_evaluator(
     compact (default `True`): compacts the stack frame by reusing temporary variables.
     opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
-        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation.
+        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
     defuns (default `None`): currently not supported for the Symbolica bridge.
 
     ==> returns a `SymbolicaFunc` object. The user can use `evaluate` and `evaluate_complex` functions to
@@ -566,6 +583,7 @@ def compile_evaluator(
             order=order,
             simd_branch=simd_branch,
             fast_complex=fast_complex,
+            promote=promote,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -593,6 +611,7 @@ def compile_evaluator(
             order=order,
             simd_branch=simd_branch,
             fast_complex=fast_complex,
+            promote=promote,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -633,6 +652,7 @@ def compile_composer(
     opt_level: int=3,
     simd_branch: bool=True,
     fast_complex: bool=True,
+    promote: bool=False,
     direct: bool=True,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -665,6 +685,8 @@ def compile_composer(
     cse (default `True`): performs common-subexpression elimination.
     fastmath (default `False`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
+    promote (default `False`): register promotion: move stack slots and inputs read more than once to free
+        registers (`opt_level=3` implies it). The saved code stays portable between machines.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -676,7 +698,7 @@ def compile_composer(
     compact (default `True`): compacts the stack frame by reusing temporary variables.
     opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
-        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation.
+        Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
     defuns (default `None`): currently not supported for the Symbolica bridge.
 
     ==> returns a `SymbolicaFunc` object. The user can use `evaluate` and `evaluate_complex` functions to
@@ -715,6 +737,7 @@ def compile_composer(
         order="c",
         simd_branch=simd_branch,
         fast_complex=fast_complex,
+        promote=promote,
         direct=direct,
         huge=huge,
         parallel_mul=parallel_mul,

@@ -1,0 +1,588 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::Result;
+
+use crate::mir::ArithOp;
+use crate::utils::Reg::Gen;
+
+use super::config::{Config, Generated};
+use super::mir::{BinOp, Instruction, Mir};
+use super::serializer::MirWriter;
+use super::symbol::Loc;
+use super::utils::Reg;
+
+/************************* GreedyAllocator ***************************/
+
+#[derive(Clone, Debug)]
+struct Span {
+    loc: Loc,
+    start: usize,
+    end: usize,
+    count: usize,
+    valid: bool,
+    first_is_load: bool, // the earliest access reads the slot (written outside this code)
+    read_only: bool,     // a Mem or Param location, never written here: loaded at its first access
+    reg: Option<Reg>,
+}
+
+/// The registers a bridge pass may use: those of the kernels its MIR is for
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pool {
+    /// the MIR every kernel shares (and the one saved): `Config::count_scratch`, the same on every
+    /// target
+    Portable,
+    /// the wide MIR (`Config::wants_wide_mir`): `Config::wide_scratch`, the registers of the
+    /// AVX-512 kernel on x86-64, of every kernel on AArch64 and RISC-V
+    Wide,
+    /// the fast-complex scalar kernel's MIR (`Config::wants_fast_complex_mir`): complex MIR as it
+    /// is, a complex value per register
+    FastComplex,
+}
+
+// #[derive(Clone)]
+pub struct BridgeAllocator {
+    config: Config,
+    pool: Pool, // whose registers: the kernels the MIR is for
+    live: Vec<u32>,
+    defs: Vec<u32>, // registers written by each instruction (live or not)
+    fixed: u32,     // slots below are the ABI/argument area, read by callees
+    spans: HashMap<Loc, Span>,
+    available: u32,
+    is_complexified: bool,
+    loaded: HashSet<Loc>, // read-only locations already loaded into their register (rewrite)
+    labels: Vec<usize>,   // the positions of the labels
+}
+
+impl BridgeAllocator {
+    /// For the MIR every kernel shares (`Pool::Portable`).
+    pub fn new(config: Config) -> BridgeAllocator {
+        Self::with_pool(config, Pool::Portable)
+    }
+
+    /// For a copy of the MIR (`Builder::optimize_mir`) that only some kernels compile (`Pool::Wide`,
+    /// `Pool::FastComplex`).
+    pub fn with_pool(config: Config, pool: Pool) -> BridgeAllocator {
+        BridgeAllocator {
+            config: config.clone(),
+            pool,
+            live: Vec::new(),
+            defs: Vec::new(),
+            fixed: config.fixed(),
+            spans: HashMap::new(),
+            available: 0,
+            is_complexified: false,
+            loaded: HashSet::new(),
+            labels: Vec::new(),
+        }
+    }
+
+    pub fn optimize(&mut self, mir: &mut Mir) -> Result<()> {
+        if self.config.compress() {
+            return Ok(());
+        }
+
+        let code: Vec<Instruction> = mir.code.iter().collect();
+
+        if Self::has_loop(&code) {
+            return Ok(());
+        }
+
+        self.is_complexified = mir.code.is_complexified;
+        // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
+        // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
+        let (n, shift) = if self.is_complexified {
+            (2 * self.count_scratch(), 4)
+        } else {
+            (self.count_scratch(), 0)
+        };
+        // and only registers the kernels' generators can encode
+        let gens = self.addressable_gens();
+        self.available = ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32;
+
+        let code = self.run(&code);
+
+        let mut l = MirWriter::new();
+        for q in code.iter() {
+            l.push(q);
+        }
+        mir.code = l;
+        // the bytecode interpreter jumps by them, and the code moved (a loaded MIR has no
+        // `optimize_mir` after this to recompute them)
+        mir.populate_labels();
+        Ok(())
+    }
+
+    /// The allocation of straight-line `code`, its rewrite and coalescing.
+    fn run(&mut self, code: &[Instruction]) -> Vec<Instruction> {
+        self.find_live(code);
+        self.allocate();
+        let code = self.rewrite(code);
+        let code = Self::peephole(code.iter().collect());
+        crate::coalesce::coalesce(code.iter().collect())
+    }
+
+    /// The registers of the pool (`Config::count_scratch` and its counterparts)
+    fn count_scratch(&self) -> u32 {
+        match self.pool {
+            Pool::Portable => self.config.count_scratch() as u32,
+            Pool::Wide => self.config.wide_scratch() as u32,
+            Pool::FastComplex => self.config.addressable_gens(Generated::Scalar, true) as u32,
+        }
+    }
+
+    /// The `Gen` registers the generators of the pool's kernels encode
+    fn addressable_gens(&self) -> u32 {
+        let direct = self.config.is_complex() && !self.is_complexified;
+        (match self.pool {
+            Pool::Portable => self.config.addressable_gens(Generated::Scalar, direct),
+            // complex MIR: the wide kernels compile it complexified, never as it is
+            Pool::Wide => {
+                let kernel = if self.config.is_amd64() {
+                    Generated::SimdF64x8
+                } else {
+                    Generated::Scalar
+                };
+                self.config.addressable_gens(kernel, false)
+            }
+            Pool::FastComplex => self.config.addressable_gens(Generated::Scalar, true),
+        }) as u32
+    }
+
+    fn has_loop(code: &[Instruction]) -> bool {
+        let mut labels: HashSet<String> = HashSet::new();
+
+        for q in code.iter() {
+            match q {
+                Instruction::Label { label } => {
+                    labels.insert(label.clone());
+                }
+                Instruction::Branch { label } | Instruction::BranchIf { label, .. } => {
+                    if labels.contains(label) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn lhs(old: u32, r: &Reg) -> u32 {
+        if let Gen(r) = r {
+            old & !(1 << r)
+        } else {
+            old
+        }
+    }
+
+    fn rhs(old: u32, r: &Reg) -> u32 {
+        if let Gen(r) = r {
+            old | (1 << r)
+        } else {
+            old
+        }
+    }
+
+    /// A read of `loc` at `ip` (the code is walked backwards: the last access comes first).
+    /// `cond`: read where it cannot be replaced by a register (an IfElse condition, LoadArgs).
+    fn load(&mut self, loc: &Loc, ip: usize, cond: bool) {
+        let (cond, read_only) = match loc {
+            // the ABI/argument area is read by callees
+            Loc::Stack(idx) => (cond || *idx < self.fixed, false),
+            Loc::Mem(_) | Loc::Param(_) => (cond, true),
+        };
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.count += 1;
+                s.valid &= !cond;
+                s.start = ip;
+                s.first_is_load = true;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 1,
+                        valid: !cond,
+                        first_is_load: true,
+                        read_only,
+                        reg: None,
+                    },
+                );
+            }
+        }
+    }
+
+    /// A write of `loc` at `ip`. A Mem or Param location that is written is not promoted: the
+    /// write must reach memory (an output), and its reads may come before or after it.
+    fn save(&mut self, loc: &Loc, ip: usize) {
+        let keep = match loc {
+            Loc::Stack(idx) => *idx >= self.fixed,
+            Loc::Mem(_) | Loc::Param(_) => false,
+        };
+        match self.spans.get_mut(loc) {
+            Some(s) => {
+                s.start = ip;
+                s.first_is_load = false;
+                s.valid &= keep;
+            }
+            None => {
+                self.spans.insert(
+                    *loc,
+                    Span {
+                        loc: *loc,
+                        start: ip,
+                        end: ip,
+                        count: 0,
+                        valid: keep,
+                        first_is_load: false,
+                        read_only: false,
+                        reg: None,
+                    },
+                );
+            }
+        }
+    }
+
+    fn find_live(&mut self, code: &[Instruction]) {
+        let mut u: u32 = 0;
+
+        for (i, q) in code.iter().rev().enumerate() {
+            let ip = code.len() - i - 1;
+            self.defs.push(Self::written(q));
+
+            match q {
+                Instruction::Nop | Instruction::End => {}
+                Instruction::Bi { dst, s1, s2, .. } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, s1);
+                    u = Self::rhs(u, s2);
+                }
+                Instruction::Uni { dst, s1, .. } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, s1);
+                }
+                Instruction::LoadConst { dst, .. } => {
+                    u = Self::lhs(u, dst);
+                }
+                Instruction::Load { dst, loc } => {
+                    u = Self::lhs(u, dst);
+                    self.load(loc, ip, false);
+                }
+                Instruction::Save { src, loc } => {
+                    u = Self::rhs(u, src);
+                    self.save(loc, ip);
+                }
+                Instruction::LoadComplex { xd, yd, loc } => {
+                    u = Self::lhs(u, xd);
+                    u = Self::lhs(u, yd);
+                    self.load(loc, ip, false);
+                }
+                Instruction::SaveComplex { xs, ys, loc } => {
+                    u = Self::rhs(u, xs);
+                    u = Self::rhs(u, ys);
+                    self.save(loc, ip);
+                }
+                Instruction::LoadArgs { locs, .. } => {
+                    // the arguments are read here, not through Load: keep them on the stack
+                    for loc in locs {
+                        self.load(loc, ip, true);
+                    }
+                }
+                Instruction::SaveArgs { .. } => {}
+                Instruction::Mov { dst, s1 } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, s1);
+                }
+                Instruction::Fused { dst, a, b, c, .. } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, a);
+                    u = Self::rhs(u, b);
+                    u = Self::rhs(u, c);
+                }
+                Instruction::IfElse {
+                    dst,
+                    true_val,
+                    false_val,
+                    cond,
+                } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, true_val);
+                    u = Self::rhs(u, false_val);
+                    self.load(cond, ip, true);
+                }
+                Instruction::Branch { .. } => {}
+                Instruction::BranchIf { cond, .. } => {
+                    u = Self::rhs(u, cond);
+                }
+                Instruction::Call { .. } => {
+                    u = self.available;
+                }
+                Instruction::Label { .. } => {
+                    self.labels.push(ip);
+                }
+                Instruction::LoadMath { dst, s1, loc, .. } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, s1);
+                    self.load(loc, ip, false);
+                }
+                Instruction::LoadConstMath { dst, s1, .. } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, s1);
+                }
+                Instruction::ComplexBi {
+                    xd,
+                    yd,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    ..
+                } => {
+                    u = Self::lhs(u, xd);
+                    u = Self::lhs(u, yd);
+                    u = Self::rhs(u, x1);
+                    u = Self::rhs(u, y1);
+                    u = Self::rhs(u, x2);
+                    u = Self::rhs(u, y2);
+                }
+            }
+            self.live.push(u);
+        }
+
+        self.live.reverse();
+        self.defs.reverse();
+        self.labels.reverse();
+    }
+
+    fn written(q: &Instruction) -> u32 {
+        let mut d = 0;
+        let mut w = |r: &Reg| {
+            if let Gen(r) = r {
+                d |= 1 << r;
+            }
+        };
+        match q {
+            Instruction::Bi { dst, .. }
+            | Instruction::Uni { dst, .. }
+            | Instruction::LoadConst { dst, .. }
+            | Instruction::Load { dst, .. }
+            | Instruction::Mov { dst, .. }
+            | Instruction::Fused { dst, .. }
+            | Instruction::IfElse { dst, .. }
+            | Instruction::LoadMath { dst, .. }
+            | Instruction::LoadConstMath { dst, .. } => w(dst),
+            Instruction::LoadComplex { xd, yd, .. } | Instruction::ComplexBi { xd, yd, .. } => {
+                w(xd);
+                w(yd)
+            }
+            _ => {}
+        }
+        d
+    }
+
+    /// A stack slot: written before it is read, and read. A read-only location: read at least
+    /// `MIN_READS` times, and no label inside its span (a jump into the span would skip the load
+    /// at its first access).
+    fn eligible(&self, s: &Span) -> bool {
+        // a long span rarely finds a free register, and walking it costs O(length): in the GL297
+        // evaluators (up to 139k instructions) no span longer than 570 (x86) / 4507 (AArch64) got
+        // one, and spans under 2048 are 99.8-100% of those that did, at 1-2% of the time
+        if s.end - s.start >= Self::MAX_SPAN {
+            return false;
+        }
+        if s.read_only {
+            s.first_is_load
+                && s.count >= Self::MIN_READS
+                && !self.labels.iter().any(|&l| l > s.start && l <= s.end)
+        } else {
+            !s.first_is_load && s.count > 0
+        }
+    }
+
+    const MIN_READS: usize = 2;
+
+    const MAX_SPAN: usize = 2048;
+
+    fn used(&self, s: &Span) -> u32 {
+        let mut u = 0;
+        for i in s.start..=s.end {
+            u |= self.live[i];
+        }
+        // a register written inside the span is clobbered even if its value is never read
+        for i in s.start..s.end {
+            u |= self.defs[i];
+        }
+        u
+    }
+
+    fn allocate(&mut self) {
+        let mut spans: Vec<Span> = self
+            .spans
+            .values()
+            .filter(|s| s.valid && self.eligible(s))
+            .cloned()
+            .collect();
+        // the busiest first: by the average distance between uses (length / uses, in 1/1024),
+        // which removes 5-7% more memory accesses than shortest first (GL297, x86-64 and
+        // AArch64); ties by position, so that the allocation does not depend on the HashMap's
+        // (per-process random) iteration order
+        spans.sort_by_key(|s| ((s.end - s.start) * 1024 / s.count.max(1), s.start, s.end));
+
+        for s in spans {
+            let u = self.used(&s);
+            let free = !u & self.available;
+            let free = if self.is_complexified {
+                free & (free >> 1) & 0x5555_5555 // r even, r and r + 1 free
+            } else {
+                free
+            };
+            if free != 0 {
+                let r = free.trailing_zeros();
+                let t = self.spans.get_mut(&s.loc).unwrap();
+                t.reg = Some(Reg::Gen(r as u8));
+
+                let mask = (if self.is_complexified { 3 } else { 1 }) << r;
+
+                for i in s.start..=s.end {
+                    self.live[i] |= mask;
+                }
+            }
+        }
+    }
+
+    /// Removes the moves the rewrite leaves redundant: `r := r`, and `d := s` when an earlier
+    /// `d := s` still holds (neither register written since, no label, branch or call between).
+    fn peephole(code: Vec<Instruction>) -> MirWriter {
+        let mut l = MirWriter::new();
+        let mut copies: Vec<(Reg, Reg)> = Vec::new();
+
+        for q in code.iter() {
+            match q {
+                Instruction::Mov { dst, s1 } => {
+                    if dst == s1 || copies.contains(&(*dst, *s1)) {
+                        continue;
+                    }
+                    copies.retain(|(d, s)| d != dst && s != dst);
+                    copies.push((*dst, *s1));
+                }
+                Instruction::Label { .. }
+                | Instruction::Branch { .. }
+                | Instruction::BranchIf { .. }
+                | Instruction::Call { .. }
+                | Instruction::LoadArgs { .. }
+                | Instruction::SaveArgs { .. }
+                | Instruction::End => copies.clear(),
+                q => {
+                    let w = Self::written(q);
+                    copies.retain(|(d, s)| !Self::is_in(d, w) && !Self::is_in(s, w));
+                }
+            }
+            l.push(q);
+        }
+
+        l
+    }
+
+    fn is_in(r: &Reg, mask: u32) -> bool {
+        match r {
+            Gen(r) => mask & (1 << r) != 0,
+            _ => true, // a special register (%$, ...) may be written implicitly
+        }
+    }
+
+    /// The register of `loc`, if it has one; a read-only location is loaded into it at its first
+    /// access (`l` gets the load).
+    fn alloc_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<Reg> {
+        let s = self.spans.get(loc)?;
+        let r = s.reg?;
+        if s.read_only && self.loaded.insert(*loc) {
+            l.push(&Instruction::Load { dst: r, loc: *loc });
+        }
+        Some(r)
+    }
+
+    fn alloc_complex_reg(&mut self, loc: &Loc, l: &mut MirWriter) -> Option<(Reg, Reg)> {
+        let s = self.spans.get(loc)?;
+        let (x, y) = match s.reg? {
+            Reg::Gen(t) => (Reg::Gen(t), Reg::Gen(t + 1)),
+            _ => unreachable!(),
+        };
+        if s.read_only && self.loaded.insert(*loc) {
+            l.push(&Instruction::LoadComplex {
+                xd: x,
+                yd: y,
+                loc: *loc,
+            });
+        }
+        Some((x, y))
+    }
+
+    fn rewrite(&mut self, code: &[Instruction]) -> MirWriter {
+        let mut l = MirWriter::new();
+
+        for q in code.iter() {
+            match q {
+                Instruction::Load { dst, loc } => {
+                    if let Some(s1) = self.alloc_reg(loc, &mut l) {
+                        let p = Instruction::Mov { dst: *dst, s1 };
+                        l.push(&p);
+                    } else {
+                        l.push(q);
+                    }
+                }
+                Instruction::Save { src, loc } => {
+                    if let Some(dst) = self.alloc_reg(loc, &mut l) {
+                        let p = Instruction::Mov { dst, s1: *src };
+                        l.push(&p);
+                    } else {
+                        l.push(q);
+                    }
+                }
+                Instruction::LoadMath { op, dst, s1, loc } => {
+                    if let Some(s2) = self.alloc_reg(loc, &mut l) {
+                        let op = match op {
+                            ArithOp::Plus => BinOp::Plus,
+                            ArithOp::Minus => BinOp::Minus,
+                            ArithOp::Times => BinOp::Times,
+                            ArithOp::Divide => BinOp::Divide,
+                        };
+
+                        let p = Instruction::Bi {
+                            op,
+                            dst: *dst,
+                            s1: *s1,
+                            s2,
+                        };
+                        l.push(&p);
+                        // println!("{:?} <- {:?}", &p, &q);
+                    } else {
+                        l.push(q);
+                    }
+                }
+                Instruction::LoadComplex { xd, yd, loc } => {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
+                        l.push(&Instruction::Mov { dst: *xd, s1: x });
+                        l.push(&Instruction::Mov { dst: *yd, s1: y });
+                    } else {
+                        l.push(q);
+                    }
+                }
+                Instruction::SaveComplex { xs, ys, loc } => {
+                    if let Some((x, y)) = self.alloc_complex_reg(loc, &mut l) {
+                        l.push(&Instruction::Mov { dst: x, s1: *xs });
+                        l.push(&Instruction::Mov { dst: y, s1: *ys });
+                    } else {
+                        l.push(q);
+                    }
+                }
+                q => l.push(q),
+            }
+        }
+
+        l
+    }
+}

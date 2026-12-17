@@ -12,7 +12,6 @@ from sympy import lambdify, symbols
 
 N = 21
 
-
 def arctan_series(x):
     s = x
 
@@ -34,7 +33,7 @@ F = f(1 / 5, 1 / 239)
 G = g(1 / 5, 1 / 239)
 
 print(F, "?=", G, "; pi = ", math.pi)
-# print(f.dumps())
+print(f.dumps("bytecode"))
 
 if np.allclose(F, G):
     print("<validation passed>")

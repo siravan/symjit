@@ -11,9 +11,11 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
+use super::bridge::{BridgeAllocator, Pool};
+use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
-use super::config::Config;
+use super::config::{Config, Generated};
 use super::downgrade::{downgrade_f32, Kernel};
 use super::generator::{Generator, GeneratorType};
 use super::machine::MachineCode;
@@ -76,6 +78,12 @@ pub struct Application {
     pub count_diffs: usize,
     /// Set by `complexify`: `save` writes the complexified MIR instead of `original`.
     pub save_complexified: bool,
+    /// `promote`: the wide MIR (`Builder::wide`), complexified as `bytecode.mir` is: the AVX-512
+    /// kernel's on x86-64, every kernel's on AArch64 and RISC-V
+    pub wide: Option<KernelMir>,
+    /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR (`Builder::optimize_mir`),
+    /// bridged with all its generator's registers; `compiled` is made from it
+    pub fast_complex: Option<KernelMir>,
 }
 
 impl Application {
@@ -109,6 +117,10 @@ impl Application {
 
         let config = prog.config().clone();
         let mut original: Option<Mir> = None;
+        let mut wide = prog.builder.wide.take();
+        let mut fast_complex = prog.builder.fast_complex.take();
+        // on AArch64 and RISC-V the scalar kernel too is compiled from the wide MIR
+        let scalar_wide = config.uses_wide_mir(Generated::Scalar);
         let compiled: Option<MachineCode<f64>>;
 
         if config.is_complex() {
@@ -120,21 +132,53 @@ impl Application {
                 prog.builder.consts = complexified.consts.clone();
             }
 
-            if config.fast_complex() {
-                /*
-                let mut c = config.clone();
-                c.set_simd(false);
-                let n = c.count_scratch() as usize;
-                super::allocator::GreedyAllocator::new(c, n).optimize(&mut mir)?;
-                */
-                compiled = Self::compile_ty(&config, &mir, &mut prog)?;
+            if let Some(k) = wide.as_mut() {
+                k.mir = Complexifier::new(&reals, config.clone()).complexify(&k.mir)?;
+            }
+
+            if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
+                // registers only a SIMD generator can encode (hand-made MIR): the bytecode
+                // runs the scalar calls
+                compiled = None;
+                fast_complex = None;
+            } else if config.fast_complex() {
+                // `promote`: from its own MIR, bridged with all its generator's registers; if that
+                // fails, from the common MIR
+                compiled = match fast_complex
+                    .as_ref()
+                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
+                {
+                    Some(c) => Some(c),
+                    None => {
+                        fast_complex = None;
+                        Self::compile_ty(&config, &mir, &mut prog)?
+                    }
+                };
             } else {
-                compiled = Self::compile_ty(&config, &complexified, &mut prog)?;
+                compiled = match wide
+                    .as_ref()
+                    .filter(|_| scalar_wide)
+                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
+                {
+                    Some(c) => Some(c),
+                    None if complexified.check_gens(&config, Generated::Scalar).is_err() => None,
+                    None => Self::compile_ty(&config, &complexified, &mut prog)?,
+                };
             }
 
             mir = complexified;
         } else {
-            compiled = Self::compile_ty(&config, &mir, &mut prog)?;
+            compiled = match wide
+                .as_ref()
+                .filter(|_| scalar_wide)
+                .and_then(|k| Self::compile_own(&config, k, &mut prog))
+            {
+                Some(c) => Some(c),
+                // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
+                // AVX-512 kernels): the bytecode runs the scalar calls
+                None if mir.check_gens(&config, Generated::Scalar).is_err() => None,
+                None => Self::compile_ty(&config, &mir, &mut prog)?,
+            };
         }
 
         let use_simd = config.use_simd() && prog.count_loops == 0;
@@ -171,7 +215,19 @@ impl Application {
             reals,
             original,
             save_complexified: false,
+            wide,
+            fast_complex,
         })
+    }
+
+    /// The scalar kernel from a MIR of its own (`Builder::wide`, `Builder::fast_complex`), in that
+    /// MIR's stack; None if it cannot be compiled
+    fn compile_own(config: &Config, k: &KernelMir, prog: &mut Program) -> Option<MachineCode<f64>> {
+        let count_stack = prog.builder.count_stack;
+        prog.builder.count_stack = k.count_stack;
+        let c = Self::compile_ty(config, &k.mir, prog);
+        prog.builder.count_stack = count_stack;
+        c.ok().flatten()
     }
 
     fn compile_ty(
@@ -287,6 +343,7 @@ impl Application {
     }
 
     fn compile_sse(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<AmdSSEGenerator>(
             mir,
             prog,
@@ -298,6 +355,7 @@ impl Application {
     }
 
     fn compile_avx(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         if prog.config().is_complex() && prog.config().fast_complex() {
             Self::compile::<AmdComplexGenerator>(
                 mir,
@@ -337,6 +395,16 @@ impl Application {
         };
 
         match p {
+            GeneratorType::AmdVectorF64x8(_) => {
+                mir.check_gens(prog.config(), Generated::SimdF64x8)?
+            }
+            GeneratorType::AmdVectorF64x4(_) => {
+                mir.check_gens(prog.config(), Generated::SimdF64x4)?
+            }
+            _ => {}
+        }
+
+        match p {
             GeneratorType::AmdVectorF64x8(_) => Self::compile::<AmdVectorF64x8Generator>(
                 mir,
                 prog,
@@ -361,6 +429,7 @@ impl Application {
     }
 
     fn compile_arm(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         if prog.config().is_complex() && prog.config().fast_complex() {
             Self::compile::<ArmComplexGenerator>(
                 mir,
@@ -387,6 +456,7 @@ impl Application {
         let stack_limit = prog.config().stack_limit();
 
         if prog.config().use_simd() {
+            mir.check_gens(prog.config(), Generated::SimdF64x2)?;
             if stack_size * std::mem::size_of::<f64x2>() <= stack_limit {
                 return Self::compile::<ArmSimdGenerator>(
                     mir,
@@ -411,6 +481,7 @@ impl Application {
     }
 
     fn compile_riscv(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<RiscV>(
             mir,
             prog,
@@ -422,6 +493,7 @@ impl Application {
     }
 
     fn compile_amd_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         if prog.config().has_avx() {
             Self::compile_fast(
                 mir,
@@ -442,6 +514,7 @@ impl Application {
     }
 
     fn compile_arm_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         Self::compile_fast(
             mir,
             prog,
@@ -452,6 +525,7 @@ impl Application {
     }
 
     fn compile_riscv_fast(mir: &Mir, prog: &mut Program, idx_ret: u32) -> Result<MachineCode<f64>> {
+        mir.check_gens(prog.config(), Generated::Fast)?;
         Self::compile_fast(
             mir,
             prog,
@@ -497,12 +571,27 @@ impl Application {
                 .all(|f| !matches!(f, Func::App(app) if app.simd_kernel().is_none()))
         });
         if self.compiled_simd.is_none() && self.use_simd && applets_have_simd {
-            if self.config.has_avx() {
-                self.compiled_simd =
-                    Self::compile_avx_simd(&self.bytecode.mir, &mut self.prog).ok();
-            } else if self.config.is_arm64() {
-                self.compiled_simd =
-                    Self::compile_arm_simd(&self.bytecode.mir, &mut self.prog).ok();
+            let compile: Option<fn(&Mir, &mut Program) -> Result<MachineCode<f64>>> =
+                if self.config.has_avx() {
+                    Some(Self::compile_avx_simd)
+                } else if self.config.is_arm64() {
+                    Some(Self::compile_arm_simd)
+                } else {
+                    None
+                };
+            if let Some(compile) = compile {
+                // from the wide MIR (with its stack: the AVX-512 kernel, a NEON one); if it
+                // cannot be built (e.g. its stack is over the limit, or the AVX2 kernel is
+                // chosen), from the common MIR
+                if let Some(k) = &self.wide {
+                    let count_stack = self.prog.builder.count_stack;
+                    self.prog.builder.count_stack = k.count_stack;
+                    self.compiled_simd = compile(&k.mir, &mut self.prog).ok();
+                    self.prog.builder.count_stack = count_stack;
+                }
+                if self.compiled_simd.is_none() {
+                    self.compiled_simd = compile(&self.bytecode.mir, &mut self.prog).ok();
+                }
             }
         };
     }
@@ -549,6 +638,15 @@ impl Application {
             "vectorized calls of ODE models are not supported"
         );
 
+        // Kernels in the Symbolica convention (`symbolica`, the default) read a row index of 0 as
+        // a direct call, and others as rows of their own interleaved layout: the indirect calls
+        // below (`exec_single`) would pass a null memory pointer for row 0 and read the wrong
+        // values for the others. Each point through the direct entry.
+        if self.config.symbolica() {
+            self.exec_vectorized_simple(states, obs);
+            return;
+        }
+
         if let Some(compiled) = &self.compiled {
             if !compiled.support_indirect() {
                 self.exec_vectorized_simple(states, obs);
@@ -563,9 +661,46 @@ impl Application {
                 self.exec_vectorized_scalar(states, obs, self.use_threads);
             }
         } else {
-            // no machine code (`ty = "bytecode"`): one column at a time on the bytecode
-            // interpreter
-            self.exec_vectorized_simple(states, obs);
+            // no scalar kernel: `ty = "bytecode"`, or a loaded MIR whose registers only a SIMD
+            // generator can encode (`Mir::check_gens`; pacrunner's AVX-512 kernels). A SIMD
+            // kernel, if any, takes the full groups of lanes, the bytecode interpreter the rest
+            self.prepare_simd();
+            if let Some(lanes) = self.compiled_simd.as_ref().map(|g| g.count_lanes()) {
+                self.exec_vectorized_simd_bytecode(states, obs, lanes);
+            } else {
+                self.exec_vectorized_simple(states, obs);
+            }
+        }
+    }
+
+    /// The SIMD kernel on each group of `l` points, the bytecode on the points left (fewer than
+    /// `l` at the end, or a group whose lanes take different sides of a branch): for an
+    /// application without a scalar kernel.
+    fn exec_vectorized_simd_bytecode(&mut self, states: &mut Matrix, obs: &mut Matrix, l: usize) {
+        assert!(states.vecsize == obs.vecsize);
+        let n = states.vecsize;
+        let params = self.params.clone();
+        let mut v = combine_matrixes(states, obs);
+        let f_simd = self.compiled_simd.as_ref().unwrap().func();
+
+        let mut rest: Vec<usize> = (l * (n / l)..n).collect();
+        for t in (0..n / l).map(|k| k * l) {
+            if Self::exec_single(t, &v, &params, f_simd) != 0 {
+                rest.extend(t..t + l);
+            }
+        }
+
+        for t in rest {
+            let mem = self.bytecode.mem_mut();
+            for i in 0..self.count_states {
+                mem[self.first_state + i] = v.get(i, t);
+            }
+            self.bytecode.exec(&params);
+            let mem = self.bytecode.mem_mut();
+            for i in 0..self.count_obs {
+                let x = mem[self.first_obs + i];
+                v.set(self.count_states + i, t, x);
+            }
         }
     }
 
@@ -1172,6 +1307,36 @@ impl Application {
 
         // the code generators trust the MIR: a corrupt or hand-made file is refused here
         mir.validate(&prog)?;
+
+        // `promote`: the bridge allocator (and its coalescing) on the loaded MIR, e.g. a kernel
+        // assembled outside symjit from compiled fragments. On MIR that went through it already,
+        // it finds little or nothing more to do.
+        let mut mir = mir;
+        let mut prog = prog;
+        prog.builder.wide = None;
+        prog.builder.fast_complex = None;
+        // the copies with more registers (`Builder::optimize_mir`), in the loaded stack
+        let pools = [
+            (prog.config().wants_wide_mir(), Pool::Wide),
+            (prog.config().wants_fast_complex_mir(), Pool::FastComplex),
+        ];
+        for (wanted, pool) in pools {
+            if wanted {
+                let mut m = mir.clone();
+                BridgeAllocator::with_pool(prog.config().clone(), pool).optimize(&mut m)?;
+                let k = Some(KernelMir {
+                    mir: m,
+                    count_stack: prog.builder.count_stack,
+                });
+                match pool {
+                    Pool::Wide => prog.builder.wide = k,
+                    _ => prog.builder.fast_complex = k,
+                }
+            }
+        }
+        if prog.config().promote() {
+            BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
+        }
 
         let mut app = Application::with_mir(prog, reals, mir)?;
 

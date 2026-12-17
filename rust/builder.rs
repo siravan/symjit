@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 
+use crate::bridge::{BridgeAllocator, Pool};
+
 use super::allocator::GreedyAllocator;
 use super::block::Block;
 use super::compactor::Compactor;
@@ -24,6 +26,29 @@ pub struct Builder {
     pub config: Config,
     pub count_stack: Option<usize>,
     pub salt: Option<String>,
+    /// `promote`: the wide MIR (`Config::wants_wide_mir`), for the kernels with more registers than
+    /// the portable MIR is sized for (`optimize_mir`), taken by `Application::with_mir`. Not saved:
+    /// a loaded application makes it again.
+    pub wide: Option<KernelMir>,
+    /// `promote`, `fast_complex`: the MIR for the fast-complex scalar kernel alone, as `wide`
+    pub fast_complex: Option<KernelMir>,
+}
+
+/// A MIR one kernel's generator compiles (a bridge pass with its registers), and its stack.
+#[derive(Clone)]
+pub struct KernelMir {
+    pub mir: Mir,
+    pub count_stack: Option<usize>,
+}
+
+impl std::fmt::Debug for KernelMir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KernelMir({} instructions)",
+            self.mir.code.iter().count()
+        )
+    }
 }
 
 impl Default for Builder {
@@ -39,6 +64,8 @@ impl Default for Builder {
             config,
             count_stack: None,
             salt: None,
+            wide: None,
+            fast_complex: None,
         }
     }
 }
@@ -55,6 +82,8 @@ impl Builder {
             config,
             count_stack: None,
             salt: None,
+            wide: None,
+            fast_complex: None,
         }
     }
 
@@ -404,7 +433,7 @@ impl Builder {
                 combining sin and cos into sin_cos
                 currently inactive because it is in fact slower!
             */
-            // mir.optimize_peephole(2);
+            mir.optimize_peephole(2);
         }
 
         if opt_level >= 2 {
@@ -412,8 +441,22 @@ impl Builder {
                 .optimize(mir)?;
         }
 
-        if opt_level >= 3 {
-            // ColoringAllocator::new(self.config.clone()).optimize(mir)?;
+        // `promote`: the copies with more registers first (from the greedy allocator's MIR), then
+        // the portable MIR every kernel shares and the one saved
+        self.wide = None;
+        if self.config.wants_wide_mir() {
+            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::Wide);
+            self.wide = Some(self.kernel_mir(mir, b)?);
+        }
+
+        self.fast_complex = None;
+        if self.config.wants_fast_complex_mir() {
+            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::FastComplex);
+            self.fast_complex = Some(self.kernel_mir(mir, b)?);
+        }
+
+        if self.config.promote() {
+            BridgeAllocator::new(self.config.clone()).optimize(mir)?;
         }
 
         if self.config.compact() {
@@ -424,6 +467,24 @@ impl Builder {
         mir.populate_labels();
 
         Ok(())
+    }
+
+    /// A kernel's own MIR: a copy of `mir` (after the greedy allocator) bridged by `bridge`, with
+    /// its stack
+    fn kernel_mir(&self, mir: &Mir, mut bridge: BridgeAllocator) -> Result<KernelMir> {
+        let mut m = mir.clone();
+        bridge.optimize(&mut m)?;
+        let count_stack = if self.config.compact() {
+            Compactor::new(self.config.clone()).compact(&mut m).ok()
+        } else {
+            None
+        };
+        m.add_consts(&self.consts);
+        m.populate_labels();
+        Ok(KernelMir {
+            mir: m,
+            count_stack,
+        })
     }
 
     fn save_registers(mir: &Mir, ir: &mut impl Generator) {

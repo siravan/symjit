@@ -90,17 +90,10 @@ impl Mir {
             stack: prog.builder.stack_size().max(config.fixed() as usize),
             params: prog.count_params,
             consts: self.consts.len(),
-            // the registers the generators can address (not what symjit's allocator uses: hand-made
-            // MIR, e.g. pacrunner's AVX-512 kernels, uses xmm16-31): ARM64 and RISC-V map `Gen(n)`
-            // through 32-entry tables; x86-64 to xmm(n + 2), xmm(n + 4) in the fast-complex
-            // generators (complex MIR not complexified), up to xmm31
-            gens: if config.is_arm64() || config.is_riscv64() {
-                32
-            } else if config.is_complex() && !self.code.is_complexified {
-                28
-            } else {
-                30
-            },
+            // the registers some generator can address (not what symjit's allocator uses: hand-made
+            // MIR, e.g. pacrunner's AVX-512 kernels, uses xmm16-31); each generator checks its own
+            // (`Mir::check_gens`)
+            gens: config.loadable_gens(config.is_complex() && !self.code.is_complexified),
             pair: if config.is_complex() { 2 } else { 1 },
         };
 
@@ -132,22 +125,6 @@ impl Mir {
             self.find_op(name)
                 .map_err(|_| anyhow!("function {} is not defined", name))?;
         }
-
-        // complex MIR that is not complexified yet: the Complexifier turns `Gen(n)` into
-        // `Gen(4 + 2n)` and `Gen(4 + 2n + 1)` for the real generators
-        let bounds = if config.is_complex() && !self.code.is_complexified {
-            let real = if config.is_arm64() || config.is_riscv64() {
-                32
-            } else {
-                30
-            };
-            Bounds {
-                gens: bounds.gens.min((real - 4) / 2),
-                ..bounds
-            }
-        } else {
-            bounds
-        };
 
         // the largest index used of each region, to check the counts against
         let mut used = [0usize; 3];
