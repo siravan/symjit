@@ -25,11 +25,24 @@ struct Span {
     reg: Option<Reg>,
 }
 
+/// The registers a bridge pass may use: those of the kernels its MIR is for
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pool {
+    /// the MIR every kernel shares (and the one saved): `Config::count_scratch`, the same on every
+    /// target
+    Portable,
+    /// the wide MIR (`Config::wants_wide_mir`): `Config::wide_scratch`, the registers of the
+    /// AVX-512 kernel on x86-64, of every kernel on AArch64 and RISC-V
+    Wide,
+    /// the fast-complex scalar kernel's MIR (`Config::wants_fast_complex_mir`): complex MIR as it
+    /// is, a complex value per register
+    FastComplex,
+}
+
 // #[derive(Clone)]
 pub struct BridgeAllocator {
     config: Config,
-    kernel: Generated,  // the generator the MIR is for: its registers make the pool
-    fast_complex: bool, // the fast-complex scalar generator's MIR (`for_fast_complex`)
+    pool: Pool, // whose registers: the kernels the MIR is for
     live: Vec<u32>,
     defs: Vec<u32>, // registers written by each instruction (live or not)
     fixed: u32,     // slots below are the ABI/argument area, read by callees
@@ -41,18 +54,17 @@ pub struct BridgeAllocator {
 }
 
 impl BridgeAllocator {
-    /// For the MIR every generator compiles: the scalar generator's registers (the fewest).
+    /// For the MIR every kernel shares (`Pool::Portable`).
     pub fn new(config: Config) -> BridgeAllocator {
-        Self::for_kernel(config, Generated::Scalar)
+        Self::with_pool(config, Pool::Portable)
     }
 
-    /// For the MIR only `kernel`'s generator compiles: `Generated::SimdF64x8`, the AVX-512 kernel
-    /// (EVEX encodes xmm16-31), on a copy of the MIR (`Builder::optimize_mir`).
-    pub fn for_kernel(config: Config, kernel: Generated) -> BridgeAllocator {
+    /// For a copy of the MIR (`Builder::optimize_mir`) that only some kernels compile (`Pool::Wide`,
+    /// `Pool::FastComplex`).
+    pub fn with_pool(config: Config, pool: Pool) -> BridgeAllocator {
         BridgeAllocator {
             config: config.clone(),
-            kernel,
-            fast_complex: false,
+            pool,
             live: Vec::new(),
             defs: Vec::new(),
             fixed: config.fixed(),
@@ -83,12 +95,8 @@ impl BridgeAllocator {
         } else {
             (self.count_scratch(), 0)
         };
-        // and only registers the kernel's generator can encode (the AVX-512 kernel compiles
-        // complex MIR complexified, never as it is)
-        let direct = self.config.is_complex()
-            && !self.is_complexified
-            && self.kernel != Generated::SimdF64x8;
-        let gens = self.config.addressable_gens(self.kernel, direct) as u32;
+        // and only registers the kernels' generators can encode
+        let gens = self.addressable_gens();
         self.available = ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32;
 
         let code = self.run(&code);
@@ -113,29 +121,31 @@ impl BridgeAllocator {
         crate::coalesce::coalesce(code.iter().collect())
     }
 
-    /// For the MIR only the fast-complex scalar generator compiles (complex MIR as it is, a complex
-    /// value per register), on a copy of the MIR (`Builder::optimize_mir`): all the registers that
-    /// generator has.
-    pub fn for_fast_complex(config: Config) -> BridgeAllocator {
-        let mut b = Self::for_kernel(config, Generated::Scalar);
-        b.fast_complex = true;
-        b
+    /// The registers of the pool (`Config::count_scratch` and its counterparts)
+    fn count_scratch(&self) -> u32 {
+        match self.pool {
+            Pool::Portable => self.config.count_scratch() as u32,
+            Pool::Wide => self.config.wide_scratch() as u32,
+            Pool::FastComplex => self.config.addressable_gens(Generated::Scalar, true) as u32,
+        }
     }
 
-    /// `Config::count_scratch` for the kernel: the AVX-512 kernel has 32 registers, the
-    /// fast-complex generator a complex value per register
-    fn count_scratch(&self) -> u32 {
-        if self.fast_complex {
-            self.config.addressable_gens(Generated::Scalar, true) as u32
-        } else if self.kernel == Generated::SimdF64x8 {
-            if self.config.is_complex() {
-                (32 - 6) / 2
-            } else {
-                32 - 2
+    /// The `Gen` registers the generators of the pool's kernels encode
+    fn addressable_gens(&self) -> u32 {
+        let direct = self.config.is_complex() && !self.is_complexified;
+        (match self.pool {
+            Pool::Portable => self.config.addressable_gens(Generated::Scalar, direct),
+            // complex MIR: the wide kernels compile it complexified, never as it is
+            Pool::Wide => {
+                let kernel = if self.config.is_amd64() {
+                    Generated::SimdF64x8
+                } else {
+                    Generated::Scalar
+                };
+                self.config.addressable_gens(kernel, false)
             }
-        } else {
-            self.config.count_scratch() as u32
-        }
+            Pool::FastComplex => self.config.addressable_gens(Generated::Scalar, true),
+        }) as u32
     }
 
     fn has_loop(code: &[Instruction]) -> bool {

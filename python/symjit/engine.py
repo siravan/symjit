@@ -391,6 +391,7 @@ class RustyCompiler:
         order: str="fortran",
         simd_branch: bool=False,
         fast_complex: bool=True,
+        promote: bool=False,
         direct: bool=False,
         compact: bool=True,
         compress: bool=False,
@@ -439,6 +440,9 @@ class RustyCompiler:
             | ((opt_level & 0x0F) << 8)
         )
 
+        # the extended options (`promote`) go after the type, as `ty;key=value`
+        ty_opts = ty + (";promote=true" if promote else "")
+
         self.p: int = 0
         self.dtype: str = dtype
         self.defuns: Defuns = Defuns(defuns)
@@ -446,12 +450,12 @@ class RustyCompiler:
 
         if action == "compile":
             self.p = lib.compile(
-                model.encode("utf-8"), ty.encode("utf8"), opt, self.defuns.p
+                model.encode("utf-8"), ty_opts.encode("utf8"), opt, self.defuns.p
             )
             self.symbolica: bool = False
         elif action == "translate":
             self.p = lib.translate(
-                model.encode("utf-8"), ty.encode("utf8"), opt, self.defuns.p, num_params
+                model.encode("utf-8"), ty_opts.encode("utf8"), opt, self.defuns.p, num_params
             )
             self.symbolica: bool = True
         elif action == "load":

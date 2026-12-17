@@ -51,6 +51,11 @@ pub const STABLE_MATH: u32 = 0x0800_0000;
 /// Calls subroutines through their `_ultra` entries (see `Config::ultra`).
 pub const ULTRA: u32 = 0x8000_0000;
 
+// the extended options (`Config::opt_ext`)
+/// Register promotion: the bridge allocator (`rust/bridge.rs`) moves stack slots and read-only
+/// inputs to free registers (see `Config::promote`).
+pub const PROMOTE: u64 = 0x0000_0001;
+
 pub const SPILL_AREA: usize = 16;
 pub const ABI_AREA: usize = SPILL_AREA;
 pub const SLICE_CAP: usize = 2048;
@@ -109,6 +114,9 @@ pub struct Options {
     ultra: bool,
     /// the direct arena's destination operation (two bits: 0 to 3)
     direct_arena_operation: u8,
+    /// register promotion (`PROMOTE` in `opt_ext`), written when set
+    #[serde(skip_serializing_if = "is_false")]
+    promote: bool,
     /// the extended option bits (`Config::opt_ext`), written when not 0
     #[serde(skip_serializing_if = "is_zero")]
     opt_ext: u64,
@@ -116,6 +124,10 @@ pub struct Options {
 
 fn is_zero(x: &u64) -> bool {
     *x == 0
+}
+
+fn is_false(x: &bool) -> bool {
+    !*x
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -201,6 +213,9 @@ impl std::fmt::Debug for Config {
         }
         if self.ultra() {
             write!(f, "ultra, ")?;
+        }
+        if self.promote() {
+            write!(f, "promote, ")?;
         }
         if self.debug_bytecode() {
             write!(f, "debug_bytecode, ")?;
@@ -323,6 +338,9 @@ impl Config {
         }
         config.set_direct_arena_operation(c.options.direct_arena_operation);
         config.opt_ext = c.options.opt_ext;
+        if c.options.promote {
+            config.set_promote(true);
+        }
 
         config.set_debug_bytecode(c.debug.bytecode);
         config.set_debug_scalar(c.debug.scalar);
@@ -392,6 +410,7 @@ impl Config {
             stable_math: self.stable_math(),
             ultra: self.ultra(),
             direct_arena_operation: self.direct_arena_operation(),
+            promote: self.test_ext(PROMOTE),
             opt_ext: self.opt_ext,
         };
 
@@ -436,6 +455,7 @@ impl Config {
             stable_math: self.test(STABLE_MATH),
             ultra: self.test(ULTRA),
             direct_arena_operation: self.direct_arena_operation(),
+            promote: self.test_ext(PROMOTE),
             opt_ext: self.opt_ext,
         };
 
@@ -513,7 +533,7 @@ impl Config {
 
         Ok(Config {
             opt,
-            opt_ext: o.opt_ext,
+            opt_ext: o.opt_ext | if o.promote { PROMOTE } else { 0 },
             ty: Self::ty_from_name(&c.ty)?,
             df,
             stack: o.stack_limit,
@@ -552,13 +572,11 @@ impl Config {
     }
 
     /// whether the extended option bits of `mask` (`opt_ext`) are set
-    #[allow(dead_code)]
     fn test_ext(&self, mask: u64) -> bool {
         self.opt_ext & mask != 0
     }
 
     /// sets or clears the extended option bits of `mask` (`opt_ext`)
-    #[allow(dead_code)]
     fn set_ext(&mut self, mask: u64, enabled: bool) {
         self.opt_ext = (self.opt_ext & !mask) | if enabled { mask } else { 0 };
     }
@@ -642,25 +660,49 @@ impl Config {
         self.test(ENABLE_SIMD512) && self.test(USE_SIMD) && Self::cpu_has_avx512()
     }
 
-    /// x86-64 with the AVX-512 kernel enabled: opt_level 3 gives it its own MIR, bridged with
-    /// its 30 registers (the scalar and AVX2 generators encode 14). opt_level 3 may be machine
-    /// dependent; opt_level 2 is not.
-    pub fn wants_simd512_mir(&self) -> bool {
-        self.is_amd64()
-            && self.has_avx()
-            && self.use_simd512()
-            && self.opt_level() >= 3
+    /// `promote`: whether some kernels get the wide MIR (`Builder::optimize_mir`), bridged with the
+    /// `wide_scratch` registers of their larger register file: on x86-64 the AVX-512 kernel, on
+    /// AArch64 and RISC-V every kernel (not the fast function).
+    pub fn wants_wide_mir(&self) -> bool {
+        self.promote()
             && !self.compress() // the bridge skips compress mode
+            && (self.is_arm64()
+                || self.is_riscv64()
+                || (self.is_amd64() && self.has_avx() && self.use_simd512()))
     }
 
-    /// opt_level 3: whether the fast-complex scalar kernel gets its own MIR (`Builder::optimize_mir`),
+    /// Whether the kernel of `kernel` is compiled from the wide MIR when there is one
+    pub fn uses_wide_mir(&self, kernel: Generated) -> bool {
+        if self.is_arm64() || self.is_riscv64() {
+            kernel != Generated::Fast
+        } else {
+            kernel == Generated::SimdF64x8
+        }
+    }
+
+    /// `count_scratch` for the wide MIR: 32 registers on x86-64 (EVEX), 29 on AArch64 and RISC-V
+    /// (`FMAP`; three more are the generators' scratch registers)
+    pub fn wide_scratch(&self) -> u8 {
+        let total = if self.is_arm64() || self.is_riscv64() {
+            29
+        } else {
+            32
+        };
+        if self.is_complex() {
+            (total - 6) / 2
+        } else {
+            total - 2
+        }
+    }
+
+    /// `promote`: whether the fast-complex scalar kernel gets its own MIR (`Builder::optimize_mir`),
     /// bridged with the registers its generator has (a complex value per register: x86-64 12,
     /// AArch64 27), not the few the complexified kernels leave for the MIR they share
     /// (`count_scratch`: a complex value in two registers).
     pub fn wants_fast_complex_mir(&self) -> bool {
         self.is_complex()
             && self.fast_complex()
-            && self.opt_level() >= 3
+            && self.promote()
             && !self.compress() // the bridge skips compress mode
             && self.addressable_gens(Generated::Scalar, true) > self.count_scratch()
     }
@@ -833,12 +875,12 @@ impl Config {
         config.compiler_type()
     }
 
+    /// The registers the MIR every kernel shares is sized for: the 16 of the smallest register
+    /// file (x86-64 SSE/AVX) on every target, so that it is portable. Before 2.30, AArch64 and
+    /// RISC-V had 29 at `opt_level` 3; their kernels now get those from the wide MIR
+    /// (`wants_wide_mir`).
     pub fn available_registers(&self) -> u8 {
-        if (self.is_arm64() || self.is_riscv64()) && self.opt_level() == 3 && !self.compress() {
-            29 // three scratch registers
-        } else {
-            16
-        }
+        16
     }
 
     /// The `Gen` registers, `Gen(0)` to `Gen(n - 1)`, that the generator of `kernel` can encode on
@@ -1074,6 +1116,23 @@ impl Config {
         self.opt = (self.opt & !COMPLEX) | if enabled { COMPLEX } else { 0 };
     }
 
+    /// Register promotion (`set_promote`, or `opt_level` 3): the bridge allocator moves stack slots,
+    /// and inputs only read, to registers free over their live interval. The MIR it writes (the
+    /// one saved) is portable: sized for the 16 registers of the smallest register file (x86-64
+    /// SSE/AVX). Kernels with more registers (x86-64 AVX-512, AArch64, RISC-V) and the fast-complex
+    /// scalar kernel are compiled from copies bridged with theirs, made at run time (and again when
+    /// an application is loaded). Not in compress mode or in code with loops.
+    pub fn promote(&self) -> bool {
+        self.test_ext(PROMOTE) || self.opt_level() >= 3
+    }
+
+    /// Enables register promotion (`promote`).
+    pub fn set_promote(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(PROMOTE, enabled);
+        }
+    }
+
     /// Enables Fast Complex (using SIMD instructions in the scalar code).
     pub fn set_fast_complex(&mut self, enabled: bool) {
         if !self.debug_lock() {
@@ -1290,6 +1349,9 @@ impl Config {
             }
             "fast_complex" => {
                 self.set_fast_complex(val.parse::<bool>()?);
+            }
+            "promote" => {
+                self.set_promote(val.parse::<bool>()?);
             }
             "huge" => {
                 self.set_huge(val.parse::<bool>()?);

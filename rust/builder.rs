@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 
-use crate::bridge::BridgeAllocator;
-use crate::config::Generated;
+use crate::bridge::{BridgeAllocator, Pool};
 
 use super::allocator::GreedyAllocator;
 use super::block::Block;
@@ -27,10 +26,11 @@ pub struct Builder {
     pub config: Config,
     pub count_stack: Option<usize>,
     pub salt: Option<String>,
-    /// opt_level 3, AVX-512 kernel enabled: the MIR for that kernel alone (`optimize_mir`), taken
-    /// by `Application::with_mir`. Not saved: a loaded application makes it again.
-    pub simd512: Option<KernelMir>,
-    /// opt_level 3, `fast_complex`: the MIR for the fast-complex scalar kernel alone, as `simd512`
+    /// `promote`: the wide MIR (`Config::wants_wide_mir`), for the kernels with more registers than
+    /// the portable MIR is sized for (`optimize_mir`), taken by `Application::with_mir`. Not saved:
+    /// a loaded application makes it again.
+    pub wide: Option<KernelMir>,
+    /// `promote`, `fast_complex`: the MIR for the fast-complex scalar kernel alone, as `wide`
     pub fast_complex: Option<KernelMir>,
 }
 
@@ -64,7 +64,7 @@ impl Default for Builder {
             config,
             count_stack: None,
             salt: None,
-            simd512: None,
+            wide: None,
             fast_complex: None,
         }
     }
@@ -82,7 +82,7 @@ impl Builder {
             config,
             count_stack: None,
             salt: None,
-            simd512: None,
+            wide: None,
             fast_complex: None,
         }
     }
@@ -441,19 +441,21 @@ impl Builder {
                 .optimize(mir)?;
         }
 
-        self.simd512 = None;
-        if opt_level >= 3 && self.config.wants_simd512_mir() {
-            let b = BridgeAllocator::for_kernel(self.config.clone(), Generated::SimdF64x8);
-            self.simd512 = Some(self.kernel_mir(mir, b)?);
+        // `promote`: the copies with more registers first (from the greedy allocator's MIR), then
+        // the portable MIR every kernel shares and the one saved
+        self.wide = None;
+        if self.config.wants_wide_mir() {
+            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::Wide);
+            self.wide = Some(self.kernel_mir(mir, b)?);
         }
 
         self.fast_complex = None;
-        if opt_level >= 3 && self.config.wants_fast_complex_mir() {
-            let b = BridgeAllocator::for_fast_complex(self.config.clone());
+        if self.config.wants_fast_complex_mir() {
+            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::FastComplex);
             self.fast_complex = Some(self.kernel_mir(mir, b)?);
         }
 
-        if opt_level >= 3 {
+        if self.config.promote() {
             BridgeAllocator::new(self.config.clone()).optimize(mir)?;
         }
 

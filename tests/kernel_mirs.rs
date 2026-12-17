@@ -1,5 +1,7 @@
-//! opt_level 3 is machine dependent: on x86-64 the AVX-512 kernel gets its own MIR, bridged with
-//! the 30 registers EVEX encodes (`Builder::optimize_mir`).
+//! `promote` (which opt_level 3 sets): the MIR every kernel shares, and the one saved, is portable
+//! (sized for 16 registers on every target); kernels with more registers get copies bridged with
+//! theirs at run time (`Builder::optimize_mir`): the wide MIR (x86-64 the AVX-512 kernel's, 30
+//! registers; AArch64 and RISC-V every kernel's, 27) and the fast-complex scalar kernel's.
 mod common;
 use common::base_config;
 
@@ -53,11 +55,11 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
 
     let mut app2 =
         Compiler::with_config(config(2)).compile(&[x.clone(), y.clone()], &[f.clone()])?;
-    assert!(app2.simd512.is_none(), "opt_level 2 is portable");
+    assert!(app2.wide.is_none(), "opt_level 2 is portable");
 
     let mut app =
         Compiler::with_config(config(3)).compile(&[x.clone(), y.clone()], &[f.clone()])?;
-    let k = app.simd512.as_ref().expect("the AVX-512 kernel's MIR");
+    let k = app.wide.as_ref().expect("the AVX-512 kernel's MIR");
     let m = k.mir.max_gen().unwrap_or(0);
     assert!(m >= 14, "the AVX-512 MIR uses Gen({m}) at most");
     assert!(
@@ -82,7 +84,7 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
 
     // a loaded application makes its AVX-512 MIR again
     let mut loaded = Application::from_json(&app.to_json()?, &config(3))?;
-    assert!(loaded.simd512.is_some());
+    assert!(loaded.wide.is_some());
     assert_eq!(vectorized(&mut loaded, &xs, &ys), got);
     Ok(())
 }
@@ -155,6 +157,90 @@ fn fast_complex_kernel_has_its_own_mir() -> Result<()> {
         assert_eq!(got[0].re.to_bits(), want[0].re.to_bits(), "point {i}");
         assert_eq!(got[0].im.to_bits(), want[0].im.to_bits(), "point {i}");
         assert_eq!(back[0], got[0], "point {i}, loaded");
+    }
+    Ok(())
+}
+
+/// the MIR of `app` as `save` writes it
+fn saved_mir(app: &Application) -> Result<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(&app.to_json()?)?;
+    Ok(v["mir"].clone())
+}
+
+/// `promote` is an option of its own: opt_level 2 with it is opt_level 3, and the shared MIR is
+/// the same on every target (sized for 16 registers); at opt_level 0 it allocates registers alone
+#[test]
+fn promote_is_an_option_and_portable() -> Result<()> {
+    let (x, y) = (var("x"), var("y"));
+    let f = pressure(&x, &y, 40);
+    let config = |opt: u8, promote: bool| -> Config {
+        let mut c = base_config();
+        c.set_opt_level(opt);
+        c.set_promote(promote);
+        c
+    };
+    assert!(!config(2, false).promote() && config(2, true).promote() && config(3, false).promote());
+
+    let compile =
+        |c: Config| Compiler::with_config(c).compile(&[x.clone(), y.clone()], &[f.clone()]);
+    let a = compile(config(2, true))?;
+    let mut b = compile(config(3, false))?;
+    assert_eq!(
+        saved_mir(&a)?,
+        saved_mir(&b)?,
+        "opt_level 2 + promote = opt_level 3"
+    );
+    let m = a.bytecode.mir.max_gen().unwrap_or(0);
+    assert!(
+        m < 14 && m > 8,
+        "the shared MIR: Gen({m}) at most, on every target"
+    );
+    assert_eq!(a.wide.is_some(), config(2, true).wants_wide_mir());
+    if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
+        let w = a
+            .wide
+            .as_ref()
+            .expect("every kernel's MIR")
+            .mir
+            .max_gen()
+            .unwrap_or(0);
+        assert!(w >= 14, "the wide MIR: Gen({w}) at most");
+    }
+
+    // the option travels with the application
+    let text = a.to_json()?;
+    assert!(
+        text.contains("\"promote\":true"),
+        "promote in the saved options"
+    );
+    let loaded = Application::from_json(&text, &config(2, false))?;
+    assert!(loaded.config.promote());
+    assert_eq!(saved_mir(&loaded)?, saved_mir(&a)?);
+
+    // and in `ty`, as Python passes it
+    let c = Config::from_name("native;promote=true", 0)?;
+    assert!(c.promote() && c.opt_level() == 0);
+
+    // opt_level 0: no greedy allocator, the bridge alone
+    let z0 = compile(config(0, false))?;
+    let z = compile(config(0, true))?;
+    assert!(z.bytecode.mir.max_gen().unwrap_or(0) > z0.bytecode.mir.max_gen().unwrap_or(0));
+
+    let (xs, ys) = ([0.3, -1.25, 2.5], [1.5, 0.75, -0.4]);
+    let (mut a, mut z, mut z0) = (a, z, z0);
+    for i in 0..3 {
+        let want = z0.call(&[xs[i], ys[i]])[0];
+        assert_eq!(
+            z.call(&[xs[i], ys[i]])[0].to_bits(),
+            want.to_bits(),
+            "opt 0 + promote, point {i}"
+        );
+        let want = b.call(&[xs[i], ys[i]])[0];
+        assert_eq!(
+            a.call(&[xs[i], ys[i]])[0].to_bits(),
+            want.to_bits(),
+            "point {i}"
+        );
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
+use super::bridge::{BridgeAllocator, Pool};
 use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
@@ -77,10 +78,10 @@ pub struct Application {
     pub count_diffs: usize,
     /// Set by `complexify`: `save` writes the complexified MIR instead of `original`.
     pub save_complexified: bool,
-    /// opt_level 3: the AVX-512 kernel's own MIR, bridged with its 30 registers
-    /// (`Builder::optimize_mir`), complexified as `bytecode.mir` is.
-    pub simd512: Option<KernelMir>,
-    /// opt_level 3, `fast_complex`: the fast-complex scalar kernel's own MIR (`Builder::optimize_mir`),
+    /// `promote`: the wide MIR (`Builder::wide`), complexified as `bytecode.mir` is: the AVX-512
+    /// kernel's on x86-64, every kernel's on AArch64 and RISC-V
+    pub wide: Option<KernelMir>,
+    /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR (`Builder::optimize_mir`),
     /// bridged with all its generator's registers; `compiled` is made from it
     pub fast_complex: Option<KernelMir>,
 }
@@ -116,8 +117,10 @@ impl Application {
 
         let config = prog.config().clone();
         let mut original: Option<Mir> = None;
-        let mut simd512 = prog.builder.simd512.take();
+        let mut wide = prog.builder.wide.take();
         let mut fast_complex = prog.builder.fast_complex.take();
+        // on AArch64 and RISC-V the scalar kernel too is compiled from the wide MIR
+        let scalar_wide = config.uses_wide_mir(Generated::Scalar);
         let compiled: Option<MachineCode<f64>>;
 
         if config.is_complex() {
@@ -129,48 +132,53 @@ impl Application {
                 prog.builder.consts = complexified.consts.clone();
             }
 
+            if let Some(k) = wide.as_mut() {
+                k.mir = Complexifier::new(&reals, config.clone()).complexify(&k.mir)?;
+            }
+
             if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
                 // registers only a SIMD generator can encode (hand-made MIR): the bytecode
                 // runs the scalar calls
                 compiled = None;
                 fast_complex = None;
             } else if config.fast_complex() {
-                // opt_level 3: from its own MIR, bridged with all its generator's registers (with
-                // its stack); if that fails, from the common MIR
-                let own = match &fast_complex {
-                    Some(k) => {
-                        let count_stack = prog.builder.count_stack;
-                        prog.builder.count_stack = k.count_stack;
-                        let c = Self::compile_ty(&config, &k.mir, &mut prog);
-                        prog.builder.count_stack = count_stack;
-                        c.ok().flatten()
-                    }
-                    None => None,
-                };
-                compiled = match own {
+                // `promote`: from its own MIR, bridged with all its generator's registers; if that
+                // fails, from the common MIR
+                compiled = match fast_complex
+                    .as_ref()
+                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
+                {
                     Some(c) => Some(c),
                     None => {
                         fast_complex = None;
                         Self::compile_ty(&config, &mir, &mut prog)?
                     }
                 };
-            } else if complexified.check_gens(&config, Generated::Scalar).is_err() {
-                compiled = None;
             } else {
-                compiled = Self::compile_ty(&config, &complexified, &mut prog)?;
+                compiled = match wide
+                    .as_ref()
+                    .filter(|_| scalar_wide)
+                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
+                {
+                    Some(c) => Some(c),
+                    None if complexified.check_gens(&config, Generated::Scalar).is_err() => None,
+                    None => Self::compile_ty(&config, &complexified, &mut prog)?,
+                };
             }
 
             mir = complexified;
-
-            if let Some(k) = simd512.as_mut() {
-                k.mir = Complexifier::new(&reals, config.clone()).complexify(&k.mir)?;
-            }
-        } else if mir.check_gens(&config, Generated::Scalar).is_err() {
-            // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
-            // AVX-512 kernels): the bytecode runs the scalar calls
-            compiled = None;
         } else {
-            compiled = Self::compile_ty(&config, &mir, &mut prog)?;
+            compiled = match wide
+                .as_ref()
+                .filter(|_| scalar_wide)
+                .and_then(|k| Self::compile_own(&config, k, &mut prog))
+            {
+                Some(c) => Some(c),
+                // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
+                // AVX-512 kernels): the bytecode runs the scalar calls
+                None if mir.check_gens(&config, Generated::Scalar).is_err() => None,
+                None => Self::compile_ty(&config, &mir, &mut prog)?,
+            };
         }
 
         let use_simd = config.use_simd() && prog.count_loops == 0;
@@ -207,9 +215,19 @@ impl Application {
             reals,
             original,
             save_complexified: false,
-            simd512,
+            wide,
             fast_complex,
         })
+    }
+
+    /// The scalar kernel from a MIR of its own (`Builder::wide`, `Builder::fast_complex`), in that
+    /// MIR's stack; None if it cannot be compiled
+    fn compile_own(config: &Config, k: &KernelMir, prog: &mut Program) -> Option<MachineCode<f64>> {
+        let count_stack = prog.builder.count_stack;
+        prog.builder.count_stack = k.count_stack;
+        let c = Self::compile_ty(config, &k.mir, prog);
+        prog.builder.count_stack = count_stack;
+        c.ok().flatten()
     }
 
     fn compile_ty(
@@ -553,22 +571,27 @@ impl Application {
                 .all(|f| !matches!(f, Func::App(app) if app.simd_kernel().is_none()))
         });
         if self.compiled_simd.is_none() && self.use_simd && applets_have_simd {
-            if self.config.has_avx() {
-                // the AVX-512 kernel from its own MIR (with its stack); if it cannot be built
-                // (e.g. its stack is over the limit), the common MIR's kernel
-                if let Some(k) = &self.simd512 {
+            let compile: Option<fn(&Mir, &mut Program) -> Result<MachineCode<f64>>> =
+                if self.config.has_avx() {
+                    Some(Self::compile_avx_simd)
+                } else if self.config.is_arm64() {
+                    Some(Self::compile_arm_simd)
+                } else {
+                    None
+                };
+            if let Some(compile) = compile {
+                // from the wide MIR (with its stack: the AVX-512 kernel, a NEON one); if it
+                // cannot be built (e.g. its stack is over the limit, or the AVX2 kernel is
+                // chosen), from the common MIR
+                if let Some(k) = &self.wide {
                     let count_stack = self.prog.builder.count_stack;
                     self.prog.builder.count_stack = k.count_stack;
-                    self.compiled_simd = Self::compile_avx_simd(&k.mir, &mut self.prog).ok();
+                    self.compiled_simd = compile(&k.mir, &mut self.prog).ok();
                     self.prog.builder.count_stack = count_stack;
                 }
                 if self.compiled_simd.is_none() {
-                    self.compiled_simd =
-                        Self::compile_avx_simd(&self.bytecode.mir, &mut self.prog).ok();
+                    self.compiled_simd = compile(&self.bytecode.mir, &mut self.prog).ok();
                 }
-            } else if self.config.is_arm64() {
-                self.compiled_simd =
-                    Self::compile_arm_simd(&self.bytecode.mir, &mut self.prog).ok();
             }
         };
     }
@@ -1285,37 +1308,34 @@ impl Application {
         // the code generators trust the MIR: a corrupt or hand-made file is refused here
         mir.validate(&prog)?;
 
-        // opt_level 3: the bridge allocator (and its coalescing) on the loaded MIR, e.g. a kernel
+        // `promote`: the bridge allocator (and its coalescing) on the loaded MIR, e.g. a kernel
         // assembled outside symjit from compiled fragments. On MIR that went through it already,
         // it finds little or nothing more to do.
         let mut mir = mir;
         let mut prog = prog;
-        prog.builder.simd512 = None;
-        if prog.config().wants_simd512_mir() {
-            // the AVX-512 kernel's own MIR (`Builder::optimize_mir`), in the loaded stack
-            let mut m = mir.clone();
-            super::bridge::BridgeAllocator::for_kernel(prog.config().clone(), Generated::SimdF64x8)
-                .optimize(&mut m)?;
-            let count_stack = prog.builder.count_stack;
-            prog.builder.simd512 = Some(KernelMir {
-                mir: m,
-                count_stack,
-            });
-        }
+        prog.builder.wide = None;
         prog.builder.fast_complex = None;
-        if prog.config().wants_fast_complex_mir() {
-            // the fast-complex scalar kernel's own MIR, likewise
-            let mut m = mir.clone();
-            super::bridge::BridgeAllocator::for_fast_complex(prog.config().clone())
-                .optimize(&mut m)?;
-            let count_stack = prog.builder.count_stack;
-            prog.builder.fast_complex = Some(KernelMir {
-                mir: m,
-                count_stack,
-            });
+        // the copies with more registers (`Builder::optimize_mir`), in the loaded stack
+        let pools = [
+            (prog.config().wants_wide_mir(), Pool::Wide),
+            (prog.config().wants_fast_complex_mir(), Pool::FastComplex),
+        ];
+        for (wanted, pool) in pools {
+            if wanted {
+                let mut m = mir.clone();
+                BridgeAllocator::with_pool(prog.config().clone(), pool).optimize(&mut m)?;
+                let k = Some(KernelMir {
+                    mir: m,
+                    count_stack: prog.builder.count_stack,
+                });
+                match pool {
+                    Pool::Wide => prog.builder.wide = k,
+                    _ => prog.builder.fast_complex = k,
+                }
+            }
         }
-        if prog.config().opt_level() >= 3 {
-            super::bridge::BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
+        if prog.config().promote() {
+            BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
         }
 
         let mut app = Application::with_mir(prog, reals, mir)?;

@@ -1,4 +1,4 @@
-//! `BridgeAllocator` (opt_level 3) moves stack slots into free registers. Register allocation must
+//! `BridgeAllocator` (`promote`, which opt_level 3 sets) moves stack slots into free registers. Register allocation must
 //! not change a result: random programs with many shared subexpressions (stack slots), calls and
 //! if/else blocks give the same bits at opt_level 2 and 3, real and complex, scalar and SIMD,
 //! with and without `simd_branch`; and the code is the same from one compilation to the next.
@@ -94,10 +94,16 @@ fn random_program(seed: u64, len: usize, calls: bool, branches: bool) -> Program
         }
     }
     let n = PARAMS + len;
-    let mut outputs: Vec<usize> = (0..4).map(|_| PARAMS + rng.below(len as u64) as usize).collect();
+    let mut outputs: Vec<usize> = (0..4)
+        .map(|_| PARAMS + rng.below(len as u64) as usize)
+        .collect();
     outputs.push(n - 1);
     let mids = steps.iter().filter(|s| matches!(s, Step::Out(_))).count();
-    Program { steps, outputs, mids }
+    Program {
+        steps,
+        outputs,
+        mids,
+    }
 }
 
 struct Emitter {
@@ -132,7 +138,8 @@ impl Emitter {
                 self.t.append_mul(&s, &[b, b], r(2))?;
                 let d = self.temp();
                 self.t.append_add(&d, &[s, c], r(2))?;
-                self.t.append_div(&dst, &a, &d, !self.complex, !self.complex)?
+                self.t
+                    .append_div(&dst, &a, &d, !self.complex, !self.complex)?
             }
             Op::Sin => self.t.append_fun(&dst, "sin", &[a], false)?,
             Op::Sub => {
@@ -257,7 +264,13 @@ fn config(opt_level: u8, complex: bool, simd_branch: bool, simd: bool) -> Config
 }
 
 /// `direct`: the direct translator, which writes the outputs (Mem) as it goes and reads them back
-fn config_direct(opt_level: u8, complex: bool, simd_branch: bool, simd: bool, direct: bool) -> Config {
+fn config_direct(
+    opt_level: u8,
+    complex: bool,
+    simd_branch: bool,
+    simd: bool,
+    direct: bool,
+) -> Config {
     let mut c = base_config();
     c.set_direct(direct);
     c.set_opt_level(opt_level);
@@ -268,6 +281,43 @@ fn config_direct(opt_level: u8, complex: bool, simd_branch: bool, simd: bool, di
 }
 
 fn check(len: usize, calls: bool, branches: bool, seeds: std::ops::Range<u64>) -> Result<()> {
+    check_levels(len, calls, branches, seeds, (2, false), (3, false))
+}
+
+/// `promote` (opt_level 3 sets it) at each opt_level against the same opt_level without it
+fn check_promote(
+    len: usize,
+    calls: bool,
+    branches: bool,
+    seeds: std::ops::Range<u64>,
+) -> Result<()> {
+    for opt in 0..=2 {
+        check_levels(
+            len,
+            calls,
+            branches,
+            seeds.clone(),
+            (opt, false),
+            (opt, true),
+        )?;
+    }
+    Ok(())
+}
+
+/// the same bits with the configurations of `want` and `got`: (opt_level, promote)
+fn check_levels(
+    len: usize,
+    calls: bool,
+    branches: bool,
+    seeds: std::ops::Range<u64>,
+    want_level: (u8, bool),
+    got_level: (u8, bool),
+) -> Result<()> {
+    let level = |(opt, promote): (u8, bool), mut c: Config| {
+        c.set_opt_level(opt);
+        c.set_promote(promote);
+        c
+    };
     for seed in seeds {
         let p = random_program(seed, len, calls, branches);
         let x = inputs(seed);
@@ -280,21 +330,28 @@ fn check(len: usize, calls: bool, branches: bool, seeds: std::ops::Range<u64>) -
                     let what = format!(
                         "seed {seed}, len {len}, calls {calls}, branches {branches}, complex {complex}, simd_branch {simd_branch}, simd {simd}, direct {direct}"
                     );
+                    let base = config_direct(2, complex, simd_branch, simd, direct);
                     let want = run(
-                        &compile(&p, config_direct(2, complex, simd_branch, simd, direct))?.seal()?,
+                        &compile(&p, level(want_level, base.clone()))?.seal()?,
                         complex,
                         &x,
                         p.outputs.len() + p.mids,
                     );
                     let got = run(
-                        &compile(&p, config_direct(3, complex, simd_branch, simd, direct))?.seal()?,
+                        &compile(&p, level(got_level, base))?.seal()?,
                         complex,
                         &x,
                         p.outputs.len() + p.mids,
                     );
                     if got != want {
-                        let f = |b: &[u64]| b.iter().map(|u| f64::from_bits(*u)).collect::<Vec<_>>();
-                        panic!("{what}:\n opt 3 {:?}\n opt 2 {:?}\n{p:?}", f(&got), f(&want), p = p.steps);
+                        let f =
+                            |b: &[u64]| b.iter().map(|u| f64::from_bits(*u)).collect::<Vec<_>>();
+                        panic!(
+                            "{what}:\n {got_level:?} {:?}\n {want_level:?} {:?}\n{p:?}",
+                            f(&got),
+                            f(&want),
+                            p = p.steps
+                        );
                     }
                 }
             }
@@ -325,6 +382,15 @@ fn branches() -> Result<()> {
 fn branches_with_calls() -> Result<()> {
     check(12, true, true, 600..640)?;
     check(60, true, true, 700..730)
+}
+
+/// `promote` without opt_level 3: at opt_level 0 and 1 (no greedy allocator before it) it allocates
+/// every temporary itself
+#[test]
+fn promote_at_every_opt_level() -> Result<()> {
+    check_promote(12, false, false, 800..820)?;
+    check_promote(60, true, false, 820..830)?;
+    check_promote(40, true, true, 830..845)
 }
 
 /// the random programs do exercise the negation rules: their MIR at opt_level 2 has Neg
@@ -362,5 +428,3 @@ fn deterministic() -> Result<()> {
     }
     Ok(())
 }
-
-

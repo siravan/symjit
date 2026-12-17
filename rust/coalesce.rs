@@ -1,4 +1,4 @@
-//! Copy coalescing and negation folding after `BridgeAllocator` (opt_level 3).
+//! Copy coalescing and negation folding after `BridgeAllocator` (`promote`).
 //!
 //! The bridge turns stack traffic into register moves; this pass removes most of them, on
 //! straight-line code with liveness checked (unlike `Mir::optimize_peephole`, which runs before
