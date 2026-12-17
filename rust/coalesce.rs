@@ -6,7 +6,8 @@
 //!
 //! - copy propagation: after `r := s`, reads of `r` read `s` (until `r` or `s` is written);
 //! - coalescing: `x := op(..); ..; d := x` becomes `d := op(..)` when `x` is dead after the move
-//!   and `d` is neither read nor written in between;
+//!   and `d` is neither read nor written in between; if `x` is read after the move (an
+//!   accumulator saved to its own register and used on), those reads read `d` instead;
 //! - negation folding, exact in IEEE arithmetic: with `t := -b`, `a + t` → `a - b`, `t + a` →
 //!   `a - b`, `a - t` → `a + b`, `-t` → `b` (the sign of a NaN result may differ);
 //! - dead register operations removed (`Mov`, `Bi`, `Uni`, loads into a register).
@@ -212,8 +213,11 @@ fn propagate(code: &mut [Instruction]) -> bool {
     changed
 }
 
-/// `x := op(..); ..; d := x` → `d := op(..)`, x dead after the move, d untouched in between
-fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool]) -> bool {
+/// `x := op(..); ..; d := x` → `d := op(..)`, d untouched in between. If x is still read after
+/// the move (the expression compiler's accumulator: a value built in `%0`, saved to its own
+/// register and used on), those reads read `d` instead, up to x's next write or the end of its
+/// live range, provided `d` keeps the value that long (not written while x is live).
+fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool], accumulators: bool) -> bool {
     let live = live_out(code);
     let mut changed = false;
     let mut i = 0;
@@ -241,9 +245,14 @@ fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool]) -> bool {
                         && *dst != x
                         && (is_gen(dst) || *dst == Reg::Ret)
                         && window & bit(dst) == 0
-                        && live[j] & bit(&x) == 0
                     {
-                        found = Some((j, *dst));
+                        if live[j] & bit(&x) == 0 {
+                            found = Some((j, *dst, Vec::new(), j));
+                        } else if accumulators && is_gen(&x) && is_gen(dst) {
+                            if let Some((reads, end)) = later_reads(code, dead, &live, j, x, *dst) {
+                                found = Some((j, *dst, reads, end));
+                            }
+                        }
                     }
                 }
                 break;
@@ -251,16 +260,62 @@ fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool]) -> bool {
             window |= reads | writes;
         }
         match found {
-            Some((j, d)) => {
+            Some((j, d, reads, end)) => {
                 code[i] = with_dst(&code[i], d);
                 dead[j] = true;
+                for k in reads {
+                    code[k] = substitute(&code[k], x, d).unwrap();
+                }
                 changed = true;
-                i = j + 1;
+                // the liveness of x and d changed up to `end`
+                i = end + 1;
             }
             None => i += 1,
         }
     }
     changed
+}
+
+/// After the move `d := x` at `j`, with x still live: the instructions reading x up to its next
+/// write or the end of its live range, and the last of them, if every one can read `d` instead
+/// and `d` is not written while x is live (None otherwise). A barrier with x live fails (it reads
+/// everything).
+fn later_reads(
+    code: &[Instruction],
+    dead: &[bool],
+    live: &[Mask],
+    j: usize,
+    x: Reg,
+    d: Reg,
+) -> Option<(Vec<usize>, usize)> {
+    let mut reads = Vec::new();
+    for k in j + 1..code.len() {
+        if dead[k] {
+            continue;
+        }
+        if barrier(&code[k]) {
+            return None;
+        }
+        let (r, w) = uses(&code[k]);
+        if r == ALL || w == ALL {
+            return None; // untracked registers (Static, Gen >= 32): no conclusion about x or d
+        }
+        if r & bit(&x) != 0 {
+            substitute(&code[k], x, d)?;
+            reads.push(k);
+        }
+        let x_live = live[k] & bit(&x) != 0;
+        if w & bit(&x) != 0 {
+            return Some((reads, k)); // x redefined: its old value is no longer read
+        }
+        if w & bit(&d) != 0 {
+            return if x_live { None } else { Some((reads, k)) };
+        }
+        if !x_live {
+            return Some((reads, k));
+        }
+    }
+    None
 }
 
 /// with `t := -b`: `a + t` → `a - b`, `t + a` → `a - b`, `a - t` → `a + b`, `-t` → `b`
@@ -363,19 +418,116 @@ fn compact(code: Vec<Instruction>, dead: &[bool]) -> Vec<Instruction> {
 }
 
 pub fn coalesce(mut code: Vec<Instruction>) -> Vec<Instruction> {
-    for _ in 0..8 {
-        let mut changed = propagate(&mut code);
-        changed |= fold_negations(&mut code);
-        let mut dead = vec![false; code.len()];
-        changed |= coalesce_defs(&mut code, &mut dead);
-        code = compact(code, &dead);
-        let mut dead = vec![false; code.len()];
-        changed |= remove_dead(&mut code, &mut dead);
-        code = compact(code, &dead);
-        if !changed {
-            break;
+    // the accumulator renaming only once the rest has converged: earlier, it can leave in-place
+    // negations (`%0 := -%0`) that hide a double negation from `fold_negations`
+    for accumulators in [false, true] {
+        for _ in 0..8 {
+            let mut changed = propagate(&mut code);
+            changed |= fold_negations(&mut code);
+            let mut dead = vec![false; code.len()];
+            changed |= coalesce_defs(&mut code, &mut dead, accumulators);
+            code = compact(code, &dead);
+            let mut dead = vec![false; code.len()];
+            changed |= remove_dead(&mut code, &mut dead);
+            code = compact(code, &dead);
+            if !changed {
+                break;
+            }
         }
     }
     code
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::symbol::Loc;
+
+    fn text(code: &[Instruction]) -> Vec<String> {
+        code.iter().map(|q| format!("{q:?}")).collect()
+    }
+
+    fn has(code: &[Instruction], q: &Instruction) -> bool {
+        text(code).contains(&format!("{q:?}"))
+    }
+
+    fn g(k: u8) -> Reg {
+        Reg::Gen(k)
+    }
+
+    fn bi(op: BinOp, dst: Reg, s1: Reg, s2: Reg) -> Instruction {
+        Instruction::Bi { op, dst, s1, s2 }
+    }
+
+    fn save(src: Reg, k: u32) -> Instruction {
+        Instruction::Save {
+            src,
+            loc: Loc::Mem(k),
+        }
+    }
+
+    // `%0 := ..; %3 := %0; .. %0 read ..`: the accumulator's def writes %3 and its reads read %3
+    #[test]
+    fn accumulator_copy_coalesced() {
+        let code = vec![
+            bi(BinOp::Times, g(0), g(1), g(2)),
+            Instruction::Mov { dst: g(3), s1: g(0) },
+            bi(BinOp::Plus, g(4), g(0), g(5)),
+            bi(BinOp::Times, g(0), g(4), g(4)), // %0 redefined
+            save(g(0), 10),
+            save(g(3), 11),
+            save(g(4), 12),
+            Instruction::End,
+        ];
+        let out = coalesce(code);
+        assert_eq!(
+            text(&out),
+            text(&[
+                bi(BinOp::Times, g(3), g(1), g(2)),
+                bi(BinOp::Plus, g(4), g(3), g(5)),
+                bi(BinOp::Times, g(0), g(4), g(4)),
+                save(g(0), 10),
+                save(g(3), 11),
+                save(g(4), 12),
+                Instruction::End,
+            ])
+        );
+    }
+
+    // %3 overwritten while %0 still holds the value: no renaming
+    #[test]
+    fn accumulator_copy_kept_when_target_overwritten() {
+        let code = vec![
+            bi(BinOp::Times, g(0), g(1), g(2)),
+            Instruction::Mov { dst: g(3), s1: g(0) },
+            save(g(3), 11),
+            bi(BinOp::Plus, g(3), g(5), g(6)),
+            bi(BinOp::Plus, g(4), g(0), g(3)),
+            save(g(4), 12),
+            Instruction::End,
+        ];
+        let out = coalesce(code);
+        // %0's value must still reach the second Plus
+        assert!(has(&out, &bi(BinOp::Plus, g(4), g(0), g(3))), "{out:?}");
+        assert!(has(&out, &bi(BinOp::Times, g(0), g(1), g(2))), "{out:?}");
+    }
+
+    // a barrier while %0 is live: no renaming across it
+    #[test]
+    fn accumulator_copy_kept_across_barrier() {
+        let code = vec![
+            bi(BinOp::Times, g(0), g(1), g(2)),
+            Instruction::Mov { dst: g(3), s1: g(0) },
+            save(g(3), 11),
+            Instruction::Label {
+                label: "L".to_string(),
+            },
+            bi(BinOp::Plus, g(4), g(0), g(5)),
+            save(g(4), 12),
+            Instruction::End,
+        ];
+        let out = coalesce(code);
+        assert!(has(&out, &bi(BinOp::Times, g(0), g(1), g(2))), "{out:?}");
+        assert!(has(&out, &bi(BinOp::Plus, g(4), g(0), g(5))), "{out:?}");
+    }
+}
