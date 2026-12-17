@@ -477,10 +477,9 @@ impl Builder {
         let need = crate::dag::allocate(&self.config, pool, &mut m)?;
         let count_stack = if self.config.compact() {
             Compactor::new(self.config.clone()).compact(&mut m).ok()
-        } else if need > self.stack_size() {
-            Some(need)
         } else {
-            None
+            // explicit, so that `dump(.., "json-wide")` records the stack the kernel has
+            Some(self.stack_size().max(need))
         };
         m.add_consts(&self.consts);
         m.populate_labels();

@@ -22,7 +22,7 @@ from .func import Func, FuncComplex, SymbolicaFunc
 
 __all__ = ["disassemble", "disassembly"]
 
-KERNELS = ("scalar", "simd", "fast", "scalar-f32", "simd-f32", "bytecode")
+KERNELS = ("scalar", "simd", "fast", "scalar-f32", "simd-f32", "bytecode", "bytecode-wide")
 
 
 def _compiler_of(f):
@@ -84,6 +84,15 @@ def disassembly(f, kernel="scalar", asm=False, body=False, code=True, data=True,
     if kernel == "bytecode":
         return _dump_text(compiler, "bytecode")
 
+    if kernel == "bytecode-wide":
+        try:
+            return _dump_text(compiler, "bytecode-wide")
+        except ValueError:
+            raise ValueError(
+                "the function has no wide MIR: it needs `promote=True` or `dag=True`, and "
+                "`enable_simd512=True` on x86-64 with AVX-512, or AArch64 or RISC-V"
+            ) from None
+
     ty = compiler.ty.split(";")[0]  # "native;key=value;..." carries options
     if ty == "bytecode":
         raise ValueError("the compiler type `bytecode` does not generate machine code")
@@ -115,6 +124,9 @@ def disassemble(f, kernel="scalar", asm=False, body=False, code=True, data=True,
           into f32, its constants rounded; x86-64 with AVX, AArch64, RISC-V scalar only). Not
           for functions that call math functions, or SIMD kernels that branch on their lanes.
         * "bytecode": prints the intermediate bytecode instead of machine code.
+        * "bytecode-wide": the wide bytecode (`promote` or `dag`): the MIR with the registers of
+          the AVX-512 kernel on x86-64, of the scalar and SIMD kernels on AArch64 and RISC-V.
+          `f.dump(path, what="json-wide")` writes it as JSON.
     asm (default `False`): the kernel as assembler input (GNU `as`; Intel syntax on x86-64)
         that assembles back to the same bytes, instead of a listing with each instruction's
         offset and bytes.

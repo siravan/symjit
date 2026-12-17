@@ -41,6 +41,11 @@
 //!                   "unary", "binary", "unary_complex", "binary_complex", "sliced", "applet",
 //!                   "self"), which `from_json` checks against its configuration's functions
 //!
+//! `Application::dump(path, "json-wide")` writes, in the same format, the wide MIR (`promote` or
+//! `dag`: the MIR with the registers of the AVX-512 kernel on x86-64, of the scalar and SIMD kernels on
+//! AArch64 and RISC-V), complexified for a complex application, with one more field:
+//!   pool            "wide"; `builder.count_stack` is the wide MIR's stack. `from_json` refuses it.
+//!
 //! Every constant is its IEEE 754 bit pattern: "0x" and 16 hex digits, so that every value (NaN, the
 //! infinities, -0.0) reads back exactly.
 use anyhow::{anyhow, Result};
@@ -211,6 +216,17 @@ pub(crate) fn application_from_json(value: &Value, config: &Config) -> Result<Sa
             version,
             FORMAT_VERSION
         ));
+    }
+
+    if let Some(pool) = value.get("pool").and_then(Value::as_str) {
+        if pool != "portable" {
+            return Err(anyhow!(
+                "the MIR of the {} pool (`dump(.., \"json-{}\")`) is for readers outside symjit; \
+                 load the file of `dump(.., \"json\")`",
+                pool,
+                pool
+            ));
+        }
     }
 
     let prog = Program::load_json(field(value, "program")?, config, version)?;
