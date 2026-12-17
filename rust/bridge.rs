@@ -54,13 +54,8 @@ pub struct BridgeAllocator {
 }
 
 impl BridgeAllocator {
-    /// For the MIR every kernel shares (`Pool::Portable`).
-    pub fn new(config: Config) -> BridgeAllocator {
-        Self::with_pool(config, Pool::Portable)
-    }
-
-    /// For a copy of the MIR (`Builder::optimize_mir`) that only some kernels compile (`Pool::Wide`,
-    /// `Pool::FastComplex`).
+    /// For the MIR every kernel shares (`Pool::Portable`), or a copy of it (`Builder::optimize_mir`)
+    /// that only some kernels compile (`Pool::Wide`, `Pool::FastComplex`).
     pub fn with_pool(config: Config, pool: Pool) -> BridgeAllocator {
         BridgeAllocator {
             config: config.clone(),
@@ -87,17 +82,7 @@ impl BridgeAllocator {
             return Ok(());
         }
 
-        self.is_complexified = mir.code.is_complexified;
-        // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
-        // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
-        let (n, shift) = if self.is_complexified {
-            (2 * self.count_scratch(), 4)
-        } else {
-            (self.count_scratch(), 0)
-        };
-        // and only registers the kernels' generators can encode
-        let gens = self.addressable_gens();
-        self.available = ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32;
+        self.available = self.registers(mir.code.is_complexified);
 
         let code = self.run(&code);
 
@@ -110,6 +95,22 @@ impl BridgeAllocator {
         // `optimize_mir` after this to recompute them)
         mir.populate_labels();
         Ok(())
+    }
+
+    /// The `Gen` registers (a bit mask) the pool's kernels may use in MIR that is (or is not)
+    /// complexified; also used by the `dag` allocator (`crate::dag`).
+    pub(crate) fn registers(&mut self, is_complexified: bool) -> u32 {
+        self.is_complexified = is_complexified;
+        // complexified MIR: Gen(r) of the real code is the pair (4 + 2r, 5 + 2r); Gen(0), Gen(1)
+        // (Temp, Right, complex division) and Gen(2), Gen(3) (the complexifier's T0, T1) are scratch
+        let (n, shift) = if self.is_complexified {
+            (2 * self.count_scratch(), 4)
+        } else {
+            (self.count_scratch(), 0)
+        };
+        // and only registers the kernels' generators can encode
+        let gens = self.addressable_gens();
+        ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32
     }
 
     /// The allocation of straight-line `code`, its rewrite and coalescing.

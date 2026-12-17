@@ -392,6 +392,7 @@ class RustyCompiler:
         simd_branch: bool=False,
         fast_complex: bool=True,
         promote: bool=False,
+        dag: bool=False,
         direct: bool=False,
         compact: bool=True,
         compress: bool=False,
@@ -440,8 +441,8 @@ class RustyCompiler:
             | ((opt_level & 0x0F) << 8)
         )
 
-        # the extended options (`promote`) go after the type, as `ty;key=value`
-        ty_opts = ty + (";promote=true" if promote else "")
+        # the extended options (`promote`, `dag`) go after the type, as `ty;key=value`
+        ty_opts = ty + (";promote=true" if promote else "") + (";dag=true" if dag else "")
 
         self.p: int = 0
         self.dtype: str = dtype

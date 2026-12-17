@@ -8,6 +8,7 @@ mod assembler;
 mod block;
 mod bridge;
 mod coalesce;
+mod dag;
 mod builder;
 mod code;
 mod compactor;

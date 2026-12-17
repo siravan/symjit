@@ -2,6 +2,7 @@
 //! not change a result: random programs with many shared subexpressions (stack slots), calls and
 //! if/else blocks give the same bits at opt_level 2 and 3, real and complex, scalar and SIMD,
 //! with and without `simd_branch`; and the code is the same from one compilation to the next.
+//! The same for the `dag` allocator (`dag`), which takes the real straight-line programs.
 mod common;
 
 use anyhow::Result;
@@ -281,7 +282,7 @@ fn config_direct(
 }
 
 fn check(len: usize, calls: bool, branches: bool, seeds: std::ops::Range<u64>) -> Result<()> {
-    check_levels(len, calls, branches, seeds, (2, false), (3, false))
+    check_levels(len, calls, branches, seeds, (2, false), (3, false), false)
 }
 
 /// `promote` (opt_level 3 sets it) at each opt_level against the same opt_level without it
@@ -299,12 +300,14 @@ fn check_promote(
             seeds.clone(),
             (opt, false),
             (opt, true),
+            false,
         )?;
     }
     Ok(())
 }
 
-/// the same bits with the configurations of `want` and `got`: (opt_level, promote)
+/// the same bits with the configurations of `want` and `got`: (opt_level, promote); `dag`: `got`
+/// with the `dag` allocator
 fn check_levels(
     len: usize,
     calls: bool,
@@ -312,6 +315,7 @@ fn check_levels(
     seeds: std::ops::Range<u64>,
     want_level: (u8, bool),
     got_level: (u8, bool),
+    dag: bool,
 ) -> Result<()> {
     let level = |(opt, promote): (u8, bool), mut c: Config| {
         c.set_opt_level(opt);
@@ -337,8 +341,10 @@ fn check_levels(
                         &x,
                         p.outputs.len() + p.mids,
                     );
+                    let mut got_config = level(got_level, base);
+                    got_config.set_dag(dag);
                     let got = run(
-                        &compile(&p, level(got_level, base))?.seal()?,
+                        &compile(&p, got_config)?.seal()?,
                         complex,
                         &x,
                         p.outputs.len() + p.mids,
@@ -347,7 +353,7 @@ fn check_levels(
                         let f =
                             |b: &[u64]| b.iter().map(|u| f64::from_bits(*u)).collect::<Vec<_>>();
                         panic!(
-                            "{what}:\n {got_level:?} {:?}\n {want_level:?} {:?}\n{p:?}",
+                            "{what}, dag {dag}:\n {got_level:?} {:?}\n {want_level:?} {:?}\n{p:?}",
                             f(&got),
                             f(&want),
                             p = p.steps
@@ -405,7 +411,13 @@ fn programs_have_negations() -> Result<()> {
 /// the MIR after allocation, as `dump(.., "bytecode")` writes it (not the machine code: the order of
 /// the function table, `Builder::ft`, is a HashSet's and changes the calls' displacements)
 fn bytecode(app: &mut Application, tag: &str) -> String {
-    let path = std::env::temp_dir().join(format!("symjit-bridge-{}-{tag}.txt", std::process::id()));
+    // unique per call: the tests run in parallel
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "symjit-bridge-{}-{n}-{tag}.txt",
+        std::process::id()
+    ));
     let path = path.to_str().unwrap().to_string();
     assert!(app.dump(&path, "bytecode"));
     let text = std::fs::read_to_string(&path).unwrap();
@@ -424,6 +436,95 @@ fn deterministic() -> Result<()> {
                 let again = bytecode(&mut compile(&p, config(3, complex, true, true))?, "again");
                 assert_eq!(again, first, "seed {seed}, complex {complex}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// the `dag` allocator (which implies `promote`) at each opt_level against the same opt_level
+/// without promotion: straight-line programs it takes (real, without calls), and those it leaves
+/// to the bridge allocator (calls, branches, complex)
+#[test]
+fn dag_allocator() -> Result<()> {
+    for opt in 0..=2 {
+        check_levels(
+            12,
+            false,
+            false,
+            1000..1030,
+            (opt, false),
+            (opt, false),
+            true,
+        )?;
+        check_levels(
+            80,
+            false,
+            false,
+            1030..1040,
+            (opt, false),
+            (opt, false),
+            true,
+        )?;
+    }
+    check_levels(60, true, false, 1040..1050, (2, false), (2, false), true)?;
+    check_levels(40, true, true, 1050..1060, (2, false), (2, false), true)
+}
+
+/// the MIR of `bytecode` without the configuration line (`dag` sets a bit in it)
+fn mir_text(app: &mut Application, tag: &str) -> String {
+    bytecode(app, tag)
+        .lines()
+        .filter(|l| !l.starts_with("config:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// the `dag` allocator takes the real straight-line programs (its MIR is not the bridge's) and
+/// leaves the others to the bridge (the same MIR as `promote`'s)
+#[test]
+fn dag_allocator_takes_straight_line() -> Result<()> {
+    let dag = |mut c: Config| {
+        c.set_dag(true);
+        c
+    };
+    for seed in 1100..1110 {
+        let p = random_program(seed, 40, false, false);
+        let c = config(3, false, false, true);
+        let bridge = mir_text(&mut compile(&p, c.clone())?, "bridge");
+        let ours = mir_text(&mut compile(&p, dag(c))?, "dag");
+        assert_ne!(
+            ours, bridge,
+            "seed {seed}: the dag allocator did not take the program"
+        );
+        for (calls, branches, complex) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let p = random_program(seed, 40, calls, branches);
+            let c = config(3, complex, false, true);
+            let bridge = mir_text(&mut compile(&p, c.clone())?, "bridge");
+            let ours = mir_text(&mut compile(&p, dag(c))?, "dag");
+            assert_eq!(
+                ours, bridge,
+                "seed {seed}, calls {calls}, branches {branches}, complex {complex}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// the `dag` allocator does not depend on a HashMap's iteration order either
+#[test]
+fn dag_allocator_deterministic() -> Result<()> {
+    for seed in 1200..1210 {
+        let p = random_program(seed, 80, false, false);
+        let mut c = config(2, false, false, true);
+        c.set_dag(true);
+        let first = bytecode(&mut compile(&p, c.clone())?, "first");
+        for _ in 0..4 {
+            let again = bytecode(&mut compile(&p, c.clone())?, "again");
+            assert_eq!(again, first, "seed {seed}");
         }
     }
     Ok(())

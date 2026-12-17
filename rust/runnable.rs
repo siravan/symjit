@@ -11,7 +11,7 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
-use super::bridge::{BridgeAllocator, Pool};
+use super::bridge::Pool;
 use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
@@ -1323,10 +1323,10 @@ impl Application {
         for (wanted, pool) in pools {
             if wanted {
                 let mut m = mir.clone();
-                BridgeAllocator::with_pool(prog.config().clone(), pool).optimize(&mut m)?;
+                let need = crate::dag::allocate(prog.config(), pool, &mut m)?;
                 let k = Some(KernelMir {
                     mir: m,
-                    count_stack: prog.builder.count_stack,
+                    count_stack: Some(prog.builder.stack_size().max(need)),
                 });
                 match pool {
                     Pool::Wide => prog.builder.wide = k,
@@ -1335,7 +1335,10 @@ impl Application {
             }
         }
         if prog.config().promote() {
-            BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
+            let need = crate::dag::allocate(prog.config(), Pool::Portable, &mut mir)?;
+            if need > prog.builder.stack_size() {
+                prog.builder.count_stack = Some(need);
+            }
         }
 
         let mut app = Application::with_mir(prog, reals, mir)?;

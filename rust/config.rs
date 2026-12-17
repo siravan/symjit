@@ -55,6 +55,8 @@ pub const ULTRA: u32 = 0x8000_0000;
 /// Register promotion: the bridge allocator (`rust/bridge.rs`) moves stack slots and read-only
 /// inputs to free registers (see `Config::promote`).
 pub const PROMOTE: u64 = 0x0000_0001;
+/// the `dag` register allocator (`crate::dag`) for `promote`'s register pass; implies `promote`
+pub const DAG: u64 = 0x0000_0002;
 
 pub const SPILL_AREA: usize = 16;
 pub const ABI_AREA: usize = SPILL_AREA;
@@ -1123,7 +1125,21 @@ impl Config {
     /// scalar kernel are compiled from copies bridged with theirs, made at run time (and again when
     /// an application is loaded). Not in compress mode or in code with loops.
     pub fn promote(&self) -> bool {
-        self.test_ext(PROMOTE) || self.opt_level() >= 3
+        self.test_ext(PROMOTE) || self.test_ext(DAG) || self.opt_level() >= 3
+    }
+
+    /// `dag`: `promote`'s register pass is the `dag` allocator (`crate::dag`), a global
+    /// allocation by next use over the program's DAG, for small straight-line programs; programs
+    /// it cannot take get the bridge allocator. Implies `promote`.
+    pub fn dag(&self) -> bool {
+        self.test_ext(DAG)
+    }
+
+    /// Enables the `dag` register allocator (`dag`).
+    pub fn set_dag(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(DAG, enabled);
+        }
     }
 
     /// Enables register promotion (`promote`).
@@ -1352,6 +1368,9 @@ impl Config {
             }
             "promote" => {
                 self.set_promote(val.parse::<bool>()?);
+            }
+            "dag" => {
+                self.set_dag(val.parse::<bool>()?);
             }
             "huge" => {
                 self.set_huge(val.parse::<bool>()?);
