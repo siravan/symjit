@@ -597,6 +597,15 @@ impl Application {
             "vectorized calls of ODE models are not supported"
         );
 
+        // Kernels in the Symbolica convention (`symbolica`, the default) read a row index of 0 as
+        // a direct call, and others as rows of their own interleaved layout: the indirect calls
+        // below (`exec_single`) would pass a null memory pointer for row 0 and read the wrong
+        // values for the others. Each point through the direct entry.
+        if self.config.symbolica() {
+            self.exec_vectorized_simple(states, obs);
+            return;
+        }
+
         if let Some(compiled) = &self.compiled {
             if !compiled.support_indirect() {
                 self.exec_vectorized_simple(states, obs);
