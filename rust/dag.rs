@@ -307,15 +307,37 @@ impl DagAllocator {
     }
 
     /// The schedule and register allocation of `prog` (handgen's `compile_trees`): the code and
-    /// the number of spill slots (`Stack[fixed ..]`)
+    /// the number of spill slots (`Stack[fixed ..]`). Two schedules are allocated, the
+    /// Sethi-Ullman post-order and the program's own order, and the shorter code is kept (the
+    /// post-order on a tie). The post-order is best for trees and tree-like programs; on DAGs
+    /// whose values are read far apart (a program rewriting a few variables many times) it
+    /// keeps shared values live longer than the program's order does, and spills where the
+    /// program's order does not.
     fn compile(&self, prog: &Program) -> Option<(Vec<Instruction>, u32)> {
         let nodes = &prog.dag.nodes;
         let roots: Vec<usize> = prog.outs.iter().map(|(_, v)| *v).collect();
-
         let need = ershov(nodes);
         let sched = schedule(nodes, &roots, &need);
+        let post = self.allocate(prog, &sched)?;
+        let order = program_order(&sched);
+        if order == sched {
+            return Some(post);
+        }
+        let own = self.allocate(prog, &order)?;
+        Some(if own.0.len() < post.0.len() {
+            own
+        } else {
+            post
+        })
+    }
+
+    /// The register allocation of `prog` in the order `sched` (a topological order of the
+    /// operations the outputs need): the code and the number of spill slots
+    fn allocate(&self, prog: &Program, sched: &[usize]) -> Option<(Vec<Instruction>, u32)> {
+        let nodes = &prog.dag.nodes;
+        let roots: Vec<usize> = prog.outs.iter().map(|(_, v)| *v).collect();
         let at_once = stored_at_once(nodes, &prog.outs);
-        let uses = uses(nodes, &sched, &roots, &at_once);
+        let uses = uses(nodes, sched, &roots, &at_once);
 
         // the outputs stored as soon as their value is computed, by value
         let mut stores: HashMap<usize, Vec<Loc>> = HashMap::new();
@@ -389,6 +411,14 @@ fn schedule(nodes: &[Node], roots: &[usize], need: &[u32]) -> Vec<usize> {
         }
     }
     sched
+}
+
+/// The operations of `sched` in the program's order: by node index, a topological order too (a
+/// node comes after its arguments, and `build` numbers them as the program computes them)
+fn program_order(sched: &[usize]) -> Vec<usize> {
+    let mut order = sched.to_vec();
+    order.sort_unstable();
+    order
 }
 
 /// Per output: whether it is stored as soon as its value is computed. Not if an input is read
@@ -921,6 +951,9 @@ mod tests {
             let need = ershov(&d.nodes);
             let sched = schedule(&d.nodes, &roots, &need);
             check_schedule(&d.nodes, &sched);
+            let order = program_order(&sched);
+            check_schedule(&d.nodes, &order);
+            assert!(order.windows(2).all(|w| w[0] < w[1]));
             // exactly the operations the roots reach
             let mut reach = vec![false; d.nodes.len()];
             let mut todo = roots.clone();
@@ -1171,6 +1204,140 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// a program in the shape of `examples/composer/dag.py`: `n` variables (stack slots, starting
+    /// as the inputs `Mem[0..n]`), each row overwriting one with the sum, difference or negation of
+    /// others, then the sum of all of them stored in `Mem[0]`
+    fn rewrites(seed: u64, n: u32, rows: usize) -> Vec<Instruction> {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let slot = |i: u32| Loc::Stack(FIXED + i);
+        let (r0, r1) = (Reg::Gen(0), Reg::Gen(1));
+        let mut code = Vec::new();
+        for i in 0..n {
+            code.push(Instruction::Load {
+                dst: r0,
+                loc: Loc::Mem(i),
+            });
+            code.push(Instruction::Save {
+                src: r0,
+                loc: slot(i),
+            });
+        }
+        for _ in 0..rows {
+            let (d, l, r) = (
+                rng.below(n as u64) as u32,
+                rng.below(n as u64) as u32,
+                rng.below(n as u64) as u32,
+            );
+            code.push(Instruction::Load {
+                dst: r0,
+                loc: slot(l),
+            });
+            match rng.below(5) {
+                0 => code.push(Instruction::Uni {
+                    op: UniOp::Neg,
+                    dst: r0,
+                    s1: r0,
+                }),
+                k => {
+                    code.push(Instruction::Load {
+                        dst: r1,
+                        loc: slot(r),
+                    });
+                    let op = if k < 3 { BinOp::Plus } else { BinOp::Minus };
+                    code.push(Instruction::Bi {
+                        op,
+                        dst: r0,
+                        s1: r0,
+                        s2: r1,
+                    });
+                }
+            }
+            code.push(Instruction::Save {
+                src: r0,
+                loc: slot(d),
+            });
+        }
+        code.push(Instruction::Load {
+            dst: r0,
+            loc: slot(0),
+        });
+        for i in 1..n {
+            code.push(Instruction::Load {
+                dst: r1,
+                loc: slot(i),
+            });
+            code.push(Instruction::Bi {
+                op: BinOp::Plus,
+                dst: r0,
+                s1: r0,
+                s2: r1,
+            });
+        }
+        code.push(Instruction::Save {
+            src: r0,
+            loc: Loc::Mem(0),
+        });
+        code.push(Instruction::End);
+        code
+    }
+
+    /// the stores to spill slots in `code`
+    fn spills(code: &[Instruction]) -> usize {
+        code.iter()
+            .filter(|q| {
+                matches!(
+                    q,
+                    Instruction::Save {
+                        loc: Loc::Stack(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    /// both orders give the same memory; `compile` keeps the shorter code; with fewer variables
+    /// than registers nothing spills (the program's order needs at most one register more than
+    /// the variables), though the post-order alone spills on some of these programs
+    #[test]
+    fn both_orders() {
+        let consts = [0.5, -1.25, 3.0];
+        let pool = 8;
+        let a = allocator(pool);
+        let mut post_spilled = 0;
+        for seed in 0..100u64 {
+            let n = 2 + (seed % (pool as u64 - 2)) as u32; // 2 ..= pool - 1
+            let code = rewrites(seed, n, 200);
+            let mut rng = Rng(seed + 11);
+            let mem: Vec<f64> = (0..MEM)
+                .map(|_| 0.5 + rng.below(1000) as f64 / 997.0)
+                .collect();
+            let want = eval(&code, &mem, &consts);
+            let prog = a.build(&code).expect("build");
+            let roots: Vec<usize> = prog.outs.iter().map(|(_, v)| *v).collect();
+            let sched = schedule(&prog.dag.nodes, &roots, &ershov(&prog.dag.nodes));
+            let mut lens = Vec::new();
+            for order in [sched.clone(), program_order(&sched)] {
+                let (got_code, _) = a.allocate(&prog, &order).expect("allocate");
+                lens.push(got_code.len());
+                let mut got_code = crate::coalesce::coalesce(got_code);
+                got_code.push(Instruction::End);
+                assert_eq!(eval(&got_code, &mem, &consts), want, "seed {seed}");
+            }
+            let (post, _) = a.allocate(&prog, &sched).unwrap();
+            post_spilled += (spills(&post) > 0) as usize;
+            let (best, slots) = a.compile(&prog).unwrap();
+            assert_eq!(best.len(), lens[0].min(lens[1]), "seed {seed}");
+            if (n as usize) < pool - 1 {
+                assert_eq!((spills(&best), slots), (0, 0), "seed {seed}, n {n}");
+            }
+        }
+        assert!(
+            post_spilled > 0,
+            "the programs do not tell the orders apart"
+        );
     }
 
     /// outputs that overwrite each other's inputs (a swap through memory) are stored after every
