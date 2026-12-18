@@ -1,7 +1,8 @@
 [package]
 name = "symjit"
-version = "2.30.1"
+version = "2.31.0"
 edition = "2024"
+rust-version = "1.88"
 authors = ["Shahriar Iravanian <siravan@svtsim.com>"]
 license = "MIT"
 description = "a lightweight just-in-time (JIT) optimizer compiler"

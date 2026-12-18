@@ -1,3 +1,42 @@
+# Version 2.31.0
+
+* `promote` (opt_ext 0x1; `promote=True` in Python, `promote` in `symjit.toml` and the JSON options,
+  `;promote=true` in `ty`): register promotion by a bridge allocator (`rust/bridge.rs`,
+  `BridgeAllocator`) after the greedy one, at any `opt_level`; `opt_level` 3 implies it. It moves stack
+  slots into the registers a kernel has free, then coalesces copies (`rust/coalesce.rs`: copy
+  coalescing, negation folding, accumulator renaming). It also runs on loaded MIR (`load_json`, `.sjb`),
+  so that kernels assembled from compiled fragments get it as compiled code does. The MIR every kernel
+  shares (saved, interpreted) is sized for 16 registers on every target; kernels with more registers
+  are compiled from copies bridged with theirs, made again on load: the wide MIR (x86-64 the AVX-512
+  kernel, 30 registers; AArch64 and RISC-V every kernel, 27) and, at `opt_level` 3, the fast-complex
+  scalar kernel's (x86-64 12, AArch64 27 complex registers). Real x86-64 kernels are unchanged at
+  `opt_level` 2; large fast-complex kernels have about half the memory moves.
+* `dag` (opt_ext 0x2, implies `promote`; `dag=True`): pacrunner's hand compiler as a register
+  allocator (`rust/dag.rs`) for straight-line real programs: the program becomes a DAG of values
+  (shared subexpressions, negations folded where IEEE gives the same bits, values no output needs
+  dropped), scheduled both in Sethi-Ullman post-order and in program order (the shorter code is kept)
+  and allocated by next use (Belady). Programs it cannot take (complex, compress mode, calls,
+  branches, more than 16384 MIR instructions) go to the bridge allocator. On `examples/composer/dag.py`
+  kernels it removes nearly all spills; pacrunner's SIMD fragments are now made with it (handgen
+  retired).
+* `avx512` (opt_ext 0x4; `ty="amd;avx512=true"`): x86-64 code for a CPU with AVX, FMA and AVX-512F
+  on any host, so the AVX-512 kernel and its wide MIR can be made anywhere. The code runs only where
+  the CPU has the features (`Config::runs_on_host`); elsewhere calling it panics with a message.
+* `dump(path, "json-wide")` and `dump(.., "bytecode-wide")` / `disassemble(f, "bytecode-wide")`: the
+  wide MIR of `promote`/`dag` (a "symjit-application" file with `"pool": "wide"`; `from_json` refuses
+  it).
+* Registers per generator (`Config::addressable_gens`): each generator refuses MIR registers it cannot
+  encode (a loaded `Gen(17)` was encoded as xmm3 by the VEX generators); loading accepts what some
+  generator encodes (AArch64/RISC-V up to `Gen(26)`).
+* Fixes: `exec_vectorized` of Symbolica-convention applications (the default) passed a null memory
+  pointer for row 0 (a segfault when a SIMD kernel existed) and the wrong layout for the other rows;
+  the MIR peephole `fuse_save3` stored twice when its call-return rule did not match (harmless; none
+  remain); ARM SIMD kernels pad to 16 bytes before `@data`.
+* Cleanup with `cargo clippy` (Rust 1.99): nested `if`/`if let` collapsed into let chains, which need
+  Rust 1.88 (`rust-version = "1.88"` in `Cargo.toml`; 2.30 needed 1.85), and smaller fixes; two
+  `#[ignore]`d functions in `tests/` became ignored tests (they had no `#[test]`). No change to the code
+  generated.
+
 # Version 2.30.0
 
 * A disassembler for symjit's machine code (`rust/disasm/`, cargo feature `disasm`, on in the PyPI
