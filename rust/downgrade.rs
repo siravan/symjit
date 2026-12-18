@@ -57,7 +57,7 @@ pub fn float_bits(q: u64) -> Result<u64> {
 /// Converts the data area `code[start..]` in place (see the module).
 pub fn convert_data(code: &mut [u8], start: usize) -> Result<()> {
     // the constants are 8-byte quads from `start` (on riscv64 it may be 4 mod 8)
-    if start > code.len() || (code.len() - start) % 8 != 0 {
+    if start > code.len() || !(code.len() - start).is_multiple_of(8) {
         return Err(anyhow!(
             "the data area (0x{:x}..0x{:x}) is not in 8-byte units",
             start,

@@ -117,15 +117,14 @@ impl Tokenizer {
         let num = if num.is_empty() { String::from("0") } else { num };
         let den = if den.is_empty() { String::from("0") } else { den };
 
-        if !decimal {
-            if let (Ok(n), Ok(d)) = (num.parse::<i128>(), den.parse::<i128>()) {
+        if !decimal
+            && let (Ok(n), Ok(d)) = (num.parse::<i128>(), den.parse::<i128>()) {
                 return if is_imaginary {
                     Some(Token::Imaginary(sign * n, d))
                 } else {
                     Some(Token::Number(sign * n, d))
                 };
             }
-        }
 
         // correctly rounded parts: exact for the fractions of f64 values (a numerator below 2^53, a
         // power-of-two denominator up to 2^1023)
@@ -222,11 +221,10 @@ impl Parser {
     }
 
     fn expects(&mut self, pat: Token) -> Result<()> {
-        if let Some(t) = self.lex.next() {
-            if t == pat {
+        if let Some(t) = self.lex.next()
+            && t == pat {
                 return Ok(());
             }
-        }
         Err(anyhow!("cannot find {:?} at {:?}", pat, self.pos()))
     }
 
@@ -572,22 +570,20 @@ impl Parser {
                 a = x as f64;
                 b = y as f64;
 
-                if self.lex.head() == '-' || self.lex.head() == '+' {
-                    if let Some((x, y)) = imaginary(self.lex.next()) {
+                if (self.lex.head() == '-' || self.lex.head() == '+')
+                    && let Some((x, y)) = imaginary(self.lex.next()) {
                         c = x;
                         d = y;
                     }
-                }
             }
             Some(Token::Real(x)) => {
                 a = x;
 
-                if self.lex.head() == '-' || self.lex.head() == '+' {
-                    if let Some((x, y)) = imaginary(self.lex.next()) {
+                if (self.lex.head() == '-' || self.lex.head() == '+')
+                    && let Some((x, y)) = imaginary(self.lex.next()) {
                         c = x;
                         d = y;
                     }
-                }
             }
             Some(Token::Ident(s)) if s == "nan" || s == "NaN" => {
                 a = f64::NAN;

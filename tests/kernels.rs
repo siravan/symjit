@@ -389,7 +389,7 @@ fn kernel_b1_scalar_complex() -> Result<()> {
         args.as_ptr() as *const f64,
     );
 
-    println!("{:?}", &outs);
+    println!("{:?}", outs);
 
     assert!(outs[0] == Complex::new(0.0, 8.0));
     Ok(())
@@ -406,10 +406,10 @@ fn kernel_b1_simd_real() -> Result<()> {
     let app = app.seal()?;
 
     let args = [
-        f64x4::new([1.0, 2.0, 3.0, 4.0]),
-        f64x4::new([1.0, 2.0, 3.0, 4.0]),
+        f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
+        f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
     ];
-    let mut outs = [f64x4::new([0.0, 0.0, 0.0, 0.0])];
+    let mut outs = [f64x4::from_array([0.0, 0.0, 0.0, 0.0])];
 
     let f = app.simd_kernel().unwrap();
 
@@ -420,7 +420,7 @@ fn kernel_b1_simd_real() -> Result<()> {
         args.as_ptr() as *const f64,
     );
 
-    assert!(outs[0] == f64x4::new([2.0, 6.0, 12.0, 20.0]));
+    assert!(outs[0] == f64x4::from_array([2.0, 6.0, 12.0, 20.0]));
     Ok(())
 }
 
@@ -461,17 +461,17 @@ fn kernel_b1_simd_complex() -> Result<()> {
 
     let args = [
         Complex::new(
-            f64x4::new([1.0, 2.0, 3.0, 4.0]),
-            f64x4::new([1.0, 2.0, 3.0, 4.0]),
+            f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
+            f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
         ),
         Complex::new(
-            f64x4::new([1.0, 2.0, 3.0, 4.0]),
-            f64x4::new([1.0, 2.0, 3.0, 4.0]),
+            f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
+            f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
         ),
     ];
     let mut outs = [Complex::new(
-        f64x4::new([0.0, 0.0, 0.0, 0.0]),
-        f64x4::new([0.0, 0.0, 0.0, 0.0]),
+        f64x4::from_array([0.0, 0.0, 0.0, 0.0]),
+        f64x4::from_array([0.0, 0.0, 0.0, 0.0]),
     )];
 
     let f = app.simd_kernel().unwrap();
@@ -486,8 +486,8 @@ fn kernel_b1_simd_complex() -> Result<()> {
     assert!(
         outs[0]
             == Complex::new(
-                f64x4::new([1.0, 2.0, 3.0, 4.0]),
-                f64x4::new([3.0, 10.0, 21.0, 36.0])
+                f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
+                f64x4::from_array([3.0, 10.0, 21.0, 36.0])
             )
     );
     Ok(())

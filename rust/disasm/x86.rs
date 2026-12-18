@@ -1244,16 +1244,16 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
     let mut m = m;
     let (name, mut ops) = result;
     if v.evex {
-        if let Some(mem) = m.mem.as_mut() {
-            if mem.disp_size == 8 {
-                mem.disp *= n;
-            }
+        if let Some(mem) = m.mem.as_mut()
+            && mem.disp_size == 8
+        {
+            mem.disp *= n;
         }
         for op in ops.iter_mut() {
-            if let Op::Mem(_, mem) = op {
-                if mem.disp_size == 8 {
-                    mem.disp *= n;
-                }
+            if let Op::Mem(_, mem) = op
+                && mem.disp_size == 8
+            {
+                mem.disp *= n;
             }
         }
     }

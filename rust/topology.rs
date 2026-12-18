@@ -85,10 +85,10 @@ impl Topology {
     }
 
     pub fn status(&self, topo: &str) -> Option<(usize, bool)> {
-        if self.enabled {
-            if let Some(f) = self.subs.get(topo) {
-                return Some((f.num_args, f.body.is_some()));
-            }
+        if self.enabled
+            && let Some(f) = self.subs.get(topo)
+        {
+            return Some((f.num_args, f.body.is_some()));
         }
         None
     }

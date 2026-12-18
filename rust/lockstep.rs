@@ -91,10 +91,10 @@ where
         let mut running = coroutines.len();
         while running > 0 {
             for c in coroutines.iter_mut() {
-                if !c.done() {
-                    if let CoroutineResult::Return(()) = c.resume(()) {
-                        running -= 1;
-                    }
+                if !c.done()
+                    && let CoroutineResult::Return(()) = c.resume(())
+                {
+                    running -= 1;
                 }
             }
         }

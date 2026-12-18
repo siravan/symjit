@@ -87,17 +87,15 @@ impl Mir {
          *      %l = Root(%2)
          *      call power
          */
-        if let Instruction::Uni { op, .. } = *q0 {
-            if let Instruction::Mov { .. } = *q1 {
-                if q0.dst() == q1.s1() {
+        if let Instruction::Uni { op, .. } = *q0
+            && let Instruction::Mov { .. } = *q1
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::Uni {
                         op,
                         dst: q1.dst(),
                         s1: q0.s1(),
                     });
-                }
-            }
-        };
+                };
 
         /*
          * example:
@@ -108,18 +106,16 @@ impl Mir {
          *      %l = %2 Plus %3
          *      call power
          */
-        if let Instruction::Bi { op, .. } = *q0 {
-            if let Instruction::Mov { .. } = *q1 {
-                if q0.dst() == q1.s1() {
+        if let Instruction::Bi { op, .. } = *q0
+            && let Instruction::Mov { .. } = *q1
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::Bi {
                         op,
                         dst: q1.dst(),
                         s1: q0.s1(),
                         s2: q0.s2(),
                     });
-                }
-            }
-        };
+                };
 
         None
     }
@@ -130,13 +126,11 @@ impl Mir {
         q0: &Instruction,
         q1: &Instruction,
     ) -> Option<Instruction> {
-        if let Instruction::Branch { .. } = *q0 {
-            if let Instruction::Label { .. } = *q1 {
-                if q0.label().unwrap() == q1.label().unwrap() {
+        if let Instruction::Branch { .. } = *q0
+            && let Instruction::Label { .. } = *q1
+                && q0.label().unwrap() == q1.label().unwrap() {
                     return Some(q1.clone());
-                }
-            }
-        };
+                };
 
         None
     }
@@ -158,32 +152,26 @@ impl Mir {
          * powi_mod; therefore, we added nop to prevent this rule from firing for those
          * functions.
          */
-        if let Instruction::Load { .. } = *q0 {
-            if let Instruction::Mov { .. } = *q1 {
-                if q0.dst() == q1.s1() {
+        if let Instruction::Load { .. } = *q0
+            && let Instruction::Mov { .. } = *q1
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::Load {
                         dst: q1.dst(),
                         loc: q0.loc(),
                     });
-                }
-            }
-        };
+                };
 
-        if let Instruction::LoadConst { idx, .. } = *q0 {
-            if let Instruction::Mov { .. } = *q1 {
-                if q0.dst() == q1.s1() {
+        if let Instruction::LoadConst { idx, .. } = *q0
+            && let Instruction::Mov { .. } = *q1
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::LoadConst { dst: q1.dst(), idx });
-                }
-            }
-        };
+                };
 
-        if let Instruction::Load { .. } = *q0 {
-            if let Instruction::Save { .. } = *q1 {
-                if q0.loc() == q1.loc() && q0.dst() == q1.src() {
+        if let Instruction::Load { .. } = *q0
+            && let Instruction::Save { .. } = *q1
+                && q0.loc() == q1.loc() && q0.dst() == q1.src() {
                     return Some(Instruction::Nop);
-                }
-            }
-        };
+                };
 
         None
     }
@@ -232,21 +220,19 @@ impl Mir {
          * note that if we know that Stack[6] is not accessed again, we can remove the
          * first instruction, but this is not yet implemented.
          */
-        if let Instruction::Save { .. } = *q0 {
-            if let Instruction::Load { .. } = *q1 {
-                if q0.loc() == q1.loc() {
+        if let Instruction::Save { .. } = *q0
+            && let Instruction::Load { .. } = *q1
+                && q0.loc() == q1.loc() {
                     code.push(q0);
                     return Some(Instruction::Mov {
                         dst: q1.dst(),
                         s1: q0.src(),
                     });
-                }
-            }
-        };
+                };
 
-        if let Instruction::Save { .. } = *q0 {
-            if let Instruction::LoadMath { op, .. } = *q1 {
-                if q0.loc() == q1.loc() {
+        if let Instruction::Save { .. } = *q0
+            && let Instruction::LoadMath { op, .. } = *q1
+                && q0.loc() == q1.loc() {
                     code.push(q0);
                     return Some(Instruction::Bi {
                         op: match op {
@@ -260,8 +246,6 @@ impl Mir {
                         s2: q0.src(),
                     });
                 }
-            }
-        }
 
         None
     }
@@ -284,9 +268,9 @@ impl Mir {
          *      call sin
          *      Mem[5] = %$
          */
-        if let Instruction::Save { .. } = *q0 {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::Save { .. } = *q2 {
+        if let Instruction::Save { .. } = *q0
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::Save { .. } = *q2 {
                     // q0 is pushed only on a match: else the caller emits it (a second store)
                     if q0.src() == Reg::Ret && q0.loc() == q1.loc() && q1.dst() == q2.src() {
                         code.push(q0);
@@ -295,29 +279,24 @@ impl Mir {
                             loc: q2.loc(),
                         });
                     }
-                }
-            }
-        };
+                };
 
-        if let Instruction::Save { .. } = *q0 {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::Load { .. } = *q2 {
-                    if q0.loc() == q2.loc() && q1.dst() != q2.dst() {
+        if let Instruction::Save { .. } = *q0
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::Load { .. } = *q2
+                    && q0.loc() == q2.loc() && q1.dst() != q2.dst() {
                         code.push(q0);
                         code.push(&Instruction::Mov {
                             dst: q2.dst(),
                             s1: q0.src(),
                         });
                         return Some(q1.clone());
-                    }
-                }
-            }
-        };
+                    };
 
-        if let Instruction::Save { .. } = *q0 {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::LoadMath { op, .. } = *q2 {
-                    if q0.loc() == q2.loc() && q2.s1() == q1.dst() && q0.src() != Reg::Ret {
+        if let Instruction::Save { .. } = *q0
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::LoadMath { op, .. } = *q2
+                    && q0.loc() == q2.loc() && q2.s1() == q1.dst() && q0.src() != Reg::Ret {
                         code.push(q0);
                         code.push(&Instruction::Load {
                             dst: Reg::Ret,
@@ -335,9 +314,6 @@ impl Mir {
                             s2: q0.src(),
                         });
                     }
-                }
-            }
-        }
 
         None
     }
@@ -351,8 +327,7 @@ impl Mir {
         if let Instruction::Uni {
             op: UniOp::Recip, ..
         } = *q0
-        {
-            if let Instruction::Bi {
+            && let Instruction::Bi {
                 op: BinOp::Times, ..
             } = *q1
             {
@@ -376,10 +351,9 @@ impl Mir {
                     });
                 }
             }
-        }
 
-        if let Instruction::Uni { op: UniOp::Neg, .. } = *q0 {
-            if let Instruction::Bi {
+        if let Instruction::Uni { op: UniOp::Neg, .. } = *q0
+            && let Instruction::Bi {
                 op: BinOp::Plus, ..
             } = *q1
             {
@@ -399,7 +373,6 @@ impl Mir {
                     });
                 }
             }
-        }
 
         None
     }
@@ -414,9 +387,8 @@ impl Mir {
         if let Instruction::Uni {
             op: UniOp::Recip, ..
         } = *q0
-        {
-            if !q1.regs().contains(&q0.dst()) && !q1.regs().contains(&q0.s1()) {
-                if let Instruction::Bi {
+            && !q1.regs().contains(&q0.dst()) && !q1.regs().contains(&q0.s1())
+                && let Instruction::Bi {
                     op: BinOp::Times, ..
                 } = *q2
                 {
@@ -438,15 +410,12 @@ impl Mir {
                         });
                     }
                 }
-            }
-        }
 
-        if let Instruction::Uni { op: UniOp::Neg, .. } = *q0 {
-            if let Instruction::Bi {
+        if let Instruction::Uni { op: UniOp::Neg, .. } = *q0
+            && let Instruction::Bi {
                 op: BinOp::Plus, ..
             } = *q2
-            {
-                if !q1.regs().contains(&q0.dst()) && !q1.regs().contains(&q0.s1()) {
+                && !q1.regs().contains(&q0.dst()) && !q1.regs().contains(&q0.s1()) {
                     if q0.dst() == q2.s2() {
                         code.push(q1);
                         return Some(Instruction::Bi {
@@ -465,8 +434,6 @@ impl Mir {
                         });
                     }
                 }
-            }
-        }
 
         None
     }
@@ -480,32 +447,26 @@ impl Mir {
         if let Instruction::Uni {
             op: UniOp::IsZero, ..
         } = *q0
-        {
-            if let Instruction::Uni { op: UniOp::Neg, .. } = *q1 {
-                if q0.dst() == q1.s1() {
+            && let Instruction::Uni { op: UniOp::Neg, .. } = *q1
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::Uni {
                         op: UniOp::IsNotZero,
                         dst: q1.dst(),
                         s1: q0.s1(),
                     });
                 }
-            }
-        }
 
-        if let Instruction::Uni { op: UniOp::Not, .. } = *q0 {
-            if let Instruction::Uni {
+        if let Instruction::Uni { op: UniOp::Not, .. } = *q0
+            && let Instruction::Uni {
                 op: UniOp::IsZero, ..
             } = *q1
-            {
-                if q0.dst() == q1.s1() {
+                && q0.dst() == q1.s1() {
                     return Some(Instruction::Uni {
                         op: UniOp::IsNotZero,
                         dst: q1.dst(),
                         s1: q0.s1(),
                     });
                 }
-            }
-        }
 
         None
     }
@@ -526,8 +487,7 @@ impl Mir {
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Bi {
+            && let Instruction::Bi {
                 op: BinOp::Plus, ..
             } = *q1
             {
@@ -551,13 +511,11 @@ impl Mir {
                     });
                 }
             }
-        }
 
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Bi {
+            && let Instruction::Bi {
                 op: BinOp::Minus, ..
             } = *q1
             {
@@ -581,13 +539,11 @@ impl Mir {
                     });
                 }
             }
-        }
 
         if let Instruction::LoadMath {
             op: ArithOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Bi {
+            && let Instruction::Bi {
                 op: BinOp::Plus, ..
             } = *q1
             {
@@ -619,13 +575,11 @@ impl Mir {
                     });
                 }
             }
-        }
 
         if let Instruction::LoadMath {
             op: ArithOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Bi {
+            && let Instruction::Bi {
                 op: BinOp::Minus, ..
             } = *q1
             {
@@ -657,7 +611,6 @@ impl Mir {
                     });
                 }
             }
-        }
 
         None
     }
@@ -676,13 +629,11 @@ impl Mir {
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::LoadConst { idx, .. } = *q1 {
-                if let Instruction::Bi {
+            && let Instruction::LoadConst { idx, .. } = *q1
+                && let Instruction::Bi {
                     op: BinOp::Plus, ..
                 } = *q2
-                {
-                    if ((q2.s1() == q0.dst() && q2.s2() == q1.dst())
+                    && ((q2.s1() == q0.dst() && q2.s2() == q1.dst())
                         || (q2.s1() == q1.dst() && q2.s2() == q0.dst()))
                         && (q0.s1() != Reg::Temp && q0.s2() != Reg::Temp)
                     {
@@ -698,20 +649,15 @@ impl Mir {
                             c: Reg::Temp,
                         });
                     }
-                }
-            }
-        }
 
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::Bi {
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::Bi {
                     op: BinOp::Plus, ..
                 } = *q2
-                {
-                    if ((q2.s1() == q0.dst() && q2.s2() == q1.dst())
+                    && ((q2.s1() == q0.dst() && q2.s2() == q1.dst())
                         || (q2.s1() == q1.dst() && q2.s2() == q0.dst()))
                         && (q0.s1() != Reg::Temp && q0.s2() != Reg::Temp)
                     {
@@ -727,16 +673,12 @@ impl Mir {
                             c: Reg::Temp,
                         });
                     }
-                }
-            }
-        }
 
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::LoadConst { idx, .. } = *q1 {
-                if let Instruction::Bi {
+            && let Instruction::LoadConst { idx, .. } = *q1
+                && let Instruction::Bi {
                     op: BinOp::Minus, ..
                 } = *q2
                 {
@@ -772,15 +714,12 @@ impl Mir {
                         });
                     }
                 }
-            }
-        }
 
         if let Instruction::Bi {
             op: BinOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::Bi {
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::Bi {
                     op: BinOp::Minus, ..
                 } = *q2
                 {
@@ -816,8 +755,6 @@ impl Mir {
                         });
                     }
                 }
-            }
-        }
 
         None
     }
@@ -836,20 +773,15 @@ impl Mir {
         if let Instruction::LoadMath {
             op: ArithOp::Times, ..
         } = *q0
-        {
-            if let Instruction::Load { .. } = *q1 {
-                if let Instruction::LoadMath {
+            && let Instruction::Load { .. } = *q1
+                && let Instruction::LoadMath {
                     op: ArithOp::Times, ..
                 } = *q2
-                {
-                    if q1.dst() == q2.s1() && q0.dst() != q1.dst() && q0.s1() != q1.dst() {
+                    && q1.dst() == q2.s1() && q0.dst() != q1.dst() && q0.s1() != q1.dst() {
                         code.push(q1);
                         code.push(q0);
                         return Some(q2.clone());
-                    }
-                }
-            }
-        };
+                    };
 
         None
     }
@@ -867,18 +799,16 @@ impl Mir {
             return None;
         }
 
-        if let Instruction::Load { .. } = *q0 {
-            if let Instruction::LoadMath {
+        if let Instruction::Load { .. } = *q0
+            && let Instruction::LoadMath {
                 op: ArithOp::Times, ..
             } = *q1
-            {
-                if let Instruction::Save { .. } = *q2 {
-                    if let Instruction::Load { .. } = *q3 {
-                        if let Instruction::LoadMath {
+                && let Instruction::Save { .. } = *q2
+                    && let Instruction::Load { .. } = *q3
+                        && let Instruction::LoadMath {
                             op: ArithOp::Times, ..
                         } = *q4
-                        {
-                            if q0.dst() == q1.s1()
+                            && q0.dst() == q1.s1()
                                 && q1.dst() == q2.src()
                                 && q3.dst() == q4.s1()
                                 && q2.loc() != q3.loc()
@@ -901,11 +831,6 @@ impl Mir {
                                     loc: q2.loc(),
                                 });
                             }
-                        }
-                    }
-                }
-            }
-        }
 
         None
     }

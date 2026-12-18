@@ -30,21 +30,21 @@ fn build(ty: CompilerType, direct: bool, stable: bool, opt_level: u8) -> Result<
 
     t.append_div(&Slot::Out(0), &p0, &p1, false, false)?;
     t.append_div(&Slot::Out(1), &two, &p1, true, false)?;
-    t.append_fun(&Slot::Out(2), "recip", &[p0.clone()], false)?;
-    t.append_mul(&Slot::Temp(0), &[p0.clone(), p1.clone()], 0)?;
-    t.append_add(&Slot::Temp(0), &[Slot::Temp(0), p2.clone()], 0)?;
+    t.append_fun(&Slot::Out(2), "recip", &[p0], false)?;
+    t.append_mul(&Slot::Temp(0), &[p0, p1], 0)?;
+    t.append_add(&Slot::Temp(0), &[Slot::Temp(0), p2], 0)?;
     t.append_fun(&Slot::Out(3), "root", &[Slot::Temp(0)], false)?;
     t.append_div(&Slot::Temp(1), &p0, &p1, false, false)?;
     t.append_fun(&Slot::Out(4), "abs", &[Slot::Temp(1)], false)?;
     t.append_fun(&Slot::Out(5), "sin", &[Slot::Temp(1)], false)?;
     t.append_pow(&Slot::Out(6), &p0, -3, false)?;
     // in place: t2 = p2 / t2 with t2 = p0 * p1
-    t.append_mul(&Slot::Temp(2), &[p0.clone(), p1.clone()], 0)?;
+    t.append_mul(&Slot::Temp(2), &[p0, p1], 0)?;
     t.append_div(&Slot::Temp(2), &p2, &Slot::Temp(2), false, false)?;
     t.append_assign(&Slot::Out(7), &Slot::Temp(2))?;
-    t.append_mul(&Slot::Out(8), &[Slot::Temp(1), p2.clone(), p0.clone()], 0)?;
+    t.append_mul(&Slot::Out(8), &[Slot::Temp(1), p2, p0], 0)?;
     // a mask and its negation, both used afterwards
-    t.append_fun(&Slot::Temp(3), "lt", &[p0.clone(), one], false)?;
+    t.append_fun(&Slot::Temp(3), "lt", &[p0, one], false)?;
     t.append_fun(&Slot::Out(9), "not", &[Slot::Temp(3)], false)?;
     t.append_assign(&Slot::Out(10), &Slot::Temp(3))?;
     Ok(t)
@@ -140,12 +140,12 @@ fn sse_real_kernels_match_bytecode() -> Result<()> {
         let r = |i| Slot::Temp(i);
 
         // t0 = p1 + p0, t1 = t0 / p2, t2 = p1 / t1
-        t.append_add(&r(0), &[p1.clone(), p0.clone()], 0)?;
+        t.append_add(&r(0), &[p1, p0], 0)?;
         t.append_div(&r(1), &r(0), &p2, true, true)?;
         t.append_div(&r(2), &p1, &r(1), true, true)?;
         t.append_assign(&Slot::Out(0), &r(2))?;
-        t.append_fun(&r(3), "lt", &[r(1), p0.clone()], true)?;
-        t.append_fun(&r(4), "geq", &[p2.clone(), r(2)], true)?;
+        t.append_fun(&r(3), "lt", &[r(1), p0], true)?;
+        t.append_fun(&r(4), "geq", &[p2, r(2)], true)?;
         t.append_fun(&r(5), "and", &[r(3), r(4)], true)?;
         t.append_fun(&r(6), "not", &[r(5)], true)?;
         t.append_assign(&Slot::Out(1), &r(5))?;
@@ -158,7 +158,7 @@ fn sse_real_kernels_match_bytecode() -> Result<()> {
         t.append_assign(&r(8), &r(1))?;
         t.append_label(2)?;
         t.append_join(&Slot::Out(3), &r(5), &r(7), &r(8))?;
-        t.append_mul(&r(9), &[r(1), p0.clone()], 0)?;
+        t.append_mul(&r(9), &[r(1), p0], 0)?;
         t.append_if_else(&r(6), 3)?;
         t.append_assign(&r(10), &three)?;
         t.append_goto(4)?;

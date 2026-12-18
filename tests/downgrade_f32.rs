@@ -336,7 +336,8 @@ fn refusals() -> Result<()> {
     let x = Expr::var("x");
 
     // a math function: a call
-    let mut app = Compiler::with_config(config.clone()).compile(&[x.clone()], &[x.exp()])?;
+    let mut app =
+        Compiler::with_config(config.clone()).compile(std::slice::from_ref(&x), &[x.exp()])?;
     for k in [F32Kernel::Scalar, F32Kernel::Simd] {
         let e = app.downgrade_f32(k).unwrap_err().to_string();
         let why = if cfg!(target_arch = "riscv64") && k == F32Kernel::Simd {

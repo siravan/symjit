@@ -1250,11 +1250,10 @@ impl Mir {
             return Ok(Func::Recursive);
         }
 
-        if let Some(df) = &self.config.df {
-            if let Some(f) = df.funcs.get(op) {
+        if let Some(df) = &self.config.df
+            && let Some(f) = df.funcs.get(op) {
                 return Ok(f.clone());
             }
-        }
 
         let op = if self.config.is_complex() && !self.config.is_external_func(op) {
             &format!("cplx_{}", op)
@@ -1458,12 +1457,11 @@ impl Mir {
                     is_else,
                 } => ir.branch_if(*cond, label, *is_else),
                 Instruction::LoadMath { op, dst, s1, loc } => {
-                    if matches!(op, ArithOp::Times) && ir.support_times2() {
-                        if let Some(Instruction::LoadMath {
+                    if matches!(op, ArithOp::Times) && ir.support_times2()
+                        && let Some(Instruction::LoadMath {
                             op: ArithOp::Times, ..
                         }) = iter.peek()
-                        {
-                            if let Some(Instruction::LoadMath {
+                            && let Some(Instruction::LoadMath {
                                 dst: d2,
                                 s1: s2,
                                 loc: l2,
@@ -1473,8 +1471,6 @@ impl Mir {
                                 ir.times2_loc(*dst, *s1, *loc, d2, s2, l2);
                                 continue;
                             }
-                        }
-                    }
 
                     let t = if self.config.is_complex() {
                         Reg::Temp

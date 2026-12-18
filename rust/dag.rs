@@ -44,10 +44,10 @@ pub const DAG_MAX: usize = 1 << 14;
 /// slots the code needs (0: no more than before), which the caller's frame must hold (the
 /// compactor recomputes it; without it, the stack size must be raised to it).
 pub fn allocate(config: &Config, pool: Pool, mir: &mut Mir) -> Result<usize> {
-    if config.dag() {
-        if let Some(need) = DagAllocator::new(config, pool).optimize(mir) {
-            return Ok(need);
-        }
+    if config.dag()
+        && let Some(need) = DagAllocator::new(config, pool).optimize(mir)
+    {
+        return Ok(need);
     }
     BridgeAllocator::with_pool(config.clone(), pool).optimize(mir)?;
     Ok(0)
@@ -263,9 +263,7 @@ impl DagAllocator {
         if code.len() > DAG_MAX {
             return None;
         }
-        let Some(prog) = self.build(&code) else {
-            return None;
-        };
+        let prog = self.build(&code)?;
         let (code, slots) = self.compile(&prog)?;
         let mut code = crate::coalesce::coalesce(code);
         if prog.end {
@@ -750,7 +748,7 @@ impl<'a> Alloc<'a> {
             }
             let q = self.next_use(k, p);
             let score = (q.is_none(), self.nodes[k].is_leaf(), q.unwrap_or(0));
-            if best.map_or(true, |(b, _)| score > b) {
+            if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, k));
             }
         }

@@ -53,12 +53,12 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
         return Ok(()); // no AVX-512 here
     }
 
-    let mut app2 =
-        Compiler::with_config(config(2)).compile(&[x.clone(), y.clone()], &[f.clone()])?;
+    let mut app2 = Compiler::with_config(config(2))
+        .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
     assert!(app2.wide.is_none(), "opt_level 2 is portable");
 
-    let mut app =
-        Compiler::with_config(config(3)).compile(&[x.clone(), y.clone()], &[f.clone()])?;
+    let mut app = Compiler::with_config(config(3))
+        .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
     let k = app.wide.as_ref().expect("the AVX-512 kernel's MIR");
     let m = k.mir.max_gen().unwrap_or(0);
     assert!(m >= 14, "the AVX-512 MIR uses Gen({m}) at most");
@@ -113,14 +113,14 @@ fn fast_complex_kernel_has_its_own_mir() -> Result<()> {
 
     let app2 = Compiler::with_config(config(2)).compile_params(
         &[],
-        &[f.clone()],
+        std::slice::from_ref(&f),
         &[x.clone(), y.clone()],
     )?;
     assert!(app2.fast_complex.is_none(), "opt_level 2 is portable");
 
     let app = Compiler::with_config(config(3)).compile_params(
         &[],
-        &[f.clone()],
+        std::slice::from_ref(&f),
         &[x.clone(), y.clone()],
     )?;
     let k = app
@@ -181,8 +181,9 @@ fn promote_is_an_option_and_portable() -> Result<()> {
     };
     assert!(!config(2, false).promote() && config(2, true).promote() && config(3, false).promote());
 
-    let compile =
-        |c: Config| Compiler::with_config(c).compile(&[x.clone(), y.clone()], &[f.clone()]);
+    let compile = |c: Config| {
+        Compiler::with_config(c).compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))
+    };
     let a = compile(config(2, true))?;
     let mut b = compile(config(3, false))?;
     assert_eq!(

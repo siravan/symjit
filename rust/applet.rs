@@ -165,54 +165,47 @@ impl Applet {
         transpose: bool,
         block: usize,
     ) {
-        if let Some(f) = &self.compiled {
-            if let Some(compiled) = &self.compiled_simd {
-                let count_params = self.count_params;
-                let count_obs = self.count_obs;
-                let f_simd = compiled.func();
-                let f_scalar = f.func();
-                let lanes = compiled.count_lanes();
-                let step = if transpose { lanes } else { 1 };
-                // a SIMD kernel is compiled only if its frame fits in `stack_limit` bytes
-                // (`Application::compile_avx_simd`); the scalar fallback needs at most
-                // `stack_limit` 16-byte slots
-                let stack_size = self.config.stack_limit() * 16 + (1 << 20);
-                let outs: &[f64] = outs;
+        if let Some(f) = &self.compiled
+            && let Some(compiled) = &self.compiled_simd
+        {
+            let count_params = self.count_params;
+            let count_obs = self.count_obs;
+            let f_simd = compiled.func();
+            let f_scalar = f.func();
+            let lanes = compiled.count_lanes();
+            let step = if transpose { lanes } else { 1 };
+            // a SIMD kernel is compiled only if its frame fits in `stack_limit` bytes
+            // (`Application::compile_avx_simd`); the scalar fallback needs at most
+            // `stack_limit` 16-byte slots
+            let stack_size = self.config.stack_limit() * 16 + (1 << 20);
+            let outs: &[f64] = outs;
 
-                super::lockstep::run_lockstep(n / step, (block / step).max(1), stack_size, |k| {
-                    let top = k * lanes;
-                    if Self::evaluate_row(
-                        args,
-                        top * count_params,
-                        outs,
-                        top * count_obs,
-                        f_simd,
-                        transpose,
-                    ) != 0
-                    {
-                        for i in 0..lanes {
-                            Self::evaluate_row(
-                                args,
-                                (top + i) * count_params,
-                                outs,
-                                (top + i) * count_obs,
-                                f_scalar,
-                                false,
-                            );
-                        }
+            super::lockstep::run_lockstep(n / step, (block / step).max(1), stack_size, |k| {
+                let top = k * lanes;
+                if Self::evaluate_row(
+                    args,
+                    top * count_params,
+                    outs,
+                    top * count_obs,
+                    f_simd,
+                    transpose,
+                ) != 0
+                {
+                    for i in 0..lanes {
+                        Self::evaluate_row(
+                            args,
+                            (top + i) * count_params,
+                            outs,
+                            (top + i) * count_obs,
+                            f_scalar,
+                            false,
+                        );
                     }
-                });
-
-                for t in step * (n / step)..n {
-                    Self::evaluate_row(
-                        args,
-                        t * count_params,
-                        outs,
-                        t * count_obs,
-                        f_scalar,
-                        false,
-                    );
                 }
+            });
+
+            for t in step * (n / step)..n {
+                Self::evaluate_row(args, t * count_params, outs, t * count_obs, f_scalar, false);
             }
         }
     }

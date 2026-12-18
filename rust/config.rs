@@ -1632,10 +1632,10 @@ impl Config {
         if self.user_func(fun).is_some() {
             return fun.into();
         }
-        if let Some(op) = fun.strip_prefix("symbolica_") {
-            if self.user_func(op).is_some() {
-                return op.into();
-            }
+        if let Some(op) = fun.strip_prefix("symbolica_")
+            && self.user_func(op).is_some()
+        {
+            return op.into();
         }
 
         if fun == "symbolica_sqrt" {

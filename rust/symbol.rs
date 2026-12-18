@@ -131,11 +131,11 @@ impl SymbolTable {
     }
 
     pub fn add_mem_loc(&mut self, name: &str, loc: Loc) {
-        if self.find_sym(name).is_none() {
-            if let Loc::Mem(idx) = loc {
-                self.num_mem = self.num_mem.max(idx as usize);
-                self.add_sym(name, loc);
-            }
+        if self.find_sym(name).is_none()
+            && let Loc::Mem(idx) = loc
+        {
+            self.num_mem = self.num_mem.max(idx as usize);
+            self.add_sym(name, loc);
         }
     }
 
@@ -148,11 +148,11 @@ impl SymbolTable {
     }
 
     pub fn add_param_loc(&mut self, name: &str, loc: Loc) {
-        if self.find_sym(name).is_none() {
-            if let Loc::Param(idx) = loc {
-                self.num_param = self.num_param.max(idx as usize);
-                self.add_sym(name, loc);
-            }
+        if self.find_sym(name).is_none()
+            && let Loc::Param(idx) = loc
+        {
+            self.num_param = self.num_param.max(idx as usize);
+            self.add_sym(name, loc);
         }
     }
 

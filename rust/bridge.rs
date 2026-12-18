@@ -157,10 +157,10 @@ impl BridgeAllocator {
                 Instruction::Label { label } => {
                     labels.insert(label.clone());
                 }
-                Instruction::Branch { label } | Instruction::BranchIf { label, .. } => {
-                    if labels.contains(label) {
-                        return true;
-                    }
+                Instruction::Branch { label } | Instruction::BranchIf { label, .. }
+                    if labels.contains(label) =>
+                {
+                    return true;
                 }
                 _ => {}
             }

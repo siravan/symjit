@@ -74,9 +74,9 @@ fn compile_area_kernel(direct: bool) -> Result<Application> {
     // comparisons return bit masks; `and` with 1.0 turns them into 1.0 or 0.0
     let mut test = |ev: &mut Translator, op: &str, a: &Slot, b: &Slot| -> Result<Slot> {
         let mask = t.next();
-        ev.append_fun(&mask, op, &[a.clone(), b.clone()], true)?;
+        ev.append_fun(&mask, op, &[*a, *b], true)?;
         let flag = t.next();
-        ev.append_fun(&flag, "and", &[mask, one.clone()], true)?;
+        ev.append_fun(&flag, "and", &[mask, one], true)?;
         Ok(flag)
     };
 
@@ -89,7 +89,7 @@ fn compile_area_kernel(direct: bool) -> Result<Application> {
     let mut inside = Vec::new();
     for z in &corners {
         let r2 = Slot::Temp(1000 + inside.len());
-        ev.append_fun(&r2, "abs2", &[z.clone()], false)?;
+        ev.append_fun(&r2, "abs2", &[*z], false)?;
         inside.push(test(&mut ev, "leq", &r2, &one)?);
     }
     let n = Slot::Temp(1010);
@@ -113,14 +113,14 @@ fn compile_area_kernel(direct: bool) -> Result<Application> {
         Slot::Temp(1026),
         Slot::Temp(1027),
     );
-    ev.append_fun(&minus_x0, "neg", &[x0.clone()], true)?;
-    ev.append_fun(&minus_y0, "neg", &[y0.clone()], true)?;
-    ev.append_add(&w, &[x1.clone(), minus_x0], 0)?;
-    ev.append_add(&h, &[y1.clone(), minus_y0], 0)?;
+    ev.append_fun(&minus_x0, "neg", &[x0], true)?;
+    ev.append_fun(&minus_y0, "neg", &[y0], true)?;
+    ev.append_add(&w, &[x1, minus_x0], 0)?;
+    ev.append_add(&h, &[y1, minus_y0], 0)?;
 
     // the non-recursive result: area * n / 4
     let partial = Slot::Temp(1030);
-    ev.append_mul(&partial, &[w.clone(), h.clone(), n.clone(), quarter], 0)?;
+    ev.append_mul(&partial, &[w, h, n, quarter], 0)?;
 
     // recurse = (n != 4) and (n != 0 or crosses an axis) and (w > MIN_SIDE) and (h > MIN_SIDE)
     let (px, py) = (Slot::Temp(1031), Slot::Temp(1032));
@@ -153,13 +153,13 @@ fn compile_area_kernel(direct: bool) -> Result<Application> {
 
     // the midpoints of the sides and the center
     let mid = |ev: &mut Translator, a: &Slot, b: &Slot, dst: Slot| -> Result<Slot> {
-        ev.append_mul(&dst, &[a.clone(), half.clone()], 0)?;
+        ev.append_mul(&dst, &[*a, half], 0)?;
         let b_half = Slot::Temp(match &dst {
             Slot::Temp(i) => i + 100,
             _ => unreachable!(),
         });
-        ev.append_mul(&b_half, &[b.clone(), half.clone()], 0)?;
-        ev.append_add(&dst, &[dst.clone(), b_half], 0)?;
+        ev.append_mul(&b_half, &[*b, half], 0)?;
+        ev.append_add(&dst, &[dst, b_half], 0)?;
         Ok(dst)
     };
     let [bl, tl, tr, br] = corners;
@@ -170,9 +170,9 @@ fn compile_area_kernel(direct: bool) -> Result<Application> {
     let center = mid(&mut ev, &bl, &tr, Slot::Temp(2004))?;
 
     let quadrants = [
-        [bl, left.clone(), center.clone(), bottom.clone()],
-        [left, tl, top.clone(), center.clone()],
-        [center.clone(), top, tr, right.clone()],
+        [bl, left, center, bottom],
+        [left, tl, top, center],
+        [center, top, tr, right],
         [bottom, center, right, br],
     ];
     let mut parts = Vec::new();

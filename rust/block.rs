@@ -62,14 +62,11 @@ impl Block {
             .stmts
             .iter()
             .rposition(|s| !matches!(s, Statement::Label { .. }))
-        {
-            if let Statement::Branch { label: l } | Statement::BranchIf { label: l, .. } =
+            && let Statement::Branch { label: l } | Statement::BranchIf { label: l, .. } =
                 &self.stmts[k]
-            {
-                if l == label {
-                    self.stmts.remove(k);
-                }
-            }
+            && l == label
+        {
+            self.stmts.remove(k);
         }
 
         self.stmts.push(Statement::Label {
@@ -313,10 +310,10 @@ impl Block {
     fn break_call_unary(&mut self, op: Operation, arg: Node) -> Node {
         let n = (op.as_str().to_string(), arg.hashof());
 
-        if self.config.cse() {
-            if let Some(lhs) = self.calls.get(&n) {
-                return lhs.clone();
-            }
+        if self.config.cse()
+            && let Some(lhs) = self.calls.get(&n)
+        {
+            return lhs.clone();
         }
 
         let arg = self.create_unary(Operation::new("_call_"), arg);
@@ -360,10 +357,10 @@ impl Block {
         // and merged `f(x, x)` with `f(y, y)` half the time.)
         let n = (op.to_string(), Node::hash_call(&op, &left, &right));
 
-        if self.config.cse() {
-            if let Some(lhs) = self.calls.get(&n) {
-                return lhs.clone();
-            }
+        if self.config.cse()
+            && let Some(lhs) = self.calls.get(&n)
+        {
+            return lhs.clone();
         }
 
         // `left` and `right` are trimmed (`trim_binary`): each needs at most `count_scratch`

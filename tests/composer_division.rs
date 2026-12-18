@@ -107,6 +107,7 @@ fn division_instruction_round_trips_through_text_and_json() -> anyhow::Result<()
     Ok(())
 }
 
+#[test]
 #[ignore]
 fn select_instruction_accepts_both_wire_formats_without_inactive_nan_leaks() -> anyhow::Result<()> {
     let sources = [

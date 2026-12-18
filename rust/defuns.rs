@@ -362,7 +362,9 @@ mod tests {
                         })
                         .collect::<Vec<_>>();
                     let expected = args
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|p| p[0] * p[0] + Complex::new(2.0, -3.0) * p[1])
                         .collect::<Vec<_>>();
                     let mut result = vec![Complex::new(0.0, 0.0); rows];

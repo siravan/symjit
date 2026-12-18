@@ -34,7 +34,7 @@ fn compile_evaluators() -> Result<symjit::Application> {
     )?;
 
     outer.append_add(&Slot::Out(0), &[Slot::Temp(0), Slot::Param(1)], 0)?;
-    Ok(outer.compile()?)
+    outer.compile()
 }
 
 #[test]

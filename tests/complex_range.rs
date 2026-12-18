@@ -196,6 +196,7 @@ fn complex_range_calls_preserve_surrounding_expression_values() -> anyhow::Resul
     Ok(())
 }
 
+#[test]
 #[ignore]
 fn complex_division_preserves_range_without_reality_hints() -> anyhow::Result<()> {
     let minimum = f64::from_bits(1);

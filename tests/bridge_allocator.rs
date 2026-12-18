@@ -225,7 +225,7 @@ fn inputs(seed: u64) -> Vec<f64> {
     let mut rng = Rng(seed | 1);
     let mut x = Vec::new();
     for row in 0..ROWS {
-        x.push(((row + seed as usize) % 3 == 0) as u8 as f64);
+        x.push((row + seed as usize).is_multiple_of(3) as u8 as f64);
         for _ in 1..PARAMS {
             x.push(0.5 + rng.below(1000) as f64 / 1000.0);
         }

@@ -238,11 +238,11 @@ impl DirectTranslator {
     }
 
     fn mark_real(&mut self, slot: &Slot, is_real: bool) {
-        if let Slot::Param(idx) = slot {
-            if is_real {
-                self.reals
-                    .insert(Loc::Param((self.prog.config().sizeof() * idx) as u32));
-            }
+        if let Slot::Param(idx) = slot
+            && is_real
+        {
+            self.reals
+                .insert(Loc::Param((self.prog.config().sizeof() * idx) as u32));
         }
     }
 
@@ -466,19 +466,19 @@ impl Composer for DirectTranslator {
         // A jump to this label with only labels after it jumps to where it would go anyway:
         // remove it and its condition from the MIR, and write the labels again (see
         // `Block::add_label`)
-        if let Some(jump) = self.last_jump.take() {
-            if self.mir.code.ip == jump.end + jump.labels.len() {
-                if jump.target == id {
-                    self.mir.code.buf.truncate(jump.start.0);
-                    self.mir.code.ip = jump.start.1;
-                    for l in &jump.labels {
-                        self.mir.set_label(l);
-                    }
-                } else {
-                    let mut jump = jump;
-                    jump.labels.push(label.clone());
-                    self.last_jump = Some(jump);
+        if let Some(jump) = self.last_jump.take()
+            && self.mir.code.ip == jump.end + jump.labels.len()
+        {
+            if jump.target == id {
+                self.mir.code.buf.truncate(jump.start.0);
+                self.mir.code.ip = jump.start.1;
+                for l in &jump.labels {
+                    self.mir.set_label(l);
                 }
+            } else {
+                let mut jump = jump;
+                jump.labels.push(label.clone());
+                self.last_jump = Some(jump);
             }
         }
         self.mir.set_label(&label);

@@ -218,15 +218,15 @@ pub(crate) fn application_from_json(value: &Value, config: &Config) -> Result<Sa
         ));
     }
 
-    if let Some(pool) = value.get("pool").and_then(Value::as_str) {
-        if pool != "portable" {
-            return Err(anyhow!(
-                "the MIR of the {} pool (`dump(.., \"json-{}\")`) is for readers outside symjit; \
+    if let Some(pool) = value.get("pool").and_then(Value::as_str)
+        && pool != "portable"
+    {
+        return Err(anyhow!(
+            "the MIR of the {} pool (`dump(.., \"json-{}\")`) is for readers outside symjit; \
                  load the file of `dump(.., \"json\")`",
-                pool,
-                pool
-            ));
-        }
+            pool,
+            pool
+        ));
     }
 
     let prog = Program::load_json(field(value, "program")?, config, version)?;

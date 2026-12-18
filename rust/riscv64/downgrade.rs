@@ -96,7 +96,7 @@ pub fn rewrite_code(code: &[u8], end: usize, kernel: Kernel) -> Result<Vec<u8>> 
         return Err(anyhow!("riscv64 has only the scalar kernel"));
     }
 
-    if end % 4 != 0 {
+    if !end.is_multiple_of(4) {
         return Err(anyhow!("the code (0x{end:x} bytes) is not in 4-byte words"));
     }
 

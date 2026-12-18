@@ -463,12 +463,11 @@ fn pack_locs(amd: &mut Amd, locs: &[Loc]) {
         for i in 0..4 {
             let j = reg * 4 + i;
 
-            if j < locs.len() {
-                if let Loc::Stack(idx) = locs[j] {
+            if j < locs.len()
+                && let Loc::Stack(idx) = locs[j] {
                     assert!(idx < 65536);
                     a |= (idx as u64 & 0xffff) << (16 * i);
                 }
-            }
         }
 
         if a >> 32 == 0 {

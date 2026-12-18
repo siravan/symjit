@@ -56,7 +56,7 @@ fn compile_external_evaluators(direct: bool, complex: bool) -> Result<symjit::Ap
     )?;
 
     outer.append_add(&Slot::Out(0), &[Slot::Temp(0), Slot::Param(1)], 0)?;
-    Ok(outer.compile()?)
+    outer.compile()
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn test_external_evaluators_complex() -> Result<()> {
 
 #[test]
 fn test_external_evaluators_real_simd() -> Result<()> {
-    let args: Vec<f64> = (0..100).map(|x| f64::from(x)).collect();
+    let args: Vec<f64> = (0..100).map(f64::from).collect();
     let expected: Vec<f64> = (0..100)
         .step_by(2)
         .map(|x| f64::from(7 * x + x + 1))

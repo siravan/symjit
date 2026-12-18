@@ -150,10 +150,11 @@ fn decode_single(w: u32) -> Option<Ins> {
 /// a double register's single name: `d3` → `s3`, `v3.2d` → `v3.4s` (`v3.2s` for `faddp`'s
 /// source), `v3.d[1]` → `v3.s[1]`
 fn single_reg(s: &str, scalar_pair: bool) -> String {
-    if let Some(n) = s.strip_prefix('d') {
-        if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() {
-            return format!("s{n}");
-        }
+    if let Some(n) = s.strip_prefix('d')
+        && n.chars().all(|c| c.is_ascii_digit())
+        && !n.is_empty()
+    {
+        return format!("s{n}");
     }
     if let Some(r) = s.strip_suffix(".2d") {
         return format!("{r}.{}", if scalar_pair { "2s" } else { "4s" });
@@ -631,14 +632,13 @@ fn pieces(ins: &Ins, pc: usize, pair: Option<usize>) -> Vec<Piece> {
     }
 
     // `add xd, xn, #lo12` of a pair
-    if let (Some(target), "add") = (pair, ins.mnemonic.as_str()) {
-        if let Some(Piece::Text(last)) = out.last().cloned() {
-            if let Some(value) = last.strip_prefix('#').and_then(|s| s.parse::<i64>().ok()) {
-                out.pop();
-                out.push(Piece::Text("#".to_string()));
-                out.push(Piece::Lo12 { target, value });
-            }
-        }
+    if let (Some(target), "add") = (pair, ins.mnemonic.as_str())
+        && let Some(Piece::Text(last)) = out.last().cloned()
+        && let Some(value) = last.strip_prefix('#').and_then(|s| s.parse::<i64>().ok())
+    {
+        out.pop();
+        out.push(Piece::Text("#".to_string()));
+        out.push(Piece::Lo12 { target, value });
     }
 
     out
@@ -671,26 +671,29 @@ impl Decoder for ArmDecoder {
 
     fn decode(&self, code: &[u8]) -> Vec<Item> {
         let words: Vec<(usize, u32)> = code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(k, b)| (4 * k, u32::from_le_bytes(b.try_into().unwrap())))
+            .map(|(k, b)| (4 * k, u32::from_le_bytes(*b)))
             .collect();
         let decoded: Vec<Option<Ins>> = words.iter().map(|(_, w)| decode_word(*w)).collect();
 
         // the targets of adrp pairs, at both halves
         let mut pairs: Vec<Option<usize>> = vec![None; words.len()];
         for k in 0..words.len().saturating_sub(1) {
-            if let (Some(a), Some(b)) = (&decoded[k], &decoded[k + 1]) {
-                if let ("adrp", [Op::Text(r), Op::Page(rel)]) = (a.mnemonic.as_str(), &a.ops[..]) {
-                    let reg: Option<u32> = r.strip_prefix('x').and_then(|s| s.parse().ok());
-                    if let (Some(reg), Some((base, lo))) = (reg, pair_low(b)) {
-                        if reg == base && (0..4096).contains(&lo) {
-                            let pc = words[k].0;
-                            let target = ((pc & !0xfff) as i64 + rel + lo) as usize;
-                            pairs[k] = Some(target);
-                            pairs[k + 1] = Some(target);
-                        }
-                    }
+            if let (Some(a), Some(b)) = (&decoded[k], &decoded[k + 1])
+                && let ("adrp", [Op::Text(r), Op::Page(rel)]) = (a.mnemonic.as_str(), &a.ops[..])
+            {
+                let reg: Option<u32> = r.strip_prefix('x').and_then(|s| s.parse().ok());
+                if let (Some(reg), Some((base, lo))) = (reg, pair_low(b))
+                    && reg == base
+                    && (0..4096).contains(&lo)
+                {
+                    let pc = words[k].0;
+                    let target = ((pc & !0xfff) as i64 + rel + lo) as usize;
+                    pairs[k] = Some(target);
+                    pairs[k + 1] = Some(target);
                 }
             }
         }
@@ -714,10 +717,10 @@ impl Decoder for ArmDecoder {
                     if !is_adrp {
                         item.refers = pairs[k];
                     }
-                    if ins.mnemonic == "ldr" {
-                        if let [_, Op::Rel(rel)] = &ins.ops[..] {
-                            item.refers = Some((*pc as i64 + rel) as usize);
-                        }
+                    if ins.mnemonic == "ldr"
+                        && let [_, Op::Rel(rel)] = &ins.ops[..]
+                    {
+                        item.refers = Some((*pc as i64 + rel) as usize);
                     }
                     items.push(item);
                 }

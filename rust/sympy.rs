@@ -279,7 +279,7 @@ pub unsafe extern "C" fn load_json(text: *const c_char, df: *mut Defuns) -> *con
         match CStr::from_ptr(text).to_str() {
             Ok(text) => text,
             Err(err) => {
-                res.msg = error_message("JSON parse error", &err);
+                res.msg = error_message("JSON parse error", err);
                 return Box::into_raw(Box::new(res)) as *const _;
             }
         }

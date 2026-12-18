@@ -939,14 +939,14 @@ impl IndirectTranslator {
 
     fn check_outputs(&self) -> Result<()> {
         for (idx, s) in self.outs.iter() {
-            if let Slot::Static(s) = s {
-                if self.written_at.get(s).copied().unwrap_or(0) > 0 {
-                    return Err(anyhow!(
+            if let Slot::Static(s) = s
+                && self.written_at.get(s).copied().unwrap_or(0) > 0
+            {
+                return Err(anyhow!(
                         "Out({}) is last written in a branch: the indirect translator needs the \
                          values of an if/else merged by a join into the output (or use direct = true)",
                         idx
                     ));
-                }
             }
         }
         Ok(())
@@ -1269,10 +1269,10 @@ impl IndirectTranslator {
         let op = &self.config.composer_fun(op)?;
         let user = self.config.user_func(op).is_some();
 
-        if let Slot::Param(idx) = lhs {
-            if is_real {
-                self.reals.insert(Loc::Param(*idx as u32));
-            }
+        if let Slot::Param(idx) = lhs
+            && is_real
+        {
+            self.reals.insert(Loc::Param(*idx as u32));
         }
 
         let mut v: Vec<Node> = Vec::new();

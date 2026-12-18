@@ -98,30 +98,28 @@ impl Compactor {
                 | Instruction::IfElse { cond: loc, .. }
                 | Instruction::LoadMath { loc, .. }
                 | Instruction::LoadComplex { loc, .. } => {
-                    if let Loc::Stack(idx) = loc {
-                        if idx >= self.fixed {
-                            if let Some(x) = self.live.get_mut(&loc) {
-                                *x = ip;
-                            }
-                        }
+                    if let Loc::Stack(idx) = loc
+                        && idx >= self.fixed
+                        && let Some(x) = self.live.get_mut(&loc)
+                    {
+                        *x = ip;
                     }
                 }
                 Instruction::LoadArgs { locs, .. } => {
                     for loc in locs {
-                        if let Loc::Stack(idx) = loc {
-                            if idx >= self.fixed {
-                                if let Some(x) = self.live.get_mut(&loc) {
-                                    *x = ip + 1;
-                                }
-                            }
+                        if let Loc::Stack(idx) = loc
+                            && idx >= self.fixed
+                            && let Some(x) = self.live.get_mut(&loc)
+                        {
+                            *x = ip + 1;
                         }
                     }
                 }
                 Instruction::Save { loc, .. } | Instruction::SaveComplex { loc, .. } => {
-                    if let Loc::Stack(idx) = loc {
-                        if idx >= self.fixed {
-                            self.live.insert(loc, ip);
-                        }
+                    if let Loc::Stack(idx) = loc
+                        && idx >= self.fixed
+                    {
+                        self.live.insert(loc, ip);
                     }
                 }
                 _ => {}

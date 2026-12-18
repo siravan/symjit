@@ -631,11 +631,10 @@ pub fn listing(
                 (_, None) => format!("0x{:x}", t),
             };
             let label = by_offset.get(&t).and_then(|v| v.last());
-            if t >= code_end && label.map(|l| !is_address(l)).unwrap_or(false) {
-                if let Some(x) = double_at(code, t) {
+            if t >= code_end && label.map(|l| !is_address(l)).unwrap_or(false)
+                && let Some(x) = double_at(code, t) {
                     let _ = write!(c, " = {:?}", x);
                 }
-            }
             comment.push(c);
         }
         if let Some(note) = item.note.as_ref().filter(|_| !readable) {

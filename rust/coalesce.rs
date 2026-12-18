@@ -240,21 +240,19 @@ fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool], accumulators: bool
             }
             let (reads, writes) = uses(&code[j]);
             if (reads | writes) & bit(&x) != 0 {
-                if let Instruction::Mov { dst, s1 } = &code[j] {
-                    if *s1 == x
+                if let Instruction::Mov { dst, s1 } = &code[j]
+                    && *s1 == x
                         && *dst != x
                         && (is_gen(dst) || *dst == Reg::Ret)
                         && window & bit(dst) == 0
                     {
                         if live[j] & bit(&x) == 0 {
                             found = Some((j, *dst, Vec::new(), j));
-                        } else if accumulators && is_gen(&x) && is_gen(dst) {
-                            if let Some((reads, end)) = later_reads(code, dead, &live, j, x, *dst) {
+                        } else if accumulators && is_gen(&x) && is_gen(dst)
+                            && let Some((reads, end)) = later_reads(code, dead, &live, j, x, *dst) {
                                 found = Some((j, *dst, reads, end));
                             }
-                        }
                     }
-                }
                 break;
             }
             window |= reads | writes;
@@ -380,11 +378,9 @@ fn fold_negations(code: &mut [Instruction]) -> bool {
             dst,
             s1,
         } = &code[k]
-        {
-            if dst != s1 && is_gen(dst) && is_gen(s1) {
+            && dst != s1 && is_gen(dst) && is_gen(s1) {
                 negs.push((*dst, *s1));
             }
-        }
     }
     changed
 }
