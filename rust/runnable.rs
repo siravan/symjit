@@ -301,7 +301,7 @@ impl Application {
 
         let labels = generator.take_labels();
         let mut code = MachineCode::new(
-            arch,
+            Self::runnable_arch(prog.config(), arch),
             generator.bytes(),
             mem,
             false,
@@ -310,6 +310,16 @@ impl Application {
         );
         code.set_labels(labels);
         Ok(code)
+    }
+
+    /// the architecture `MachineCode` checks the host against: `arch`, unless the code needs CPU
+    /// features the host lacks (`Config::avx512`), then one no host matches (calling it is an error)
+    fn runnable_arch<'a>(config: &Config, arch: &'a str) -> &'a str {
+        if config.runs_on_host() {
+            arch
+        } else {
+            "x86_64-avx512"
+        }
     }
 
     fn compile_fast<G: Generator>(
@@ -329,8 +339,14 @@ impl Application {
         )?;
 
         let labels = generator.take_labels();
-        let mut code =
-            MachineCode::new(arch, generator.bytes(), mem, true, 1, prog.config().huge());
+        let mut code = MachineCode::new(
+            Self::runnable_arch(prog.config(), arch),
+            generator.bytes(),
+            mem,
+            true,
+            1,
+            prog.config().huge(),
+        );
         code.set_labels(labels);
         Ok(code)
     }

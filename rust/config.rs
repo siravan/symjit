@@ -57,6 +57,8 @@ pub const ULTRA: u32 = 0x8000_0000;
 pub const PROMOTE: u64 = 0x0000_0001;
 /// the `dag` register allocator (`crate::dag`) for `promote`'s register pass; implies `promote`
 pub const DAG: u64 = 0x0000_0002;
+/// x86-64 code for a CPU with AVX, FMA and AVX-512F, whatever the host's (see `Config::avx512`)
+pub const AVX512: u64 = 0x0000_0004;
 
 pub const SPILL_AREA: usize = 16;
 pub const ABI_AREA: usize = SPILL_AREA;
@@ -606,7 +608,7 @@ impl Config {
             || matches!(self.ty, CompilerType::RiscV)
     }
 
-    fn cpu_has_avx() -> bool {
+    fn host_has_avx() -> bool {
         // The AVX generators also emit FMA3 instructions (complex products, the
         // `fastmath` fusions), which some AVX CPUs (Intel Sandy and Ivy Bridge) lack.
         #[cfg(target_arch = "x86_64")]
@@ -615,15 +617,32 @@ impl Config {
         return false;
     }
 
-    fn cpu_has_avx512() -> bool {
+    fn host_has_avx512() -> bool {
         #[cfg(target_arch = "x86_64")]
         return is_x86_feature_detected!("avx512f");
         #[cfg(not(target_arch = "x86_64"))]
         return false;
     }
 
+    /// whether the target CPU has AVX and FMA: the host's, unless `avx512` says so
+    fn cpu_has_avx(&self) -> bool {
+        self.avx512() || Self::host_has_avx()
+    }
+
+    /// whether the target CPU has AVX-512F: the host's, unless `avx512` says so
+    fn cpu_has_avx512(&self) -> bool {
+        self.avx512() || Self::host_has_avx512()
+    }
+
+    /// Whether this host can run the configuration's x86-64 machine code: false for code made
+    /// with `avx512` on a CPU without AVX, FMA or AVX-512F (the code is made, but calling it is
+    /// an error, as for code of another architecture)
+    pub fn runs_on_host(&self) -> bool {
+        !(self.is_amd64() && self.avx512() && !(Self::host_has_avx() && Self::host_has_avx512()))
+    }
+
     pub fn has_avx(&self) -> bool {
-        self.is_amd64() && !matches!(self.ty, CompilerType::AmdSSE) && Self::cpu_has_avx()
+        self.is_amd64() && !matches!(self.ty, CompilerType::AmdSSE) && self.cpu_has_avx()
     }
 
     pub fn is_sse(&self) -> bool {
@@ -659,7 +678,7 @@ impl Config {
     }
 
     pub fn use_simd512(&self) -> bool {
-        self.test(ENABLE_SIMD512) && self.test(USE_SIMD) && Self::cpu_has_avx512()
+        self.test(ENABLE_SIMD512) && self.test(USE_SIMD) && self.cpu_has_avx512()
     }
 
     /// `promote`: whether some kernels get the wide MIR (`Builder::optimize_mir`), bridged with the
@@ -1135,6 +1154,21 @@ impl Config {
         self.test_ext(DAG)
     }
 
+    /// `avx512`: x86-64 machine code for a CPU with AVX, FMA and AVX-512F, without checking the
+    /// host's (`ty = "amd;avx512=true"`): to make AVX-512 kernels or their MIR (`json-wide`) on
+    /// another host. With `enable_simd512`, the SIMD kernel is the AVX-512 one. The code runs
+    /// only on a host with these features (`runs_on_host`).
+    pub fn avx512(&self) -> bool {
+        self.test_ext(AVX512)
+    }
+
+    /// Assumes a target CPU with AVX, FMA and AVX-512F (`avx512`).
+    pub fn set_avx512(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(AVX512, enabled);
+        }
+    }
+
     /// Enables the `dag` register allocator (`dag`).
     pub fn set_dag(&mut self, enabled: bool) {
         if !self.debug_lock() {
@@ -1371,6 +1405,9 @@ impl Config {
             }
             "dag" => {
                 self.set_dag(val.parse::<bool>()?);
+            }
+            "avx512" => {
+                self.set_avx512(val.parse::<bool>()?);
             }
             "huge" => {
                 self.set_huge(val.parse::<bool>()?);

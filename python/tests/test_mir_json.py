@@ -8,6 +8,7 @@ Run from the repository root with
 
 import json
 import os
+import platform
 import sys
 import tempfile
 import unittest
@@ -174,6 +175,23 @@ class TestWideJson(unittest.TestCase):
             self.assertTrue(symjit.disassembly(f, "bytecode-wide").startswith("#! bytecode (wide)"))
             with self.assertRaises(ValueError):
                 symjit.load_json(path)
+
+    def test_avx512_by_request(self):
+        # `ty="amd;avx512=true"`: the AVX-512 kernel's wide MIR (30 registers) on any host, the same
+        # as on an x86-64 host with AVX-512
+        f = compile_func(self.xs, self.eqs, ty="amd;avx512=true", enable_simd512=True, dag=True,
+                         use_threads=False)
+        _, wide = self.dumped(f, "json-wide")
+        self.assertEqual(wide["pool"], "wide")
+        self.assertGreaterEqual(self.max_gen(wide), 14)
+        self.assertLess(self.max_gen(wide), 30)
+        if platform.machine().lower() in ("x86_64", "amd64"):
+            g = compile_func(self.xs, self.eqs, enable_simd512=True, dag=True, use_threads=False)
+            try:
+                _, native = self.dumped(g, "json-wide")
+            except ValueError:
+                return  # a CPU without AVX-512: no native wide MIR to compare with
+            self.assertEqual(native["mir"], wide["mir"])
 
     def test_no_wide(self):
         f = compile_func(self.xs, self.eqs, ty="arm")

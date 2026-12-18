@@ -127,7 +127,8 @@ in the builder's `count_stack`, and the MIR complexified for a complex function;
 'bytecode-wide')` lists it. A function without one (no `promote`, or an AVX2 machine) has no
 `json-wide`. It is meant for tools outside symjit (e.g. fragments spliced into a kernel for that
 machine) and `load_json` refuses it. The MIR depends on the target: compile with `ty='arm'` for the
-AArch64 one on another host.
+AArch64 one on another host, and with `ty='amd;avx512=true'` (and `enable_simd512=True`) for the AVX-512
+one on a host without AVX-512.
 
 ```python
 f = compile_func([x, y], [x+y, x*y], dag=True, ty='arm')

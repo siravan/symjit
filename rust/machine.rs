@@ -64,7 +64,9 @@ impl<T: Clone + Default> MachineCode<T> {
 
         code.set_readable_and_executable().unwrap();
 
-        let f: CompiledFunc<T> = if valid {
+        let f: CompiledFunc<T> = if arch == "x86_64-avx512" {
+            Self::missing_features
+        } else if valid {
             unsafe {
                 std::mem::transmute::<*mut u8, fn(*const T, *const &mut [T], usize, *const T) -> i32>(
                     pages,
@@ -98,6 +100,12 @@ impl<T: Clone + Default> MachineCode<T> {
     /// the code starts. The offsets index `Compiled::dumps()` (the `dump(.., "scalar")` bytes).
     pub fn labels(&self) -> &[(usize, String)] {
         &self.labels
+    }
+
+    fn missing_features(_a: *const T, _b: *const &mut [T], _c: usize, _d: *const T) -> i32 {
+        panic!(
+            "the machine code needs AVX, FMA and AVX-512F (option `avx512`), which this CPU lacks"
+        );
     }
 
     fn invalid(_a: *const T, _b: *const &mut [T], _c: usize, _d: *const T) -> i32 {
