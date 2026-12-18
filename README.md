@@ -406,6 +406,8 @@ All `compile_*` functions accept an optional parameter `ty`, which defines the t
 * `native` (**default**): selects the correct instruction set based on the current processor.
 * `debug`: deprecated.
 
+Options may follow the type, as `ty="<type>;key=value;..."`. One of them, `avx512=true`, makes x86-64 code for a processor with AVX, FMA3 and AVX-512F without checking the host's (e.g. `ty="amd;avx512=true"` with `enable_simd512=True` gives the AVX-512 kernel on any machine). Such code runs only where the processor has these features: elsewhere calling it is an error, as for code of another architecture.
+
 Note that `ty='wasm'` is no longer supported in version 2. Also, as discussed above, `compile_*` functions accept a `backend` argument with possible values of `rust` and `python`.
 
 # Saving Models
