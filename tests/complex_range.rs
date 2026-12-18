@@ -3,6 +3,7 @@ mod common;
 use common::base_config;
 use symjit::{Compiler, Complex, Composer, Defuns, Expr, Slot, Translator};
 
+#[test]
 #[ignore]
 fn generated_complex_math_does_not_capture_user_callback_names() -> anyhow::Result<()> {
     for direct in [false, true] {
