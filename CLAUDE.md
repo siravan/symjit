@@ -37,7 +37,9 @@ Python package calls, `rust/sympy.rs`; without it the library has only the Rust 
 (links the C library's complex functions instead of num_complex's formulas), `disasm` (the
 disassembler, `rust/disasm/`: `Application::disassemble`, `dump(.., "asm-<kernel>" | "listing-<kernel>")`;
 enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds `tests/disasm.rs` and the
-decoder tables, regenerated from the encoding tests by `rust/disasm/gen_tests.py`).
+decoder tables, regenerated from the encoding tests by `rust/disasm/gen_tests.py`), `testing` (experiments only,
+never in a release or wheel: lifts the optimization passes' size guards, so far `dag::DAG_MAX`, to try them
+on larger programs).
 
 Integration tests take their options from `tests/symjit.toml` through `tests/common/mod.rs` `base_config()`
 (it sets `SYMJIT_TOML` once); every `Config` in `tests/` must come from it, so that a `symjit.toml` in the

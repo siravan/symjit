@@ -36,8 +36,13 @@ use super::serializer::MirWriter;
 use super::symbol::Loc;
 use super::utils::Reg;
 
-/// The largest program (MIR instructions) the pass takes
-pub const DAG_MAX: usize = 1 << 14;
+/// The largest program (MIR instructions) the pass takes; no limit with the cargo feature `testing`
+/// (for experiments on larger programs)
+pub const DAG_MAX: usize = if cfg!(feature = "testing") {
+    usize::MAX
+} else {
+    1 << 14
+};
 
 /// `promote`'s register pass over `mir` for the kernels of `pool`: the `dag` allocator if the
 /// option is set and it takes the program, the bridge allocator otherwise. Returns the stack
@@ -847,6 +852,17 @@ mod tests {
         let t = op(&mut d, BinOp::Plus, l[2], l[3]);
         op(&mut d, BinOp::Times, s, t);
         d
+    }
+
+    #[test]
+    fn size_guard() {
+        // lifted by the cargo feature `testing` only
+        let want = if cfg!(feature = "testing") {
+            usize::MAX
+        } else {
+            1 << 14
+        };
+        assert_eq!(DAG_MAX, want);
     }
 
     #[test]
