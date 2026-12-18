@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 
-use crate::bridge::{BridgeAllocator, Pool};
+use crate::bridge::Pool;
 
 use super::allocator::GreedyAllocator;
 use super::block::Block;
@@ -445,18 +445,19 @@ impl Builder {
         // the portable MIR every kernel shares and the one saved
         self.wide = None;
         if self.config.wants_wide_mir() {
-            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::Wide);
-            self.wide = Some(self.kernel_mir(mir, b)?);
+            self.wide = Some(self.kernel_mir(mir, Pool::Wide)?);
         }
 
         self.fast_complex = None;
         if self.config.wants_fast_complex_mir() {
-            let b = BridgeAllocator::with_pool(self.config.clone(), Pool::FastComplex);
-            self.fast_complex = Some(self.kernel_mir(mir, b)?);
+            self.fast_complex = Some(self.kernel_mir(mir, Pool::FastComplex)?);
         }
 
         if self.config.promote() {
-            BridgeAllocator::new(self.config.clone()).optimize(mir)?;
+            let need = crate::dag::allocate(&self.config, Pool::Portable, mir)?;
+            if need > self.stack_size() {
+                self.count_stack = Some(need);
+            }
         }
 
         if self.config.compact() {
@@ -469,15 +470,16 @@ impl Builder {
         Ok(())
     }
 
-    /// A kernel's own MIR: a copy of `mir` (after the greedy allocator) bridged by `bridge`, with
-    /// its stack
-    fn kernel_mir(&self, mir: &Mir, mut bridge: BridgeAllocator) -> Result<KernelMir> {
+    /// A kernel's own MIR: a copy of `mir` (after the greedy allocator) with the registers of
+    /// `pool` (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
+    fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<KernelMir> {
         let mut m = mir.clone();
-        bridge.optimize(&mut m)?;
+        let need = crate::dag::allocate(&self.config, pool, &mut m)?;
         let count_stack = if self.config.compact() {
             Compactor::new(self.config.clone()).compact(&mut m).ok()
         } else {
-            None
+            // explicit, so that `dump(.., "json-wide")` records the stack the kernel has
+            Some(self.stack_size().max(need))
         };
         m.add_consts(&self.consts);
         m.populate_labels();

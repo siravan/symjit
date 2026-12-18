@@ -64,6 +64,7 @@ def compile_func(
     coroutines: bool=False,
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -106,6 +107,8 @@ def compile_func(
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
+    dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
+        for small straight-line programs; others get the default one. Implies `promote`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -150,6 +153,7 @@ def compile_func(
             coroutines=coroutines,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -202,6 +206,7 @@ def compile_ode(
     coroutines: bool=False,
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -232,6 +237,8 @@ def compile_ode(
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
+    dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
+        for small straight-line programs; others get the default one. Implies `promote`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -280,6 +287,7 @@ def compile_ode(
             dtype=dtype,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -317,6 +325,7 @@ def compile_jac(
     dtype: str="float64",
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -345,6 +354,8 @@ def compile_jac(
         fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
         promote (default `False`): register promotion: move stack slots and inputs read more than once to free
             registers (`opt_level=3` implies it). The saved code stays portable between machines.
+        dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
+            for small straight-line programs; others get the default one. Implies `promote`.
         parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
         stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
         ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -379,6 +390,7 @@ def compile_jac(
             dtype=dtype,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -428,6 +440,7 @@ def compile_json(
     dtype: str="float64",
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -458,6 +471,7 @@ def compile_json(
             dtype=dtype,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -498,6 +512,7 @@ def compile_evaluator(
     simd_branch: bool=False,
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     direct: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -532,6 +547,8 @@ def compile_evaluator(
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
+    dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
+        for small straight-line programs; others get the default one. Implies `promote`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -584,6 +601,7 @@ def compile_evaluator(
             simd_branch=simd_branch,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -612,6 +630,7 @@ def compile_evaluator(
             simd_branch=simd_branch,
             fast_complex=fast_complex,
             promote=promote,
+            dag=dag,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -653,6 +672,7 @@ def compile_composer(
     simd_branch: bool=True,
     fast_complex: bool=True,
     promote: bool=False,
+    dag: bool=False,
     direct: bool=True,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -687,6 +707,8 @@ def compile_composer(
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
+    dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
+        for small straight-line programs; others get the default one. Implies `promote`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -738,6 +760,7 @@ def compile_composer(
         simd_branch=simd_branch,
         fast_complex=fast_complex,
         promote=promote,
+        dag=dag,
         direct=direct,
         huge=huge,
         parallel_mul=parallel_mul,

@@ -11,7 +11,7 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
-use super::bridge::{BridgeAllocator, Pool};
+use super::bridge::Pool;
 use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
@@ -832,15 +832,50 @@ impl Application {
 
     /// this application as JSON (mir/json.rs) with `mir` as its MIR, in the file `name`
     fn save_mir_json(&self, name: &str, mir: &Mir) -> bool {
+        Self::write_mir_json(name, &self.prog, self.prepared_mask(), mir, &self.reals, None)
+    }
+
+    /// The wide MIR (`Builder::wide`: `promote` or `dag` with the registers of the AVX-512 kernel on
+    /// x86-64, of every kernel but the fast one on AArch64 and RISC-V) as a "symjit-application"
+    /// file: `builder.count_stack` is the wide MIR's own stack, `pool` is "wide", `mir.complexified`
+    /// is set for a complex application (the wide MIR is complexified as the kernels take it). For
+    /// readers outside symjit (e.g. fragments spliced into a kernel for a machine with 30 registers);
+    /// `from_json` refuses it.
+    fn save_wide_json(&self, name: &str) -> bool {
+        let Some(k) = &self.wide else {
+            eprintln!(
+                "json-wide: the application has no wide MIR (it needs `promote` or `dag`, and \
+                 AVX-512 (`enable_simd512`) on x86-64, or AArch64 or RISC-V)"
+            );
+            return false;
+        };
+        let mut prog = self.prog.clone();
+        prog.builder.count_stack = k.count_stack;
+        Self::write_mir_json(name, &prog, self.prepared_mask(), &k.mir, &self.reals, Some("wide"))
+    }
+
+    fn write_mir_json(
+        name: &str,
+        prog: &Program,
+        mask: usize,
+        mir: &Mir,
+        reals: &HashSet<Loc>,
+        pool: Option<&str>,
+    ) -> bool {
         let text = mir::json::application_to_json(
-            &self.prog,
-            self.prepared_mask(),
+            prog,
+            mask,
             mir,
-            &self.reals,
+            reals,
             Self::PRODUCER,
-            &Self::call_table(&self.prog),
+            &Self::call_table(prog),
         )
-        .and_then(|value| Ok(serde_json::to_string(&value)?));
+        .and_then(|mut value| {
+            if let Some(pool) = pool {
+                value["pool"] = pool.into();
+            }
+            Ok(serde_json::to_string(&value)?)
+        });
         match text {
             Ok(text) => std::fs::write(name, text).is_ok(),
             Err(_) => false,
@@ -884,6 +919,15 @@ impl Application {
                 self.bytecode.dump(name);
                 true
             }
+            "bytecode-wide" => match &self.wide {
+                // the wide MIR (`save_wide_json`) as `bytecode` lists the MIR
+                Some(k) => std::fs::write(name, format!("#! bytecode (wide)\n{:?}", k.mir)).is_ok(),
+                None => {
+                    eprintln!("bytecode-wide: the application has no wide MIR");
+                    false
+                }
+            },
+            "json-wide" => self.save_wide_json(name),
             "stats" => {
                 let size = if let Some(f) = &self.compiled {
                     f.as_machine().unwrap().size
@@ -1248,7 +1292,8 @@ impl Application {
             "json-complex" => mir,
             _ => {
                 return Err(anyhow!(
-                    "`what` is \"json\" or \"json-complex\", not {:?}",
+                    "`what` is \"json\" or \"json-complex\", not {:?} (\"json-wide\" is \
+                     made by compiling: `dump` of the loaded application)",
                     what
                 ))
             }
@@ -1323,10 +1368,10 @@ impl Application {
         for (wanted, pool) in pools {
             if wanted {
                 let mut m = mir.clone();
-                BridgeAllocator::with_pool(prog.config().clone(), pool).optimize(&mut m)?;
+                let need = crate::dag::allocate(prog.config(), pool, &mut m)?;
                 let k = Some(KernelMir {
                     mir: m,
-                    count_stack: prog.builder.count_stack,
+                    count_stack: Some(prog.builder.stack_size().max(need)),
                 });
                 match pool {
                     Pool::Wide => prog.builder.wide = k,
@@ -1335,7 +1380,10 @@ impl Application {
             }
         }
         if prog.config().promote() {
-            BridgeAllocator::new(prog.config().clone()).optimize(&mut mir)?;
+            let need = crate::dag::allocate(prog.config(), Pool::Portable, &mut mir)?;
+            if need > prog.builder.stack_size() {
+                prog.builder.count_stack = Some(need);
+            }
         }
 
         let mut app = Application::with_mir(prog, reals, mir)?;

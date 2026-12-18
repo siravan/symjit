@@ -119,6 +119,21 @@ table; `prepared` the kernels to prepare on loading; `mir` the instructions (`co
 (`consts`) and the labels; `reals` the real locations of a complex function. Every constant is its bit
 pattern, `"0x"` and 16 hex digits. The fields are described at the top of `rust/mir/json.rs`.
 
+With `promote=True` or `dag=True`, the kernels with more registers (the AVX-512 kernel on x86-64,
+`enable_simd512=True`; the scalar and SIMD kernels on AArch64 and RISC-V) are compiled from a MIR of
+their own, the wide MIR; `json` and `bytecode` hold the 14-register MIR the other kernels take.
+`what='json-wide'` writes the wide MIR in the same format, with `"pool": "wide"`, the wide MIR's stack
+in the builder's `count_stack`, and the MIR complexified for a complex function; `disassemble(f,
+'bytecode-wide')` lists it. A function without one (no `promote`, or an AVX2 machine) has no
+`json-wide`. It is meant for tools outside symjit (e.g. fragments spliced into a kernel for that
+machine) and `load_json` refuses it. The MIR depends on the target: compile with `ty='arm'` for the
+AArch64 one on another host.
+
+```python
+f = compile_func([x, y], [x+y, x*y], dag=True, ty='arm')
+f.dump('f-arm.json', what='json-wide')
+```
+
 `symjit.load_json(src)` loads a function back from its JSON: the file `dump(path, what='json')`
 writes, or the text `mir_json(sjb, what='json')` returns (`src` is a file name, or the text itself). It
 takes `eqs` and `defuns` as `load_func` does and compiles the function the same way. The JSON of a

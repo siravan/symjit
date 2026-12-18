@@ -58,6 +58,8 @@ OPTIONS = [
     dict(opt_level=2, compress=True),
     dict(opt_level=2, compact=False),
     dict(opt_level=2, use_threads=False),
+    dict(opt_level=2, dag=True, enable_simd512=True),
+    dict(opt_level=0, dag=True, fastmath=False),
 ]
 
 COMPLEX_OPTIONS = [

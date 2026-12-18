@@ -1,4 +1,4 @@
-"""Unit tests for the MIR as JSON: `dump(path, what="json" | "json-complex")` and `symjit.mir_json`,
+"""Unit tests for the MIR as JSON: `dump(path, what="json" | "json-complex" | "json-wide")` and `symjit.mir_json`,
 which reads a saved function (.sjb) without compiling it.
 
 Run from the repository root with
@@ -121,6 +121,66 @@ class TestLoadJson(unittest.TestCase):
                 symjit.load_json(src)
         with self.assertRaises(FileNotFoundError):
             symjit.load_json(self.path("missing.json"))
+
+
+class TestWideJson(unittest.TestCase):
+    """`dump(path, what="json-wide")`: the wide MIR of `promote` / `dag` (the AVX-512 kernel's on
+    x86-64, `ty="arm"` for AArch64's on any host)"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.xs = symbols("x0:12")
+        xs = self.xs
+        # more live values than the 14 portable registers hold
+        self.eqs = [sum(xs[i] * xs[(i * j + 1) % 12] - xs[j] for i in range(12)) for j in range(12)]
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def dumped(self, f, what):
+        path = os.path.join(self.dir.name, what + ".json")
+        f.dump(path, what=what)
+        with open(path) as fd:
+            return path, json.load(fd)
+
+    @staticmethod
+    def max_gen(app):
+        gens = []
+
+        def walk(v):
+            if isinstance(v, dict):
+                if isinstance(v.get("Gen"), int):
+                    gens.append(v["Gen"])
+                for w in v.values():
+                    walk(w)
+            elif isinstance(v, list):
+                for w in v:
+                    walk(w)
+
+        walk(app["mir"]["code"])
+        return max(gens)
+
+    def test_wide(self):
+        for opts in (dict(dag=True), dict(promote=True)):
+            f = compile_func(self.xs, self.eqs, ty="arm", **opts)
+            path, wide = self.dumped(f, "json-wide")
+            _, portable = self.dumped(f, "json")
+            self.assertEqual(wide["pool"], "wide")
+            self.assertNotIn("pool", portable)
+            self.assertLess(self.max_gen(portable), 14)
+            self.assertGreaterEqual(self.max_gen(wide), 14)
+            self.assertLess(self.max_gen(wide), 27)
+            self.assertGreaterEqual(wide["program"]["builder"]["count_stack"], 80)
+            self.assertTrue(symjit.disassembly(f, "bytecode-wide").startswith("#! bytecode (wide)"))
+            with self.assertRaises(ValueError):
+                symjit.load_json(path)
+
+    def test_no_wide(self):
+        f = compile_func(self.xs, self.eqs, ty="arm")
+        with self.assertRaises(ValueError):
+            self.dumped(f, "json-wide")
+        with self.assertRaises(ValueError):
+            symjit.disassembly(f, "bytecode-wide")
 
 
 if __name__ == "__main__":
