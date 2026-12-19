@@ -90,7 +90,15 @@ needed to find a process-aborting panic), `test_composer_fuzz.py` (the `Composer
 interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` (ulp errors against mpmath),
 `test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
-`<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped).
+`<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped),
+`test_properties.py` (every execution path and option gives the bytecode interpreter's bits with
+`fastmath=False`; identities in ulps), `test_emulated.py` (opt-in, `SYMJIT_EMULATED=1`: cross-compiles the
+library for aarch64 and riscv64, into `$CARGO_TARGET_DIR` if set, and runs ~180 models through
+`emulated_driver.c`, the C interface as `engine.py` calls it, under qemu-user (ARM64 on `max` and on
+`cortex-a57`, without FCMA), against this machine's bytecode interpreter; the model, type and option word
+are recorded from the package's own `compile`/`translate` calls; needs the cross tools listed above).
+qemu does not catch everything (the aarch64 instruction-cache bug of PR #43 passed under it): test on
+the real machines before a release.
 
 Config defaults come from `Config::default()` in `rust/config.rs`, overridden by a `symjit.toml` in the working
 directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_simd`, `enable_simd512`, `cse`,
