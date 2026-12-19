@@ -637,9 +637,11 @@ impl Config {
         return false;
     }
 
-    /// whether the target CPU has AVX and FMA: the host's, unless `avx512` says so
+    /// whether the target CPU has AVX and FMA: the host's, unless `avx512` says so; on a host
+    /// that is not x86-64 the code cannot run here, so it is made for symjit's x86-64 baseline,
+    /// x86-64-v3 (AVX2, FMA): `amd-sse` still makes SSE code
     fn cpu_has_avx(&self) -> bool {
-        self.avx512() || Self::host_has_avx()
+        self.avx512() || !cfg!(target_arch = "x86_64") || Self::host_has_avx()
     }
 
     /// whether the target CPU has AVX-512F: the host's, unless `avx512` says so

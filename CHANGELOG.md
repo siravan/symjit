@@ -1,182 +1,45 @@
 # Version 2.31.0
 
-* `promote` (opt_ext 0x1; `promote=True` in Python, `promote` in `symjit.toml` and the JSON options,
-  `;promote=true` in `ty`): register promotion by a bridge allocator (`rust/bridge.rs`,
-  `BridgeAllocator`) after the greedy one, at any `opt_level`; `opt_level` 3 implies it. It moves stack
-  slots into the registers a kernel has free, then coalesces copies (`rust/coalesce.rs`: copy
-  coalescing, negation folding, accumulator renaming). It also runs on loaded MIR (`load_json`, `.sjb`),
-  so that kernels assembled from compiled fragments get it as compiled code does. The MIR every kernel
-  shares (saved, interpreted) is sized for 16 registers on every target; kernels with more registers
-  are compiled from copies bridged with theirs, made again on load: the wide MIR (x86-64 the AVX-512
-  kernel, 30 registers; AArch64 and RISC-V every kernel, 27) and, at `opt_level` 3, the fast-complex
-  scalar kernel's (x86-64 12, AArch64 27 complex registers). Real x86-64 kernels are unchanged at
-  `opt_level` 2; large fast-complex kernels have about half the memory moves.
-* `dag` (opt_ext 0x2, implies `promote`; `dag=True`): pacrunner's hand compiler as a register
-  allocator (`rust/dag.rs`) for straight-line real programs: the program becomes a DAG of values
-  (shared subexpressions, negations folded where IEEE gives the same bits, values no output needs
-  dropped), scheduled both in Sethi-Ullman post-order and in program order (the shorter code is kept)
-  and allocated by next use (Belady). Programs it cannot take (complex, compress mode, calls,
-  branches, more than 16384 MIR instructions) go to the bridge allocator. On `examples/composer/dag.py`
-  kernels it removes nearly all spills; pacrunner's SIMD fragments are now made with it (handgen
-  retired).
-* `avx512` (opt_ext 0x4; `ty="amd;avx512=true"`): x86-64 code for a CPU with AVX, FMA and AVX-512F
-  on any host, so the AVX-512 kernel and its wide MIR can be made anywhere. The code runs only where
-  the CPU has the features (`Config::runs_on_host`); elsewhere calling it panics with a message.
-* `dump(path, "json-wide")` and `dump(.., "bytecode-wide")` / `disassemble(f, "bytecode-wide")`: the
-  wide MIR of `promote`/`dag` (a "symjit-application" file with `"pool": "wide"`; `from_json` refuses
-  it).
-* Registers per generator (`Config::addressable_gens`): each generator refuses MIR registers it cannot
-  encode (a loaded `Gen(17)` was encoded as xmm3 by the VEX generators); loading accepts what some
-  generator encodes (AArch64/RISC-V up to `Gen(26)`).
-* Fixes: `exec_vectorized` of Symbolica-convention applications (the default) passed a null memory
-  pointer for row 0 (a segfault when a SIMD kernel existed) and the wrong layout for the other rows;
-  the MIR peephole `fuse_save3` stored twice when its call-return rule did not match (harmless; none
-  remain); ARM SIMD kernels pad to 16 bytes before `@data`.
-* Cleanup with `cargo clippy` (Rust 1.99): nested `if`/`if let` collapsed into let chains, which need
-  Rust 1.88 (`rust-version = "1.88"` in `Cargo.toml`; 2.30 needed 1.85), and smaller fixes; two
-  `#[ignore]`d functions in `tests/` became ignored tests (they had no `#[test]`). No change to the code
-  generated.
+* `promote` and `dag` options added.
+* A register verifier is implemented to test the correctness of the generated kernels.
+* Exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`) added to facilitate implementing
+  inlined SIMD math operations.
+* Compiling and loading MIR in one place (`Builder::prepare_kernel_mirs`).
+* A `testing` cargo feature for experiments only.
+* Cleanup with `cargo clippy` (Rust 1.99): mainly collapsing nested `if`/`if let`.
 
 # Version 2.30.0
 
-* A disassembler for symjit's machine code (`rust/disasm/`, cargo feature `disasm`, on in the PyPI
-  wheels; it was symjit-utils' `sjb2asm`): `Application::disassemble(kernel, &DisassemblerOptions)` and
-  `dump(name, "asm-<kernel>[;options]" | "listing-<kernel>[;options]")` (kernel `scalar`, `simd` or
-  `fast`) give a kernel of x86-64, AArch64 or RISC-V as assembler input that GNU `as` assembles back to
-  the same bytes, or as a listing with offsets and bytes; labels, label references and constants are
-  named. `DisassemblerOptions` (builder methods, or `parse("asm;body;data=0")`): `asm`; `body`, only the
-  code between the prologue and the epilogue (an error if it jumps outside itself); `code`/`data`, the
-  code or the data area alone; `exact` (off: no `{load}`/`{disp8}`/`.insn`, for code whose operands are
-  rewritten); `comments`; `code_prefix`/`data_prefix`, the labels' prefixes. In Python, `disassemble(f,
-  kernel, asm=False, body=False, ...)` and `disassembly(...)` take the same options and use symjit's
-  disassembler alone: objdump and capstone are no longer used, and the `tool` and `show_data` arguments
-  are gone. The generators label the body: `MachineCode::labels` has `@body` and `@body_end` (no bytes;
-  the code is unchanged). `docs/INSPECTION.md` describes the listing. The decoders' tests are generated
-  from the encoders' (`rust/disasm/gen_tests.py`); `tests/disasm.rs` assembles the listings of 34
-  kernels back to their bytes. Without the feature symjit is unchanged (the decoders only read finished
-  code); with it the Linux x86-64 library grows by about 160 kB (2.70 → 2.85 MB stripped).
-* The f32 kernels in the disassembler: `disassemble("scalar-f32" | "simd-f32", ..)` and
-  `dump(.., "asm-simd-f32")` (Python: `disassemble(f, "simd-f32")`) list the f32 twin that
-  `downgrade_f32` makes, with the f64 kernel's labels and the constants as floats; the AArch64 and
-  RISC-V decoders read the single-precision forms. `downgrade_f32` rewrites the application's
-  machine code by the application's architecture, not the host's (`ty = "arm"` on x86-64). The x86-64
-  decoder reads the AVX-512 single-precision forms `downgrade_f32` writes (`vpmovd2m`, `vpmovm2d`,
-  `vrndscaleps`, `vrndscaless`; an AVX-512 f32 kernel with an `ifelse` could not be listed before); its
-  tests include the f32 side of every pair in `rust/amd/downgrade.rs`.
-* Rust edition 2024 (building symjit needs Rust 1.85 or newer): the C interface's functions are
-  `#[unsafe(no_mangle)]`, `extern` blocks `unsafe extern`, and the unsafe operations in `unsafe fn`s
-  (the trampolines of user functions in `rust/defuns.rs`) have their own `unsafe` blocks. `rustfmt.toml`
-  keeps the 2021 formatting style. The code is otherwise unchanged.
-* The cargo feature `selinux-fix` is removed (memmap2's anonymous maps instead of the page allocator,
-  from Cranelift's `memory.rs`): it was never enabled and had not built for a long time.
+* A disassembler for symjit's machine code (`rust/disasm/`) implemented..
+* The f32 kernels in the disassembler.
+* Rust edition 2024 (building symjit needs Rust 1.85 or newer).
+* The cargo feature `selinux-fix` is removed.
 
 # Version 2.29.7
 
-* Complex `expm1` and `log1p` (`cplx_expm1`, `cplx_log1p`): a complex program calling them failed to
-  compile ("op_code cplx_expm1 is not found"). They are accurate for small |z| (re expm1 =
-  expm1(x) cos y - 2 sin²(y/2); re log1p = log1p(x (2 + x) + y²) / 2), within 2·2^-52 of mpmath in
-  `python/tests/test_complex_expm1_log1p.py`. `docs/FUNCTIONS.md` lists the functions that stay real only.
+* Complex `expm1` and `log1p` added.
 
 # Version 2.29.6
 
-* New example `examples/ionic/ionic.py` (in `legacy.sh`, real and complex): three cardiac cell models of
-  the ion project (8, 17 and 48 states), saved as `.sjb` and JSON, loaded and checked on their
-  validation points against an independent reference.
-* `python/tests/test_legacy.py` runs the examples with UTF-8 output: on Windows before Python 3.15 an
-  example printing non-ASCII text (`run_mre_gl15.py`'s μ) failed with a `UnicodeEncodeError`, which
-  stopped 2.29.5's wheels from reaching PyPI.
+* New example `examples/ionic/ionic.py` (in `legacy.sh`).
 
 # Version 2.29.5
 
-* `Composer` constants of any magnitude: a constant was written as its exact fraction and read in i128,
-  which wrapped around outside about 1e-20 .. 1e38 (1e-28 became inf, 3e38 a wrong number), and NaN
-  or ±inf raised a `ValueError`. Such constants are now written in float notation, which the parser
-  reads (`1e-28`, `1e999` for inf, `nan`); a fraction whose parts overflow i128 (e.g. a large Symbolica
-  rational) is read as the quotient of its correctly rounded parts instead of wrapping around.
-* Common-subexpression elimination (`cse`, on by default and in Symbolica) merged two-argument calls
-  (`power`, `atan2`, ...) with swapped or equal arguments: `f(y, x)` could return `f(x, y)` and
-  `f(y, y)` return `f(x, x)`, depending on the variables' names (`[x^b, b^x, x^x, b^b]` at (2, 3) gave
-  `[8, 8, 4, 4]`). The call cache's key combined the argument hashes as `h(l) ^ (h(r) + 1)`; a call is
-  not commutative, and its key now hashes the arguments in order (`Node::hash_call`).
-* User functions shadow the built-in functions of the same name (`erf`, `gamma`, `tan`, `power`, ...):
-  a call reaches the user's function through every route (`Composer::append_fun`,
-  `append_external_fun`, Symbolica's `fun` and `external_fun`, symjit's own `power` and `cbrt`
-  rewrites). Before, the built-in function was compiled instead, a sliced function under a built-in
-  name was called with the wrong arguments, and `add_sliced_func` refused the name ("cannot redefine
-  function"). Operators (`abs`, `floor`, `min`, ...) cannot be redefined: `add_sliced_func` refuses their
-  names, and calling a user function named like one is an error.
-* A plain user function (`add_unary`, `add_binary`) called through the `Composer` under a name that is
-  not a built-in function (nor `composer_*`) received the call's number and argument count instead of
-  its arguments.
-* `log` through the Rust `Composer` (`append_fun`, `append_external_fun`) is the natural logarithm in
-  real programs too, as in complex ones and in Symbolica's instruction text (it was the decimal one in
-  real programs); `log10` is the decimal logarithm (new, also complex). In SymPy and CellML models a real `log` stays decimal.
-  Python's `Composer.log10` and `Expr::log10` use `log10`: `Composer.log10` returned the natural
-  logarithm, and a complex `Expr::log10` too.
-* Symbolica's instruction text: unquoted names may contain underscores (`my_fun`).
-* Saved applications (`.sjb` version 5, "symjit-application" JSON format 2) record the library that
-  wrote them (`Application::PRODUCER`, e.g. `symjit 2.29.5`; the WebAssembly library writes
-  `symjit-wasm ...`) and the kind of every function they call (`builtin`, `unary`, `binary`, `sliced`,
-  `applet`, ...). `Application::load` and `from_json` check the calls against the configuration's
-  functions: a function that is not defined, or defined as another kind (a sliced function takes its
-  arguments in memory, a plain one in registers), or a user function where the program was compiled
-  with symjit's own, is an error naming the function and the library that wrote the file. Before, such
-  a file loaded and computed wrong values (e.g. a native save calling Symbolica's functions, loaded by
-  the WebAssembly library), and an undefined function panicked. Version 4 files are checked for
-  undefined functions; a version above 5 is refused ("written by a newer symjit"; before, any version
-  from 3 was read). `Application::sjb_producer` reads a file's version and producer.
-* `Config::opt_ext`: a second option bitmap of 64 bits, for options to come (the 32 bits of `opt` are
-  all used; none is defined yet). Saved in `.sjb` files from version 5 and as `opt_ext` in the JSON
-  and TOML options (written when not 0); older files load with 0.
-* Symbolica's instruction text (`Compiler::translate`): truncated text is an error instead of a panic
-  ("unexpected EOF", `Option::unwrap`); a constant that is not a number (e.g. quoted, `'1'`) is an
-  error instead of being skipped, which shifted the constants after it; an empty constant list no
-  longer holds a constant 0; a constant index past the constants (both translators) is an error
-  instead of a panic. `num_params` (`set_num_params`, Python's `compile_evaluator(.., num_params=1)`)
-  stays the least number of parameters: a program using more compiles, with room for all of them.
-* `ty = "bytecode"`: `evaluate`, `evaluate_single` and `evaluate_matrix` (Symbolica evaluators,
-  `compile_evaluator` and `compile_composer` in Python) run the interpreter; before, they ran machine
-  code only and left the outputs as they were (zeros in Python). The interpreter runs recursive
-  functions (`add_self`; before: a panic), up to `MAX_RECURSION` (1024) calls deep, and applets; a
-  program it cannot run (compressed, an undefined function, too deep) gives NaN (`interpret`,
-  `evaluate`) or an error (`Application::try_interpret`, new) instead of a panic.
-* `Config::set_defuns` a second time adds the functions (a name defined again replaces the earlier
-  function) instead of panicking. A cloned `Defuns` no longer frees its sliced functions' closures
-  twice (`Defuns::boxes` holds `Arc<RawBox>`).
-* The real `arg` is the phase of a real number, 0 or π (`atan2(0, x)`; NaN for NaN), instead of always 0.
-* A configuration passed by the caller is the only one in effect: symjit's empty MIRs and builders,
-  version-3 loads and the C interface's loads take `Config::builtin()` (new: the built-in defaults)
-  instead of `Config::default()`, which reads `$SYMJIT_TOML` or `./symjit.toml` (every `Composer`
-  compile read it, and could print a warning). `Config::default()` still reads the file, and warns
-  about an unreadable one once.
-* `Application::load` (and `load_json`, `from_json`, `read_sjb`) checks what it loads instead of
-  trusting it: a corrupt or hand-made file is an error. Before, of 600 randomly corrupted files 60
-  panicked (an undefined label or function, a static register, ...) and 40 aborted the process
-  (a corrupt count allocated tens of gigabytes), and an undecodable MIR instruction silently cut the
-  program short. `.sjb` version 5 files hold the length of their body and end with an FNV-1a checksum,
-  checked before anything is parsed. The MIR is decoded strictly, and `Mir::validate` checks it
-  against its program before compiling: registers, locations inside the memory, stack and
-  parameters, constants, labels (defined once, not one of the generators'), functions and
-  subroutines, argument counts; `Config::check_loaded` bounds the loaded stack limit and argument
-  count. A JSON MIR the binary MIR cannot hold exactly (e.g. `Gen(64)`) is an error. Registers are
-  checked against what the generators address (x86-64 up to xmm31, ARM64 and RISC-V 32), not
-  symjit's allocator: hand-made MIR such as pacrunner's AVX-512 kernels uses more.
-* ARM64 code generation: a pair of values at an odd slot (paired `ldp`/`stp` loads and stores) and
-  a stack frame of 16 MB or more no longer panic (two single instructions; several `sub`s).
-* The bytecode interpreter has every register the MIR can encode (`Gen(0)` to `Gen(63)`); it had
-  16, and a program using more (hand-made MIR) panicked.
+* `Composer` constants of any magnitude.
+* Common-subexpression elimination bug fixed (hash-clash).
+* User functions shadow the built-in functions of the same name.
+* Redefining the meaning of `log`. It is now the natural logarithm in real programs for 
+  `Composer` programs.
+* Bump to `.sjb` version 5 and "symjit-application" JSON format 2.
+* `Config::opt_ext` added for space for 64 new bit options.
+* `ty = "bytecode" runs the interpreter.
+* The bytecode interpreter has every register the MIR can encode.
 * Huge code pages (`huge`): when the kernel cannot provide them, the code goes to standard pages
   instead of panicking.
 
 # Version 2.29.4
 
-* The indirect translator (`direct = false`, the default of `compile_evaluator`) trims the arguments of
-  calls through memory (sliced user functions), branch conditions and the operand pair of two-argument
-  calls (`powf`): long sums there were refused ("the expression is too large (not enough scratch
-  registers)"), and a function call in them was refused ("unary operator ... is not recognized") (#47).
-* The indirect translator refuses a program that writes a slot in both branches of an if/else and reads
-  it after them without a `join` (or an output written so), which compiled and returned wrong values;
-  the direct translator computes such programs (#48).
+* Fixes to the indirect translator.
 
 # Version 2.29.3
 

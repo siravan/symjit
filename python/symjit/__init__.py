@@ -84,7 +84,8 @@ def compile_func(
     eqs: a single symbolic expression or a list/tuple of symbolic expressions.
     params (optional): a list/tuple of additional symbols as parameters to the model.
     ty: target architecture. Options are:
-        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor.
+        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor;
+          amd-avx (x86-64-v3) on a host that is not x86-64.
         * "amd-sse": generates x86-64 SSE2 instructions.
         * "amd-avx": generates x86-64 AVX instrcutions.
         * "arm": generates arm aarch64 instructions.
@@ -543,7 +544,8 @@ def compile_evaluator(
     ==========
 
     ty: target architecture. Options are:
-        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor.
+        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor;
+          amd-avx (x86-64-v3) on a host that is not x86-64.
         * "amd-sse": generates x86-64 SSE2 instructions.
         * "amd-avx": generates x86-64 AVX instrcutions.
         * "arm": generates arm aarch64 instructions.
@@ -708,7 +710,8 @@ def compile_composer(
     ==========
 
     ty: target architecture. Options are:
-        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor.
+        * "amd": generates x86-64 instructions (amd-sse or amd-avx) depending on the processor;
+          amd-avx (x86-64-v3) on a host that is not x86-64.
         * "amd-sse": generates x86-64 SSE2 instructions.
         * "amd-avx": generates x86-64 AVX instrcutions.
         * "arm": generates arm aarch64 instructions.

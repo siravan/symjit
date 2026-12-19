@@ -83,8 +83,8 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(found[0][0], "scalar")
 
     def test_sse(self):
-        # the SSE generator (x86-64 code made on a host without AVX: an ARM64 CI runner's `amd`):
-        # its `ifelse` reads 16 bytes from an 8-byte scratch slot with `andnpd`, upper half unused
+        # the SSE generator (`amd-sse`, or `amd` on an x86-64 CPU without AVX): its `ifelse` reads
+        # 16 bytes from an 8-byte scratch slot with `andnpd`, upper half unused
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             f = sample(ty="amd-sse")
