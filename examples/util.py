@@ -67,6 +67,20 @@ def process_argv():
         dest="stable_math",
         default=False,
     )
+    parser.add_argument(
+        "--promote",
+        help="Promote stack slots into registers",
+        action=argparse.BooleanOptionalAction,
+        dest="promote",
+        default=False,
+    )
+    parser.add_argument(
+        "--dag",
+        help="Use Directed-Acyclic-Graphs for register allocation",
+        action=argparse.BooleanOptionalAction,
+        dest="dag",
+        default=False,
+    )
     parser.add_argument("--dtype", help="data type", default="float64")
     parser.add_argument(
         "--opt_level",

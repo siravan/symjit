@@ -11,7 +11,7 @@ use super::serializer::MirWriter;
 use super::symbol::Loc;
 use super::utils::Reg;
 
-/************************* GreedyAllocator ***************************/
+/************************* BridgeAllocator ***************************/
 
 #[derive(Clone, Debug)]
 struct Span {
@@ -335,6 +335,8 @@ impl BridgeAllocator {
                     u = Self::rhs(u, cond);
                 }
                 Instruction::Call { .. } => {
+                    // we assume all registers are clobbered in a call
+                    // TODO: narrowing down register usage for funclets
                     u = self.available;
                 }
                 Instruction::Label { label } => {

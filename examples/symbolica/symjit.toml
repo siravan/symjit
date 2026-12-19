@@ -19,6 +19,8 @@ parallel_mul = true
 opt_level = 3
 coroutines = false
 stable_math = true
+dag = false
+promote = false
 
 [debug]
 bytecode = false

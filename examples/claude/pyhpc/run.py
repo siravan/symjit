@@ -94,9 +94,11 @@ def main():
     parser.add_argument("--simd512", action="store_true", help="enable AVX512 (if available)")
     parser.add_argument("--no-threads", action="store_true", help="single-threaded symjit kernels")
     parser.add_argument("--opt-level", type=int, default=2, help="symjit optimization level (default 2)")
+    parser.add_argument("--promote", action="store_true", help="promote locs")
+    parser.add_argument("--dag", action="store_true", help="DAG allocation")
     args = parser.parse_args()
 
-    options = dict(enable_simd512=args.simd512, use_threads=not args.no_threads, opt_level=args.opt_level)
+    options = dict(enable_simd512=args.simd512, use_threads=not args.no_threads, opt_level=args.opt_level, dag=args.dag, promote=args.promote)
     names = args.benchmarks or list(BENCHMARKS)
 
     print(f"numpy {np.__version__}, symjit options: {options}")
