@@ -114,6 +114,9 @@ struct Emitter {
     temps: usize,
     labels: usize,
     complex: bool,
+    // if/else joined by writing one slot in both branches (the direct translator's Symbolica
+    // gotos and composer if-blocks), not by `append_join`
+    assign_join: bool,
 }
 
 impl Emitter {
@@ -173,6 +176,19 @@ impl Emitter {
                 self.t.append_assign(&o, &v)?;
                 o
             }
+            Step::If(then, other) if self.assign_join => {
+                let (l_else, l_end) = (self.labels, self.labels + 1);
+                self.labels += 2;
+                let cond = Slot::Param(0);
+                let j = self.temp();
+                self.t.append_if_else(&cond, l_else)?;
+                self.branch_assign(then, &j)?;
+                self.t.append_goto(l_end)?;
+                self.t.append_label(l_else)?;
+                self.branch_assign(other, &j)?;
+                self.t.append_label(l_end)?;
+                j
+            }
             Step::If(then, other) => {
                 let (l_else, l_end) = (self.labels, self.labels + 1);
                 self.labels += 2;
@@ -191,9 +207,33 @@ impl Emitter {
         self.values.push(v);
         Ok(())
     }
+
+    /// One branch of an `assign_join` if/else: `j` is written, then more work follows in the
+    /// branch (temporaries read only there, with earlier values), and `j` is written again
+    fn branch_assign(&mut self, step: &Step, j: &Slot) -> Result<()> {
+        let x = self.calc(step)?;
+        self.t.append_assign(j, &x)?;
+        let n = self.values.len();
+        self.values.push(*j);
+        for i in 0..6 {
+            let last = self.values.len() - 1;
+            let far = (n + 5 * i) % n;
+            let op = if i % 2 == 0 { Op::Add } else { Op::Mul };
+            let v = self.calc(&Step::Calc(op, last, far, i % 3))?;
+            self.values.push(v);
+        }
+        let last = *self.values.last().unwrap();
+        self.t.append_assign(j, &last)?;
+        self.values.truncate(n);
+        Ok(())
+    }
 }
 
 fn compile(p: &Program, config: Config) -> Result<Application> {
+    compile_with(p, config, false)
+}
+
+fn compile_with(p: &Program, config: Config, assign_join: bool) -> Result<Application> {
     let complex = config.is_complex();
     let mut t = Translator::new(config);
     t.set_num_params(PARAMS);
@@ -207,6 +247,7 @@ fn compile(p: &Program, config: Config) -> Result<Application> {
         temps: 0,
         labels: 0,
         complex,
+        assign_join,
     };
     for s in &p.steps {
         e.step(s)?;
@@ -525,6 +566,51 @@ fn dag_allocator_deterministic() -> Result<()> {
         for _ in 0..4 {
             let again = bytecode(&mut compile(&p, c.clone())?, "again");
             assert_eq!(again, first, "seed {seed}");
+        }
+    }
+    Ok(())
+}
+
+/// A `promote` application saved and loaded again: `from_parts` runs the bridge allocator on the
+/// loaded MIR, which went through it already, so a register may hold an if/else join across the
+/// branches, and the second pass must not give it to another slot in the then branch (its
+/// liveness follows the jumps; `bridge::tests::join_register_live_across_else` pins that case).
+#[test]
+fn promote_save_load() -> Result<()> {
+    for (len, seeds) in [(12, 900..960), (60, 960..990)] {
+        for seed in seeds {
+            let p = random_program(seed, len, seed % 2 == 0, true);
+            let x = inputs(seed);
+            let outs = p.outputs.len() + p.mids;
+            for complex in [false, true] {
+                // (direct, assign_join): only the direct translator writes a slot twice
+                for (direct, assign_join) in [(false, false), (true, false), (true, true)] {
+                    let base = config_direct(2, complex, false, true, direct);
+                    let want = run(
+                        &compile_with(&p, base.clone(), assign_join)?.seal()?,
+                        complex,
+                        &x,
+                        outs,
+                    );
+                    let mut c = base;
+                    c.set_opt_level(3);
+                    c.set_promote(true);
+                    let fresh = compile_with(&p, c.clone(), assign_join)?;
+                    assert_eq!(
+                        run(&fresh.seal()?, complex, &x, outs),
+                        want,
+                        "compiled: seed {seed}, len {len}, complex {complex}, direct {direct}, assign_join {assign_join}"
+                    );
+                    let app = compile_with(&p, c.clone(), assign_join)?;
+                    let mut loaded = Application::from_json(&app.to_json()?, &c)?;
+                    loaded.prepare_simd();
+                    let got = run(&loaded.seal()?, complex, &x, outs);
+                    assert_eq!(
+                        got, want,
+                        "loaded: seed {seed}, len {len}, complex {complex}, direct {direct}, assign_join {assign_join}"
+                    );
+                }
+            }
         }
     }
     Ok(())

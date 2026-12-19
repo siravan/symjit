@@ -248,8 +248,20 @@ impl BridgeAllocator {
         }
     }
 
+    /// The registers live before each instruction (`live`) and those each writes (`defs`), the
+    /// spans of the memory locations, and the labels' positions. The code has no loops (see
+    /// `optimize`): every jump goes forward, so walking backwards the liveness at its target is
+    /// known when the jump is reached, and a register live at the target is live at the jump.
+    /// (A register written in both branches of an if/else and read after them, as in MIR that
+    /// went through this pass already, stays live in the then branch.)
     fn find_live(&mut self, code: &[Instruction]) {
         let mut u: u32 = 0;
+        let mut at_label: HashMap<&str, u32> = HashMap::new();
+        // a jump out of the code (a label it does not define): everything may be read there
+        let available = self.available;
+        let target = |at: &HashMap<&str, u32>, label: &str| -> u32 {
+            at.get(label).copied().unwrap_or(available)
+        };
 
         for (i, q) in code.iter().rev().enumerate() {
             let ip = code.len() - i - 1;
@@ -315,15 +327,19 @@ impl BridgeAllocator {
                     u = Self::rhs(u, false_val);
                     self.load(cond, ip, true);
                 }
-                Instruction::Branch { .. } => {}
-                Instruction::BranchIf { cond, .. } => {
+                Instruction::Branch { label } => {
+                    u = target(&at_label, label);
+                }
+                Instruction::BranchIf { cond, label, .. } => {
+                    u |= target(&at_label, label);
                     u = Self::rhs(u, cond);
                 }
                 Instruction::Call { .. } => {
                     u = self.available;
                 }
-                Instruction::Label { .. } => {
+                Instruction::Label { label } => {
                     self.labels.push(ip);
+                    at_label.insert(label, u);
                 }
                 Instruction::LoadMath { dst, s1, loc, .. } => {
                     u = Self::lhs(u, dst);
@@ -585,5 +601,82 @@ impl BridgeAllocator {
         }
 
         l
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A register written in both branches of an if/else and read after them (a join slot that an
+    /// earlier pass gave a register, e.g. a saved `promote` MIR loaded again) is live in the then
+    /// branch after its write there: the else branch's write does not end it on that path. A
+    /// stack slot spanning the then branch's tail must not get it.
+    #[test]
+    fn join_register_live_across_else() {
+        let config = Config::builtin();
+        let mut a = BridgeAllocator::with_pool(config.clone(), Pool::Portable);
+        a.available = a.registers(false);
+        assert!(a.available & 0x7f == 0x7f);
+
+        let s = Loc::Stack(config.fixed() + 3);
+        let mut code: Vec<Instruction> = (0..5)
+            .map(|r| Instruction::Load {
+                dst: Gen(r),
+                loc: Loc::Mem(r as u32),
+            })
+            .collect();
+        code.extend([
+            Instruction::BranchIf {
+                cond: Gen(0),
+                label: "else".into(),
+                is_else: true,
+            },
+            // the then branch: the join register, then a stack slot written and read
+            Instruction::Mov {
+                dst: Gen(5),
+                s1: Gen(1),
+            },
+            Instruction::Save {
+                src: Gen(2),
+                loc: s,
+            },
+            Instruction::LoadMath {
+                op: ArithOp::Plus,
+                dst: Gen(3),
+                s1: Gen(3),
+                loc: s,
+            },
+            Instruction::Branch {
+                label: "end".into(),
+            },
+            Instruction::Label {
+                label: "else".into(),
+            },
+            Instruction::Mov {
+                dst: Gen(5),
+                s1: Gen(2),
+            },
+            Instruction::Label {
+                label: "end".into(),
+            },
+        ]);
+        // every register read after the join
+        for r in 0..6 {
+            code.push(Instruction::Save {
+                src: Gen(r),
+                loc: Loc::Mem(10 + r as u32),
+            });
+        }
+        code.push(Instruction::End);
+
+        a.find_live(&code);
+        // live before the stack slot's write and read (positions 7, 8): Gen(0..5)
+        for ip in [7, 8] {
+            assert_eq!(a.live[ip] & 0x3f, 0x3f, "live at {ip}: {:#x}", a.live[ip]);
+        }
+        a.allocate();
+        let reg = a.spans[&s].reg;
+        assert!(reg.is_some() && reg != Some(Gen(5)), "{reg:?}");
     }
 }
