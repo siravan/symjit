@@ -377,6 +377,13 @@ impl Applet {
     /* P-kernel execution */
 
     pub fn exec_vectorized(&mut self, states: &mut Matrix, obs: &mut Matrix) {
+        // Kernels in the Symbolica convention read a row index of 0 as a direct call: the
+        // indirect calls below would pass them a null memory pointer (`Application::exec_vectorized`)
+        if self.config.symbolica() {
+            self.exec_vectorized_simple(states, obs);
+            return;
+        }
+
         if let Some(compiled) = &self.compiled {
             if !compiled.support_indirect() {
                 self.exec_vectorized_simple(states, obs);
