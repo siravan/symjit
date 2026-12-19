@@ -719,6 +719,20 @@ impl Arch for X86 {
                     e.merges.push(*p);
                 }
             }
+            // the legacy (non-VEX) packed logical operations with a 16-byte memory source: only
+            // the SSE generator (`amd/sse.rs`, scalar only) emits them, `andnpd` from its 8-byte
+            // `SCRATCH` slot (`binop_nc!`), whose upper half is don't-care: the low granule is read
+            "andpd" | "andnpd" | "orpd" | "xorpd"
+                if ops.len() == 2
+                    && matches!(&ops[1], Opnd::Mem { places, .. } if places.len() == 2) =>
+            {
+                ops[0].places_read(&mut e.reads);
+                if let Opnd::Mem { places, addr, .. } = &ops[1] {
+                    e.reads.push(places[0]);
+                    e.reads.extend(addr);
+                }
+                ops[0].write(&mut e);
+            }
             "lea" => {
                 if let Some(Opnd::Mem { addr, .. }) = ops.get(1) {
                     e.reads.extend(addr);
