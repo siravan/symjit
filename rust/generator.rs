@@ -115,6 +115,24 @@ pub trait Generator {
     fn trunc(&mut self, dst: Reg, s1: Reg);
     fn frac(&mut self, dst: Reg, s1: Reg);
 
+    // The exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`): `utils::pow2i`,
+    // `getexp` and `getmant` define their results bit for bit. Complex generators apply them to
+    // the real part and return a real. They are internal (for the kernels' own MIR): no front
+    // end emits them, so the MIR symjit compiles from models never holds them (only MIR loaded
+    // from a hand-made file can). A generator outside symjit (`symjit::backend`) need not
+    // implement them, and panics if it is given one.
+    fn pow2i(&mut self, _dst: Reg, _s1: Reg) {
+        panic!("this generator does not implement the exponent-field operation `pow2i`");
+    }
+
+    fn getexp(&mut self, _dst: Reg, _s1: Reg) {
+        panic!("this generator does not implement the exponent-field operation `getexp`");
+    }
+
+    fn getmant(&mut self, _dst: Reg, _s1: Reg) {
+        panic!("this generator does not implement the exponent-field operation `getmant`");
+    }
+
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg);
     fn minus(&mut self, dst: Reg, s1: Reg, s2: Reg);
     fn times(&mut self, dst: Reg, s1: Reg, s2: Reg);

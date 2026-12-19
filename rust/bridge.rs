@@ -54,7 +54,7 @@ pub struct BridgeAllocator {
 }
 
 impl BridgeAllocator {
-    /// For the MIR every kernel shares (`Pool::Portable`), or a copy of it (`Builder::optimize_mir`)
+    /// For the MIR every kernel shares (`Pool::Portable`), or a copy of it (`Builder::prepare_kernel_mirs`)
     /// that only some kernels compile (`Pool::Wide`, `Pool::FastComplex`).
     pub fn with_pool(config: Config, pool: Pool) -> BridgeAllocator {
         BridgeAllocator {

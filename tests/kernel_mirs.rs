@@ -1,7 +1,8 @@
 //! `promote` (which opt_level 3 sets): the MIR every kernel shares, and the one saved, is portable
 //! (sized for 16 registers on every target); kernels with more registers get copies bridged with
-//! theirs at run time (`Builder::optimize_mir`): the wide MIR (x86-64 the AVX-512 kernel's, 30
-//! registers; AArch64 and RISC-V every kernel's, 27) and the fast-complex scalar kernel's.
+//! theirs at run time (`Builder::prepare_kernel_mirs`, on compile and load alike): the wide MIR
+//! (x86-64 the AVX-512 kernel's, 30 registers; AArch64 and RISC-V every kernel's, 27) and the
+//! fast-complex scalar kernel's.
 mod common;
 use common::base_config;
 
@@ -242,6 +243,48 @@ fn promote_is_an_option_and_portable() -> Result<()> {
             want.to_bits(),
             "point {i}"
         );
+    }
+    Ok(())
+}
+
+/// a kernel MIR as text: its instructions and its stack
+fn kernel_text(mir: &symjit::backend::Mir, count_stack: Option<usize>) -> String {
+    let code: Vec<String> = mir.code.iter().map(|q| format!("{q:?}")).collect();
+    format!("stack {:?}\n{}", count_stack, code.join("\n"))
+}
+
+/// Compiling and loading prepare the kernels' MIRs in one place (`Builder::prepare_kernel_mirs`):
+/// an application loaded back from its file has the kernel MIRs it had when compiled (the wide and
+/// fast-complex copies, compacted alike) and saves the same file.
+#[test]
+fn loaded_kernel_mirs_are_the_compiled_ones() -> Result<()> {
+    let (x, y) = (var("x"), var("y"));
+    let f = pressure(&x, &y, 40);
+    for complex in [false, true] {
+        let mut c = base_config();
+        c.set_opt_level(3);
+        c.set_compact(true);
+        c.set_simd(true);
+        c.enable_simd512(true);
+        c.set_complex(complex);
+        c.set_symbolica(false);
+        let app = Compiler::with_config(c.clone())
+            .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
+        let loaded = Application::from_json(&app.to_json()?, &c)?;
+        let what = if complex { "complex" } else { "real" };
+        assert_eq!(
+            saved_mir(&loaded)?,
+            saved_mir(&app)?,
+            "{what}: the saved MIR"
+        );
+        let wide = |a: &Application| a.wide.as_ref().map(|k| kernel_text(&k.mir, k.count_stack));
+        let fast = |a: &Application| {
+            a.fast_complex
+                .as_ref()
+                .map(|k| kernel_text(&k.mir, k.count_stack))
+        };
+        assert_eq!(wide(&loaded), wide(&app), "{what}: the wide MIR");
+        assert_eq!(fast(&loaded), fast(&app), "{what}: the fast-complex MIR");
     }
     Ok(())
 }

@@ -678,6 +678,27 @@ impl Generator for Complexifier {
         self.copy_real(dst, s1);
     }
 
+    // pow2i of the real part; the result is real
+    fn pow2i(&mut self, dst: Reg, s1: Reg) {
+        self.mir.pow2i(re(dst), re(s1));
+        self.mir.xor(im(dst), im(dst), im(dst));
+        self.set_reg_real(dst);
+    }
+
+    // getexp of the real part; the result is real
+    fn getexp(&mut self, dst: Reg, s1: Reg) {
+        self.mir.getexp(re(dst), re(s1));
+        self.mir.xor(im(dst), im(dst), im(dst));
+        self.set_reg_real(dst);
+    }
+
+    // getmant of the real part; the result is real
+    fn getmant(&mut self, dst: Reg, s1: Reg) {
+        self.mir.getmant(re(dst), re(s1));
+        self.mir.xor(im(dst), im(dst), im(dst));
+        self.set_reg_real(dst);
+    }
+
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         match self.types(s1, s2) {
             Types::RC => {
