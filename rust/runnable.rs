@@ -1069,6 +1069,18 @@ impl Application {
     pub fn downgrade_f32(&mut self, kernel: Kernel) -> Result<Vec<u8>> {
         let arch = self.machine_arch()?;
 
+        // their f32 forms need other constants and shifts (23-bit mantissas), which the rewrite
+        // cannot see on every architecture (ARM and RISC-V build the constants in registers)
+        let exponent_ops = self.bytecode.mir.has_exponent_ops()
+            || self.original.as_ref().is_some_and(|m| m.has_exponent_ops())
+            || self.wide.as_ref().is_some_and(|k| k.mir.has_exponent_ops())
+            || self.fast_complex.as_ref().is_some_and(|k| k.mir.has_exponent_ops());
+        if exponent_ops {
+            return Err(anyhow!(
+                "no f32 kernels with the exponent-field operations (pow2i, getexp, getmant)"
+            ));
+        }
+
         if kernel == Kernel::Simd {
             if arch == "riscv64" {
                 return Err(anyhow!("riscv64 has only the scalar kernel"));

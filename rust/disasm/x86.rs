@@ -806,6 +806,12 @@ fn decode_legacy(mut c: Ctx) -> Option<Ins> {
             }
             c.done(&format!("cmp{}{}", PRED[pred], kind), vec![xr, xm])
         }
+        // the shifts by an immediate (the exponent-field operations): /6 left, /2 right
+        0x73 if kind == "pd" && m.md == 3 && (m.reg == 6 || m.reg == 2) && r == 0 => {
+            let imm = c.imm8()?;
+            let name = if m.reg == 6 { "psllq" } else { "psrlq" };
+            c.done(name, vec![xm, t(&imm.to_string())])
+        }
         0x6e | 0x7e if kind == "pd" && w == 1 => {
             let g = match &m.mem {
                 Some(mem) => Op::Mem("qword ptr ", mem.clone()),
@@ -1108,6 +1114,24 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
             } else {
                 ("vmovq".into(), vec![g, vr(16)])
             }
+        }
+        // the shifts by an immediate (the exponent-field operations): VEX WIG, EVEX W1; the
+        // destination in vvvv, ModRM.reg the operation (/6 left, /2 right)
+        (1, 0x73)
+            if kind == "pd"
+                && m.md == 3
+                && (m.reg == 6 || m.reg == 2)
+                && (!v.evex || v.w)
+                && v.r == 0
+                && v.rr == 0 =>
+        {
+            wig = !v.evex;
+            let imm = c.imm8()?;
+            let name = if m.reg == 6 { "vpsllq" } else { "vpsrlq" };
+            (
+                name.into(),
+                vec![mask(hv(vbytes)), vreg(rm_n, vbytes), t(&imm.to_string())],
+            )
         }
         (1, 0x92 | 0x93 | 0x44) if !v.evex && v.pp == 0 && !v.w && v.l == 0 && m.md == 3 => {
             match op {

@@ -341,6 +341,27 @@ fn decode_double(w: u32) -> Option<Ins> {
         return ins("rev64", vec![v(rd, "16b"), v(rn, "16b")]);
     }
 
+    // the shifts of doublewords by an immediate (the exponent-field operations): immh:immb in
+    // bits 22..16, with bit 22 set (64-bit elements); shl by immh:immb - 64 (bits 21..16), ushr
+    // by 128 - immh:immb (64 - bits 21..16); scalar (d) and vector (2d)
+    for (base, m, vector) in [
+        (0x5f405400, "shl", false),
+        (0x4f405400, "shl", true),
+        (0x7f400400, "ushr", false),
+        (0x6f400400, "ushr", true),
+    ] {
+        if is(base, r2 | (0x3f << 16)) {
+            let bits = (w >> 16) & 0x3f;
+            let shift = if m == "shl" { bits } else { 64 - bits };
+            let (dst, src) = if vector {
+                (v(rd, "2d"), v(rn, "2d"))
+            } else {
+                (d(rd), d(rn))
+            };
+            return ins(m, vec![dst, src, t(&format!("#{shift}"))]);
+        }
+    }
+
     // by element: v.2d, v.2d, v.d[index] (index in bit 11)
     for (base, m) in [
         (0x4fc01000, "fmla"),
