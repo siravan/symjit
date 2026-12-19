@@ -9,6 +9,18 @@ import numpy as np
 from numpy.typing import NDArray
 from typing import Dict
 
+# the start of the error of a compilation the register verifier failed (`Application::verify_all`)
+VERIFIER_FAILED = "the register verifier found errors"
+
+
+class VerificationError(ValueError):
+    """The register verifier (`symjit.verify`, or `verify=True`) found errors in a kernel;
+    `report` is its text."""
+
+    def __init__(self, report):
+        super().__init__(report)
+        self.report = report
+
 
 class Engine:
     def __init__(self):
@@ -393,6 +405,7 @@ class RustyCompiler:
         fast_complex: bool=True,
         promote: bool=False,
         dag: bool=False,
+        verify: bool=False,
         direct: bool=False,
         compact: bool=True,
         compress: bool=False,
@@ -441,8 +454,11 @@ class RustyCompiler:
             | ((opt_level & 0x0F) << 8)
         )
 
-        # the extended options (`promote`, `dag`) go after the type, as `ty;key=value`
-        ty_opts = ty + (";promote=true" if promote else "") + (";dag=true" if dag else "")
+        # the extended options (`promote`, `dag`, `verify`) go after the type, as `ty;key=value`;
+        # SYMJIT_VERIFY=1 turns the verifier on for every compilation (to check a test suite)
+        verify = verify or os.environ.get("SYMJIT_VERIFY", "0") not in ("", "0")
+        ty_opts = (ty + (";promote=true" if promote else "") + (";dag=true" if dag else "")
+                   + (";verify=true" if verify else ""))
 
         self.p: int = 0
         self.dtype: str = dtype
@@ -468,7 +484,10 @@ class RustyCompiler:
 
         status = lib.check_status(self.p)
         if status != b"Success":
-            raise ValueError(status.decode())
+            text = status.decode()
+            if text.startswith(VERIFIER_FAILED):
+                raise VerificationError(text)
+            raise ValueError(text)
 
         self.model = model
         self.json_model = None

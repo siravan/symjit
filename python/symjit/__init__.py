@@ -65,6 +65,7 @@ def compile_func(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -109,6 +110,8 @@ def compile_func(
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
     dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
         for small straight-line programs; others get the default one. Implies `promote`.
+    verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
+        and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -154,6 +157,7 @@ def compile_func(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -207,6 +211,7 @@ def compile_ode(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -239,6 +244,8 @@ def compile_ode(
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
     dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
         for small straight-line programs; others get the default one. Implies `promote`.
+    verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
+        and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -288,6 +295,7 @@ def compile_ode(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -326,6 +334,7 @@ def compile_jac(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -356,6 +365,8 @@ def compile_jac(
             registers (`opt_level=3` implies it). The saved code stays portable between machines.
         dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
             for small straight-line programs; others get the default one. Implies `promote`.
+        verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
+            and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
         parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
         stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
         ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -391,6 +402,7 @@ def compile_jac(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -441,6 +453,7 @@ def compile_json(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -472,6 +485,7 @@ def compile_json(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -513,6 +527,7 @@ def compile_evaluator(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     direct: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -549,6 +564,8 @@ def compile_evaluator(
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
     dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
         for small straight-line programs; others get the default one. Implies `promote`.
+    verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
+        and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -602,6 +619,7 @@ def compile_evaluator(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -631,6 +649,7 @@ def compile_evaluator(
             fast_complex=fast_complex,
             promote=promote,
             dag=dag,
+            verify=verify,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -673,6 +692,7 @@ def compile_composer(
     fast_complex: bool=True,
     promote: bool=False,
     dag: bool=False,
+    verify: bool=False,
     direct: bool=True,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -709,6 +729,8 @@ def compile_composer(
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
     dag (default `False`): promotion by a global register allocation over the program's DAG (by next use),
         for small straight-line programs; others get the default one. Implies `promote`.
+    verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
+        and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed (independent of `opt_level`).
@@ -761,6 +783,7 @@ def compile_composer(
         fast_complex=fast_complex,
         promote=promote,
         dag=dag,
+        verify=verify,
         direct=direct,
         huge=huge,
         parallel_mul=parallel_mul,

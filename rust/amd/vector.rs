@@ -303,6 +303,13 @@ impl Generator for AmdVectorF64x4Generator {
         self.amd.a.set_label(label);
     }
 
+    fn machine_reg(&self, r: Reg) -> Option<u8> {
+        match r {
+            Reg::Static(..) => None,
+            _ => Some(ϕ(r)),
+        }
+    }
+
     fn take_labels(&mut self) -> Vec<(usize, String)> {
         self.amd.a.take_labels()
     }

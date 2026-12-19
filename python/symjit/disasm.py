@@ -18,9 +18,10 @@ import re
 import sys
 import tempfile
 
+from .engine import VerificationError
 from .func import Func, FuncComplex, SymbolicaFunc
 
-__all__ = ["disassemble", "disassembly"]
+__all__ = ["disassemble", "disassembly", "verify", "VerificationError"]
 
 KERNELS = ("scalar", "simd", "fast", "scalar-f32", "simd-f32", "bytecode", "bytecode-wide")
 
@@ -155,3 +156,69 @@ def disassemble(f, kernel="scalar", asm=False, body=False, code=True, data=True,
     text = disassembly(f, kernel=kernel, asm=asm, body=body, code=code, data=data, exact=exact,
                        comments=comments, code_prefix=code_prefix, data_prefix=data_prefix)
     print(text, file=file or sys.stdout)
+
+
+VERIFIABLE = ("scalar", "simd", "fast")
+
+
+def verify(f, kernel=None, warnings=True):
+    """Verifies the machine code of a compiled Symjit function and returns the report as text.
+
+    The verifier (symjit's Rust library, cargo feature `disasm`) runs a data-flow analysis on
+    each kernel's body: a read of a register or a memory slot that holds no value (e.g. a
+    scratch register clobbered by the code generator), or an output not written, is an error;
+    a register or stack slot written and overwritten before it is read is a warning (a dead
+    store).
+
+    kernel (default `None`, every kernel the function has): "scalar", "simd" or "fast", or a
+    list of them.
+    warnings (default `True`): include the warnings in the report.
+
+    Raises `VerificationError` (with the report) if a kernel has errors.
+
+    >>> from sympy import symbols
+    >>> from symjit import compile_func, verify
+    >>> x, y = symbols("x y")
+    >>> print(verify(compile_func([x, y], [x * y + 1.0])))
+    """
+    compiler = _compiler_of(f)
+    ty = compiler.ty.split(";")[0]
+    if ty == "bytecode":
+        raise ValueError("the compiler type `bytecode` does not generate machine code")
+
+    explicit = kernel is not None
+    kernels = VERIFIABLE if kernel is None else (kernel,) if isinstance(kernel, str) else kernel
+    reports = []
+    failed = False
+    for k in kernels:
+        if k not in VERIFIABLE:
+            raise ValueError(f"kernel should be one of {VERIFIABLE}, not `{k}`")
+        try:
+            text = _dump_text(compiler, f"verify-{k}")
+        except ValueError:
+            if explicit:
+                raise ValueError(
+                    f"cannot verify the `{k}` kernel: the function has none, or this symjit was "
+                    "built without its disassembler (cargo feature `disasm`); symjit's reason is "
+                    "on stderr"
+                ) from None
+            continue
+        if text.startswith("# verify: no "):
+            if explicit:
+                raise ValueError(f"the function has no `{k}` kernel")
+            continue
+        lines = text.rstrip("\n").split("\n")
+        failed |= any(line.startswith("error") for line in lines)
+        if not warnings:
+            lines = [line for line in lines if not line.startswith("warning")]
+        reports.append("\n".join(lines))
+
+    if not reports:
+        raise ValueError(
+            "no kernel to verify: this symjit may be built without its disassembler "
+            "(cargo feature `disasm`)"
+        )
+    report = "\n".join(reports)
+    if failed:
+        raise VerificationError(report)
+    return report

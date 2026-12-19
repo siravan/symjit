@@ -59,6 +59,9 @@ pub const PROMOTE: u64 = 0x0000_0001;
 pub const DAG: u64 = 0x0000_0002;
 /// x86-64 code for a CPU with AVX, FMA and AVX-512F, whatever the host's (see `Config::avx512`)
 pub const AVX512: u64 = 0x0000_0004;
+/// verifies every kernel compiled (`crate::disasm::verify`; needs the cargo feature `disasm`):
+/// a kernel with errors fails the compilation (see `Config::verify`)
+pub const VERIFY: u64 = 0x0000_0008;
 
 pub const SPILL_AREA: usize = 16;
 pub const ABI_AREA: usize = SPILL_AREA;
@@ -121,6 +124,9 @@ pub struct Options {
     /// register promotion (`PROMOTE` in `opt_ext`), written when set
     #[serde(skip_serializing_if = "is_false")]
     promote: bool,
+    /// the register verifier (`VERIFY` in `opt_ext`), written when set
+    #[serde(skip_serializing_if = "is_false")]
+    verify: bool,
     /// the extended option bits (`Config::opt_ext`), written when not 0
     #[serde(skip_serializing_if = "is_zero")]
     opt_ext: u64,
@@ -345,6 +351,9 @@ impl Config {
         if c.options.promote {
             config.set_promote(true);
         }
+        if c.options.verify {
+            config.set_verify(true);
+        }
 
         config.set_debug_bytecode(c.debug.bytecode);
         config.set_debug_scalar(c.debug.scalar);
@@ -415,6 +424,7 @@ impl Config {
             ultra: self.ultra(),
             direct_arena_operation: self.direct_arena_operation(),
             promote: self.test_ext(PROMOTE),
+            verify: self.test_ext(VERIFY),
             opt_ext: self.opt_ext,
         };
 
@@ -460,6 +470,7 @@ impl Config {
             ultra: self.test(ULTRA),
             direct_arena_operation: self.direct_arena_operation(),
             promote: self.test_ext(PROMOTE),
+            verify: self.test_ext(VERIFY),
             opt_ext: self.opt_ext,
         };
 
@@ -537,7 +548,9 @@ impl Config {
 
         Ok(Config {
             opt,
-            opt_ext: o.opt_ext | if o.promote { PROMOTE } else { 0 },
+            opt_ext: o.opt_ext
+                | if o.promote { PROMOTE } else { 0 }
+                | if o.verify { VERIFY } else { 0 },
             ty: Self::ty_from_name(&c.ty)?,
             df,
             stack: o.stack_limit,
@@ -1169,6 +1182,22 @@ impl Config {
         }
     }
 
+    /// `verify`: every kernel the application compiles (scalar, SIMD, fast: all compiled at once)
+    /// is checked by the register verifier (`Application::verify`, cargo feature `disasm`), and
+    /// a kernel with errors (a read of a register or memory slot holding no value, an output not
+    /// written) fails the compilation. For testing: it costs a disassembly and a data-flow
+    /// analysis per kernel.
+    pub fn verify(&self) -> bool {
+        self.test_ext(VERIFY)
+    }
+
+    /// Enables the register verifier (`verify`).
+    pub fn set_verify(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(VERIFY, enabled);
+        }
+    }
+
     /// Enables the `dag` register allocator (`dag`).
     pub fn set_dag(&mut self, enabled: bool) {
         if !self.debug_lock() {
@@ -1408,6 +1437,9 @@ impl Config {
             }
             "avx512" => {
                 self.set_avx512(val.parse::<bool>()?);
+            }
+            "verify" => {
+                self.set_verify(val.parse::<bool>()?);
             }
             "huge" => {
                 self.set_huge(val.parse::<bool>()?);

@@ -1370,12 +1370,86 @@ impl Mir {
         };
     }
 
+    /// The registers the code of `ins` may leave a value in (`Config::verify`'s trace labels):
+    /// its destinations, and the temporary that `LoadMath`/`LoadConstMath` load their operand
+    /// into; `None` for instructions the verifier does not check (compress mode's argument
+    /// moves and funclet calls).
+    fn verify_defs(&self, ins: &Instruction) -> Option<Vec<Reg>> {
+        let t = if self.config.is_complex() {
+            Reg::Temp
+        } else {
+            Reg::Ret
+        };
+        Some(match ins {
+            Instruction::Uni { dst, .. }
+            | Instruction::Bi { dst, .. }
+            | Instruction::Mov { dst, .. }
+            | Instruction::Load { dst, .. }
+            | Instruction::LoadConst { dst, .. }
+            | Instruction::Fused { dst, .. }
+            | Instruction::IfElse { dst, .. } => vec![*dst],
+            Instruction::LoadMath { dst, .. } | Instruction::LoadConstMath { dst, .. } => {
+                vec![*dst, t]
+            }
+            Instruction::LoadComplex { xd, yd, .. } | Instruction::ComplexBi { xd, yd, .. } => {
+                vec![*xd, *yd]
+            }
+            Instruction::Call { num_args, .. } if *num_args > 0 => vec![Reg::Ret, Reg::Temp],
+            Instruction::Call { .. }
+            | Instruction::LoadArgs { .. }
+            | Instruction::SaveArgs { .. } => return None,
+            Instruction::Save { .. }
+            | Instruction::SaveComplex { .. }
+            | Instruction::Label { .. }
+            | Instruction::Branch { .. }
+            | Instruction::BranchIf { .. }
+            | Instruction::Nop
+            | Instruction::End => vec![],
+        })
+    }
+
     pub fn rerun(&self, ir: &mut dyn Generator) -> Result<()> {
         // let mut funclets: HashSet<(FuncletOp, Vec<Reg>)> = HashSet::new();
 
         let mut iter = self.code.iter().peekable();
+        // `verify`: a label before each instruction's code with the machine registers it defines
+        let trace = self.config.verify() && ir.machine_reg(Reg::Ret).is_some();
+        let mut index = 0usize;
 
         while let Some(ins) = iter.next() {
+            if trace {
+                let fused = matches!(
+                    ins,
+                    Instruction::LoadMath {
+                        op: ArithOp::Times,
+                        ..
+                    }
+                ) && ir.support_times2()
+                    && matches!(
+                        iter.peek(),
+                        Some(Instruction::LoadMath {
+                            op: ArithOp::Times,
+                            ..
+                        })
+                    );
+                let defs = match self.verify_defs(&ins) {
+                    Some(mut regs) => {
+                        if fused && let Some(next) = iter.peek() {
+                            regs.extend(self.verify_defs(next).unwrap_or_default());
+                        }
+                        let mut ks: Vec<String> = regs
+                            .iter()
+                            .filter_map(|r| ir.machine_reg(*r))
+                            .map(|k| k.to_string())
+                            .collect();
+                        ks.dedup();
+                        ks.join(",")
+                    }
+                    None => "*".to_string(),
+                };
+                ir.mark(&format!("@mir:{index}:{defs}"));
+                index += 1 + fused as usize;
+            }
             match &ins {
                 Instruction::Nop | Instruction::End => {}
                 Instruction::Uni { op, dst, s1 } => {

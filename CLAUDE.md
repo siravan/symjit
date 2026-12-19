@@ -36,8 +36,10 @@ the lockstep/coroutine evaluation, `rust/lockstep.rs`, corosensei), `sympy` (**d
 Python package calls, `rust/sympy.rs`; without it the library has only the Rust API), `symbolica`, `libm`
 (links the C library's complex functions instead of num_complex's formulas), `disasm` (the
 disassembler, `rust/disasm/`: `Application::disassemble`, `dump(.., "asm-<kernel>" | "listing-<kernel>")`;
-enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds `tests/disasm.rs` and the
-decoder tables, regenerated from the encoding tests by `rust/disasm/gen_tests.py`), `testing` (experiments only,
+and the register verifier, `rust/disasm/verify.rs`: `Application::verify`, `dump(.., "verify-<kernel>")`,
+the `verify` option; enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds
+`tests/disasm.rs`, `tests/verify.rs` and the decoder tables, regenerated from the encoding tests by
+`rust/disasm/gen_tests.py`), `testing` (experiments only,
 never in a release or wheel: lifts the optimization passes' size guards, so far `dag::DAG_MAX`, to try them
 on larger programs).
 
@@ -91,7 +93,8 @@ interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` 
 `test_api.py` (the public API against independent references: `Func` calling conventions, `compile_ode`/
 `compile_jac` with `solve_ivp`, CellML models in `examples/cellml`, save/load, `callable_quad`/`callable_filter`,
 `defuns`, `Sum`/`Product`, `coroutines`, Symbolica evaluators; its `expectedFailure` tests state open bugs),
-`test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_legacy.py`
+`test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_verify.py`
+(`symjit.verify` and `verify=True`), `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
 `<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped),
 `test_properties.py` (every execution path and option gives the bytecode interpreter's bits with
@@ -209,6 +212,23 @@ per-host baseline (run by hand, not in the test suite).
    default (outside generators never get them from symjit's own MIR); `downgrade_f32` refuses kernels
    with them (`Mir::has_exponent_ops`). Tests reach them through MIR JSON (a model's `floor` replaced,
    `tests/exponent_ops.rs`).
+10. **Register verifier** (`rust/disasm/verify.rs`, feature `disasm`; `Application::verify`, Python
+   `symjit.verify`): a data-flow analysis of a kernel's body (`@body`..`@body_end`) on the disassembler's
+   text, per architecture a rule per instruction (what it reads and writes) and the calling conventions.
+   Errors: a read of a register or `Mem`/`Stack` granule valid on no path (may-analysis: an `ifelse`'s select
+   reads slots each branch writes), an output not written on every path, an instruction without a rule;
+   warnings: dead stores (backward liveness). Funclets are summarized; general registers holding a constant
+   or an address (`add x9, x24, #k`, `lui`/`addi`) are tracked in straight-line code, so stores through them
+   and the result pointers passed to calls (complex functions, the kernel convention's `Stack[4]`) count.
+   `verify` (`opt_ext` `VERIFY`; `verify = true` in `tests/symjit.toml`, Python `verify=True` or
+   `SYMJIT_VERIFY=1`) compiles and verifies every kernel at once (`Application::verify_all`) and fails the
+   compilation on errors (`SYMJIT_VERIFY_LOG=<file>` appends every report): run the suites with it after
+   changing a generator. `tests/load_fuzz.rs` logs many errors under it: corrupted programs, rejected. With it, `Mir::rerun` labels each MIR instruction's code
+   `@mir:<index>:<machine registers>` (`Mir::verify_defs`, `Generator::machine_reg`: each generator's `ϕ`;
+   labels only, same bytes), and the clobber check runs: an FP register written (whole) in that code, not
+   among its destinations, and live at its end is an error (scratch writes into live registers, the bug
+   class the other rules miss when the value was read before). A generator that emits a new instruction needs its rule
+   there (or the verifier reports `no verifier rule`).
 
 ## Things that bite
 
