@@ -168,7 +168,8 @@ impl Dag {
     }
 }
 
-const UNI: [UniOp; 20] = [
+// indexed by the operation's discriminant (`Kind::Uni(op as u8)`): in the order of `UniOp`
+const UNI: [UniOp; 23] = [
     UniOp::Neg,
     UniOp::Not,
     UniOp::Abs,
@@ -189,6 +190,9 @@ const UNI: [UniOp; 20] = [
     UniOp::Abs2,
     UniOp::TimesI,
     UniOp::TimesNegI,
+    UniOp::Pow2i,
+    UniOp::GetExp,
+    UniOp::GetMant,
 ];
 
 const BI: [BinOp; 15] = [
@@ -819,6 +823,26 @@ impl<'a> Alloc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the tables map discriminants back to operations (`Kind::Uni(op as u8)`, ...): an
+    /// operation missing or out of order would turn into another one
+    #[test]
+    fn op_tables_follow_the_enums() {
+        for (i, op) in UNI.iter().enumerate() {
+            assert_eq!(*op as usize, i, "UNI[{i}] = {op:?}");
+        }
+        for (i, op) in BI.iter().enumerate() {
+            assert_eq!(*op as usize, i, "BI[{i}] = {op:?}");
+        }
+        for (i, op) in FUSED.iter().enumerate() {
+            assert_eq!(*op as usize, i, "FUSED[{i}] = {op:?}");
+        }
+        assert_eq!(
+            UNI.len(),
+            UniOp::GetMant as usize + 1,
+            "UNI ends with the last UniOp"
+        );
+    }
 
     const MEM: u32 = 8;
     const FIXED: u32 = 20;

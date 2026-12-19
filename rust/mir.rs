@@ -46,6 +46,10 @@ pub enum UniOp {
     Abs2,
     TimesI,
     TimesNegI,
+    // the exponent-field operations, see `utils::pow2i`, `getexp` and `getmant`
+    Pow2i,
+    GetExp,
+    GetMant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash, Serialize, Deserialize)]
@@ -435,6 +439,20 @@ impl Mir {
         }
     }
 
+    /// Whether the MIR has an exponent-field operation (`Pow2i`, `GetExp`, `GetMant`), which
+    /// the f32 kernels cannot have (`Application::downgrade_f32`)
+    pub fn has_exponent_ops(&self) -> bool {
+        self.code.iter().any(|q| {
+            matches!(
+                q,
+                Instruction::Uni {
+                    op: UniOp::Pow2i | UniOp::GetExp | UniOp::GetMant,
+                    ..
+                }
+            )
+        })
+    }
+
     pub fn used_registers(&self) -> Vec<Reg> {
         let mut mask: u32 = if self.config.compress() { !0 } else { 0 };
 
@@ -766,6 +784,30 @@ impl Mir {
     pub fn trunc(&mut self, dst: Reg, s1: Reg) {
         self.push(Instruction::Uni {
             op: UniOp::Trunc,
+            dst,
+            s1,
+        });
+    }
+
+    pub fn pow2i(&mut self, dst: Reg, s1: Reg) {
+        self.push(Instruction::Uni {
+            op: UniOp::Pow2i,
+            dst,
+            s1,
+        });
+    }
+
+    pub fn getexp(&mut self, dst: Reg, s1: Reg) {
+        self.push(Instruction::Uni {
+            op: UniOp::GetExp,
+            dst,
+            s1,
+        });
+    }
+
+    pub fn getmant(&mut self, dst: Reg, s1: Reg) {
+        self.push(Instruction::Uni {
+            op: UniOp::GetMant,
             dst,
             s1,
         });
@@ -1302,6 +1344,9 @@ impl Mir {
                 ir.neq(dst, s1, Reg::Temp);
             }
             UniOp::Sign => ir.sign(dst, s1),
+            UniOp::Pow2i => ir.pow2i(dst, s1),
+            UniOp::GetExp => ir.getexp(dst, s1),
+            UniOp::GetMant => ir.getmant(dst, s1),
         };
     }
 

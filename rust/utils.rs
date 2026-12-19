@@ -93,6 +93,42 @@ pub fn bool_to_f64(b: bool) -> f64 {
     }
 }
 
+// The exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`). They are defined by the
+// bit operations below, which every backend reproduces exactly, so they give the same bits on
+// every input, including the ones outside their useful range.
+
+/// 1.5 * 2^52 + 1023: adding it rounds `x` to an integer (ties to even) and leaves
+/// `x + 1023` in the low bits of the mantissa.
+pub const POW2I_MAGIC: u64 = 0x4338_0000_0000_03ff;
+/// 2^52
+pub const TWO52: u64 = 0x4330_0000_0000_0000;
+/// 2^52 + 1023
+pub const TWO52_1023: u64 = 0x4330_0000_0000_03ff;
+/// the sign and the mantissa of a double
+pub const SIGN_MANTISSA: u64 = 0x800f_ffff_ffff_ffff;
+/// the exponent field of a double
+pub const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+
+/// 2^x for an integer x in [-1022, 1023]; +0.0 for x = -1023 and +inf for x = 1024. In general,
+/// x + 1023 is rounded to an integer (ties to even, so halves of x go to the odd neighbor) and
+/// its low 12 bits become the sign and the exponent field of the result, which is +0.0 for
+/// infinities and the default NaN.
+pub fn pow2i(x: f64) -> f64 {
+    f64::from_bits((x + f64::from_bits(POW2I_MAGIC)).to_bits() << 52)
+}
+
+/// The exponent field of x minus 1023: floor(log2(|x|)) for normal numbers, -1023 for zeros
+/// and subnormals, 1024 for infinities and NaNs.
+pub fn getexp(x: f64) -> f64 {
+    ((x.to_bits() << 1) >> 53) as f64 - 1023.0
+}
+
+/// x with its exponent field set to that of 1.0: the mantissa of x in [1, 2), with the sign of
+/// x (+-1.0 for zeros and infinities).
+pub fn getmant(x: f64) -> f64 {
+    f64::from_bits((x.to_bits() & SIGN_MANTISSA) | 1.0f64.to_bits())
+}
+
 /// aligns at a multiple of 32 (to cover different ABIs)
 pub fn align_stack(n: u32) -> u32 {
     n + 16 - (n & 15)
@@ -132,4 +168,76 @@ impl fmt::Debug for Reg {
 
 pub fn reg(r: u8) -> Reg {
     Reg::Gen(r)
+}
+
+#[cfg(test)]
+mod exponent_tests {
+    // the kernels are tested in `tests/exponent_ops.rs` (through MIR JSON: no front end emits
+    // the operations)
+    use super::{getexp, getmant, pow2i};
+
+    fn inputs() -> Vec<f64> {
+        let mut xs = vec![
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            5e-324,
+            -2.2e-308,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            1e300,
+            -1e300,
+            0.5,
+            1.5,
+            2.5,
+            -0.5,
+            -1.5,
+            3.0e15,
+            -3.0e15,
+            1.25e-310,
+        ];
+        xs.extend((-1100..=1100).map(|k| k as f64));
+        xs.extend((0..400).map(|i| (i as f64 * 0.731).sin() * 10f64.powi(i % 600 - 300)));
+        xs
+    }
+
+    #[test]
+    fn exponent_reference_functions() {
+        for k in -1022..=1023 {
+            assert_eq!(pow2i(k as f64), 2f64.powi(k), "pow2i({k})");
+        }
+        assert_eq!(pow2i(-1023.0).to_bits(), 0);
+        assert_eq!(pow2i(1024.0), f64::INFINITY);
+        assert_eq!(pow2i(2.5), 8.0); // x + 1023 is rounded, ties to even
+        assert_eq!(pow2i(1.5), 2.0);
+        assert_eq!(pow2i(f64::INFINITY).to_bits(), 0);
+        assert_eq!(pow2i(f64::NAN).to_bits(), 0);
+
+        for x in inputs() {
+            if x.is_normal() {
+                let e = getexp(x);
+                assert!(
+                    e.fract() == 0.0 && (-1022.0..=1023.0).contains(&e),
+                    "getexp({x:e})"
+                );
+                assert!(
+                    pow2i(e) <= x.abs() && x.abs() / 2.0 < pow2i(e),
+                    "getexp({x:e})"
+                );
+                let m = getmant(x);
+                assert!(
+                    (1.0..2.0).contains(&m.abs()) && m.is_sign_negative() == x.is_sign_negative()
+                );
+                assert_eq!(m * pow2i(getexp(x)), x, "getmant({x:e})");
+            }
+        }
+        assert_eq!(getexp(0.0), -1023.0);
+        assert_eq!(getexp(5e-324), -1023.0);
+        assert_eq!(getexp(f64::NAN), 1024.0);
+        assert_eq!(getmant(-0.0), -1.0);
+        assert_eq!(getmant(f64::INFINITY), 1.0);
+    }
 }

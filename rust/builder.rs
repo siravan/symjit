@@ -441,8 +441,38 @@ impl Builder {
                 .optimize(mir)?;
         }
 
-        // `promote`: the copies with more registers first (from the greedy allocator's MIR), then
-        // the portable MIR every kernel shares and the one saved
+        self.prepare_kernel_mirs(mir, true)?;
+        mir.add_consts(&self.consts);
+        mir.populate_labels();
+
+        Ok(())
+    }
+
+    /// The MIRs the kernels are compiled from, made alike when compiling (`optimize_mir`, after
+    /// the greedy allocator) and when loading (`Application::from_parts`, from the saved MIR):
+    ///
+    ///   - `promote`: `mir`, the MIR every kernel shares and the one saved, gets the portable
+    ///     registers (`Pool::Portable`; on loaded MIR, which went through it already, it finds
+    ///     little or nothing more to do: it is there for MIR assembled outside symjit);
+    ///   - `compact` (`fresh` only: a loaded MIR was compacted before it was saved): its stack
+    ///     slots are reused;
+    ///   - the kernels with more registers get their own copies of that MIR (the wide MIR, the
+    ///     fast-complex MIR), allocated for their pools.
+    ///
+    /// The copies start from the shared MIR, as the only MIR a loaded application has, so that
+    /// a loaded application compiles the kernels it had (`tests/kernel_mirs.rs`).
+    pub fn prepare_kernel_mirs(&mut self, mir: &mut Mir, fresh: bool) -> Result<()> {
+        if self.config.promote() {
+            let need = crate::dag::allocate(&self.config, Pool::Portable, mir)?;
+            if need > self.stack_size() {
+                self.count_stack = Some(need);
+            }
+        }
+
+        if fresh && self.config.compact() {
+            self.count_stack = Compactor::new(self.config.clone()).compact(mir).ok();
+        }
+
         self.wide = None;
         if self.config.wants_wide_mir() {
             self.wide = Some(self.kernel_mir(mir, Pool::Wide)?);
@@ -453,25 +483,11 @@ impl Builder {
             self.fast_complex = Some(self.kernel_mir(mir, Pool::FastComplex)?);
         }
 
-        if self.config.promote() {
-            let need = crate::dag::allocate(&self.config, Pool::Portable, mir)?;
-            if need > self.stack_size() {
-                self.count_stack = Some(need);
-            }
-        }
-
-        if self.config.compact() {
-            self.count_stack = Compactor::new(self.config.clone()).compact(mir).ok();
-        }
-
-        mir.add_consts(&self.consts);
-        mir.populate_labels();
-
         Ok(())
     }
 
-    /// A kernel's own MIR: a copy of `mir` (after the greedy allocator) with the registers of
-    /// `pool` (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
+    /// A kernel's own MIR: a copy of the shared `mir` with the registers of `pool`
+    /// (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
     fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<KernelMir> {
         let mut m = mir.clone();
         let need = crate::dag::allocate(&self.config, pool, &mut m)?;

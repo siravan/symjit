@@ -198,6 +198,17 @@ per-host baseline (run by hand, not in the test suite).
    generators' `divide_complex` uses `Reg::Temp` as scratch (tests/stable_divide_call_argument.rs).
 8. **Lockstep** (feature `async`, `lockstep.rs`): `_yield_` calls inserted every `yield_every` MIR nodes let
    `evaluate_matrix` run `lockstep` points as corosensei coroutines, so each code segment stays in cache.
+9. **Exponent-field operations** (`UniOp::Pow2i`/`GetExp`/`GetMant`, 2.31; internal: no front end emits
+   them, for the inlined math functions planned for 2.32): defined bit for bit by `utils::pow2i`/`getexp`/
+   `getmant` (the interpreter calls them), so every backend gives the same bits for every input. x86 uses
+   `vpsllq`/`vpsrlq` and RIP-relative constants that `predefined_consts` emits only when referenced
+   (`Assembler::is_referenced`, so other kernels do not change); ARM builds constants in x9 and uses T2
+   (v31, outside every pool); RISC-V uses t0/t1 and, for `pow2i` with `dst` = `s1`, fs11 (Gen(29), outside
+   every pool but callee-saved: kept in t1 around its use; `ft11` is Gen(17), in the wide pool). Complex
+   generators apply them to the real part and return a real. The `Generator` trait's methods panic by
+   default (outside generators never get them from symjit's own MIR); `downgrade_f32` refuses kernels
+   with them (`Mir::has_exponent_ops`). Tests reach them through MIR JSON (a model's `floor` replaced,
+   `tests/exponent_ops.rs`).
 
 ## Things that bite
 

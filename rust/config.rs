@@ -681,7 +681,7 @@ impl Config {
         self.test(ENABLE_SIMD512) && self.test(USE_SIMD) && self.cpu_has_avx512()
     }
 
-    /// `promote`: whether some kernels get the wide MIR (`Builder::optimize_mir`), bridged with the
+    /// `promote`: whether some kernels get the wide MIR (`Builder::prepare_kernel_mirs`), bridged with the
     /// `wide_scratch` registers of their larger register file: on x86-64 the AVX-512 kernel, on
     /// AArch64 and RISC-V every kernel (not the fast function).
     pub fn wants_wide_mir(&self) -> bool {
@@ -716,7 +716,7 @@ impl Config {
         }
     }
 
-    /// `promote`: whether the fast-complex scalar kernel gets its own MIR (`Builder::optimize_mir`),
+    /// `promote`: whether the fast-complex scalar kernel gets its own MIR (`Builder::prepare_kernel_mirs`),
     /// bridged with the registers its generator has (a complex value per register: x86-64 12,
     /// AArch64 27), not the few the complexified kernels leave for the MIR they share
     /// (`count_scratch`: a complex value in two registers).
