@@ -75,6 +75,49 @@ sorted by offset. They hold the code's labels (`@main`, `@body`, `@body_end`, th
 constants (`_const_N_`), the function table entries (`_func_op_`, ...) and `@data`, where the data area
 starts. The offsets index the bytes `dump` writes (`dumps()` in Rust).
 
+### Verifying the machine code
+
+`symjit.verify(f, kernel=None, warnings=True)` checks the compiled kernels (all of them by default) with
+symjit's register verifier (`Application::verify` in Rust, feature `disasm`), a data-flow analysis of the
+disassembled code between `@body` and `@body_end`. Errors: an instruction reads a register or a memory slot
+that holds a value on no path to it (a scratch register a generator clobbered, a missing load, a register a
+call does not preserve), or an output that is not written on every path. Warnings: an instruction none of whose
+results (a register, or the stack slots it stores) is read before being overwritten or abandoned, a dead store
+(harmless, a wasted instruction). With `verify=True` a warning says whose it is: `the result of MIR instruction k`
+or `stored by MIR instruction k` (the program computes a value it never uses: symjit does not remove dead code
+from Composer programs or Symbolica evaluators) or `generator code` (an instruction the code generator added). It returns the report and raises
+`VerificationError` (a `ValueError`) if a kernel has errors:
+
+```python
+from symjit import compile_func, verify
+print(verify(compile_func([x, y], [x + y, x * y])))
+```
+
+```
+# verify scalar kernel, x86_64: 7 instructions, 0 errors, 0 warnings
+# verify simd kernel, x86_64: 7 instructions, 0 errors, 0 warnings
+```
+
+`verify=True` (any `compile_*`; `ty="...;verify=true"`, the `verify` key in `symjit.toml`, `Config::set_verify`)
+compiles every kernel at once and verifies it, and the compilation fails with `VerificationError` if a kernel
+has errors; `SYMJIT_VERIFY=1` turns it on for every compilation of the Python package, to check a whole test
+suite (`SYMJIT_VERIFY_LISTING=1` adds the failing kernel's listing to the error, `SYMJIT_VERIFY_LOG=<file>`
+appends every report to the file, warnings included). In Rust, `Application::verify_all` returns the reports
+of all the kernels. It is for testing: it costs
+a disassembly and an analysis per kernel (about six times the compilation time of a large kernel).
+
+With `verify=True` there is one more check, for the hardest bugs: a register written in the code of an MIR
+instruction that is not that instruction's destination, while it holds a value read later (a generator using a
+register as scratch that is in use). The compilation labels each MIR instruction's code with the registers it
+defines (`@mir:<index>:<registers>`, labels only: the code is the same); `verify(f)` on a function compiled
+without `verify` cannot do this check, and its report says so (`no clobber check`).
+
+The analysis is not a proof. Memory is tracked in 8-byte granules relative to `MEM` and `STACK` (and to
+registers loaded with their addresses), registers whole; a load through an address it does not follow (an index
+register: compress mode's funclet arguments) may read any slot, and requires none; a place written on only some paths may be read (the
+two branches of an `ifelse` each write their own slot, and the select after them reads both); and a write that
+keeps the low lanes of a register (`vunpcklpd x, x, y`, `vinsertf128 y, y, x, 1`) is not a clobber.
+
 To see the intermediate representation in a pseudo-LLVM textual format (useful for debugging), pass `what='bytecode'`. For example:
 
 ```python

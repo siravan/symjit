@@ -162,6 +162,13 @@ impl Generator for ArmSimdGenerator {
         self.a.set_label(label);
     }
 
+    fn machine_reg(&self, r: Reg) -> Option<u8> {
+        match r {
+            Reg::Static(..) => None,
+            _ => Some(ϕ(r)),
+        }
+    }
+
     fn take_labels(&mut self) -> Vec<(usize, String)> {
         self.a.take_labels()
     }

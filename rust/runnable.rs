@@ -192,7 +192,8 @@ impl Application {
         // bytecode takes the ownership of mir
         let bytecode = Self::compile_bytecode(mir, &mut prog)?;
 
-        Ok(Application {
+        let verify = config.verify();
+        let mut app = Application {
             prog,
             compiled,
             compiled_simd: None,
@@ -216,7 +217,80 @@ impl Application {
             save_complexified: false,
             wide,
             fast_complex,
-        })
+        };
+        if verify {
+            app.check_verified()?;
+        }
+        Ok(app)
+    }
+
+    /// Verifies every kernel of the application (`verify`): the scalar kernel, and the SIMD and
+    /// fast kernels, compiled first if they are not yet. One report per kernel the application
+    /// has; none for an application without machine code (`ty="bytecode"`).
+    #[cfg(feature = "disasm")]
+    pub fn verify_all(&mut self) -> Result<Vec<crate::disasm::verify::Report>> {
+        if self.machine_arch().is_err() {
+            return Ok(Vec::new());
+        }
+        self.prepare_simd();
+        self.prepare_fast();
+        let mut reports = Vec::new();
+        for (kernel, present) in [
+            ("scalar", self.compiled.as_ref().is_some_and(|c| c.size > 0)),
+            (
+                "simd",
+                self.compiled_simd.as_ref().is_some_and(|c| c.size > 0),
+            ),
+            (
+                "fast",
+                self.compiled_fast.as_ref().is_some_and(|c| c.size > 0),
+            ),
+        ] {
+            if present {
+                reports.push(self.verify(kernel)?);
+            }
+        }
+        Ok(reports)
+    }
+
+    /// `Config::verify`: `verify_all`, and an error if a kernel has errors (the reports in the
+    /// message). For test-suite runs: `SYMJIT_VERIFY_LOG=<file>` appends every report to the
+    /// file, `SYMJIT_VERIFY_LISTING` adds a failing kernel's listing to the error.
+    #[cfg(feature = "disasm")]
+    fn check_verified(&mut self) -> Result<()> {
+        let reports = self.verify_all()?;
+        if let Ok(path) = std::env::var("SYMJIT_VERIFY_LOG") {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                // one write (O_APPEND): the reports of tests running in parallel do not interleave
+                let text: String = reports.iter().map(|r| r.to_string()).collect();
+                let _ = f.write_all(text.as_bytes());
+            }
+        }
+        let mut failed = String::new();
+        for report in reports.iter().filter(|r| r.has_errors()) {
+            failed.push_str(&report.to_string());
+            if std::env::var("SYMJIT_VERIFY_LISTING").is_ok() {
+                let opts = crate::disasm::DisassemblerOptions::new();
+                failed.push_str(&self.disassemble(&report.kernel, &opts)?);
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!("the register verifier found errors:\n{failed}"))
+        }
+    }
+
+    #[cfg(not(feature = "disasm"))]
+    fn check_verified(&mut self) -> Result<()> {
+        Err(anyhow!(
+            "`verify` needs the register verifier (cargo feature `disasm`), which this symjit is built without"
+        ))
     }
 
     /// The scalar kernel from a MIR of its own (`Builder::wide`, `Builder::fast_complex`), in that
@@ -898,7 +972,7 @@ impl Application {
     }
 
     pub fn dump(&mut self, name: &str, what: &str) -> bool {
-        if what.starts_with("asm-") || what.starts_with("listing-") {
+        if what.starts_with("asm-") || what.starts_with("listing-") || what.starts_with("verify-") {
             return self.dump_listing(name, what);
         }
         match what {
@@ -1036,13 +1110,111 @@ impl Application {
         crate::disasm::listing(arch, kernel, code.machine_code(), code.labels(), opts)
     }
 
+    /// Verifies a compiled kernel ("scalar", "simd" or "fast"; `crate::disasm::verify`): a
+    /// data-flow check of its machine code that finds reads of registers and memory slots that
+    /// hold no value (a clobbered scratch register), outputs not written (errors) and dead stores
+    /// (warnings). The SIMD and fast kernels are compiled first if they are not yet.
+    #[cfg(feature = "disasm")]
+    pub fn verify(&mut self, kernel: &str) -> Result<crate::disasm::verify::Report> {
+        self.verify_code(kernel, None)
+    }
+
+    /// `verify` on `code` (`None`: the kernel's own bytes) as if it were the kernel's: with its
+    /// labels, slots and calls. For testing the verifier on altered kernels.
+    #[cfg(feature = "disasm")]
+    pub fn verify_code(
+        &mut self,
+        kernel: &str,
+        code: Option<&[u8]>,
+    ) -> Result<crate::disasm::verify::Report> {
+        use crate::disasm::verify::{verify, Conv, Frame};
+        use crate::mir::Instruction;
+        use crate::utils::Compiled;
+
+        let arch = self.machine_arch()?;
+        let machine = match kernel {
+            "scalar" => self.compiled.as_ref(),
+            "simd" => {
+                self.prepare_simd();
+                self.compiled_simd.as_ref()
+            }
+            "fast" => {
+                self.prepare_fast();
+                self.compiled_fast.as_ref()
+            }
+            _ => return Err(anyhow!("unknown kernel `{kernel}` (scalar, simd or fast)")),
+        }
+        .filter(|c| c.size > 0)
+        .ok_or_else(|| anyhow!("the application has no {kernel} kernel"))?;
+
+        let config = self.prog.config();
+        let mut calls = std::collections::HashMap::new();
+        for ins in self.bytecode.mir.code.iter() {
+            if let Instruction::Call { label, num_args } = ins {
+                // as `Mir::rerun` calls it
+                let complex = matches!(
+                    self.bytecode.mir.find_op(&label),
+                    Ok(crate::code::Func::UnaryCplx(_) | crate::code::Func::BinaryCplx(_))
+                );
+                let conv = if complex {
+                    Conv::Complex(num_args)
+                } else if config.is_external_func(&label) || config.is_kernel_func(&label) {
+                    // a complex argument takes two slots (`SymbolTable::slot_size`)
+                    Conv::Stack(if config.is_complex() {
+                        2 * num_args
+                    } else {
+                        num_args
+                    })
+                } else {
+                    Conv::Regs(num_args)
+                };
+                calls.insert(label.clone(), conv);
+            }
+        }
+
+        let frame = Frame {
+            slot_bytes: 8 * machine.count_lanes(),
+            inputs: self.first_state..self.first_state + self.count_states,
+            outputs: self.first_obs..self.first_diff + self.count_diffs,
+            calls,
+        };
+        let bytes = code.unwrap_or(machine.machine_code());
+        verify(arch, kernel, bytes, machine.labels(), &frame)
+    }
+
     /// `dump(name, "asm-<kernel>[;options]" | "listing-<kernel>[;options]")`: `disassemble`'s text
-    /// in the file `name`; the options as `DisassemblerOptions::parse` reads them
+    /// in the file `name` (`"verify-<kernel>"`: `verify`'s report); the options as `DisassemblerOptions::parse` reads them
     /// (`"asm-simd;body;data=0;code_prefix=.Lk3_"`)
     #[cfg(feature = "disasm")]
     fn dump_listing(&mut self, name: &str, what: &str) -> bool {
         let (head, spec) = what.split_once(';').unwrap_or((what, ""));
         let (form, kernel) = head.split_once('-').unwrap_or((head, ""));
+        if form == "verify" {
+            // the report as text (the Python `verify`); a kernel the application does not have
+            // is a comment, not an error
+            let missing = match kernel {
+                "scalar" => self.compiled.is_none(),
+                "simd" => {
+                    self.prepare_simd();
+                    self.compiled_simd.as_ref().is_none_or(|c| c.size == 0)
+                }
+                "fast" => {
+                    self.prepare_fast();
+                    self.compiled_fast.as_ref().is_none_or(|c| c.size == 0)
+                }
+                _ => false,
+            };
+            if missing {
+                return std::fs::write(name, format!("# verify: no {kernel} kernel\n")).is_ok();
+            }
+            return match self.verify(kernel) {
+                Ok(report) => std::fs::write(name, report.to_string()).is_ok(),
+                Err(e) => {
+                    eprintln!("{what}: {e}");
+                    false
+                }
+            };
+        }
         let text = crate::disasm::DisassemblerOptions::parse(spec)
             .and_then(|opts| self.disassemble(kernel, &opts.asm(form == "asm")));
         match text {

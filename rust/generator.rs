@@ -63,6 +63,13 @@ pub trait Generator {
     /// not emit machine code ignore it.
     fn mark(&mut self, _label: &str) {}
 
+    /// The FP/vector register number of a MIR register in the machine code (the generator's `ϕ`),
+    /// for the register verifier's labels (`Mir::rerun` with `Config::verify`); `None` for
+    /// generators that do not emit machine code.
+    fn machine_reg(&self, _r: Reg) -> Option<u8> {
+        None
+    }
+
     /// Moves the labels out (offset, name), sorted by offset, after `seal`: kept in the
     /// kernel's `MachineCode::labels`. Generators without labels return none.
     fn take_labels(&mut self) -> Vec<(usize, String)> {

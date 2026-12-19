@@ -28,6 +28,7 @@ use std::fmt::Write;
 
 pub mod arm;
 pub mod riscv;
+pub mod verify;
 pub mod x86;
 
 #[cfg(test)]
