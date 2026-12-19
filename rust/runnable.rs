@@ -11,7 +11,6 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
-use super::bridge::Pool;
 use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
@@ -81,8 +80,8 @@ pub struct Application {
     /// `promote`: the wide MIR (`Builder::wide`), complexified as `bytecode.mir` is: the AVX-512
     /// kernel's on x86-64, every kernel's on AArch64 and RISC-V
     pub wide: Option<KernelMir>,
-    /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR (`Builder::optimize_mir`),
-    /// bridged with all its generator's registers; `compiled` is made from it
+    /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR
+    /// (`Builder::prepare_kernel_mirs`), bridged with all its generator's registers; `compiled` is made from it
     pub fast_complex: Option<KernelMir>,
 }
 
@@ -1369,38 +1368,10 @@ impl Application {
         // the code generators trust the MIR: a corrupt or hand-made file is refused here
         mir.validate(&prog)?;
 
-        // `promote`: the bridge allocator (and its coalescing) on the loaded MIR, e.g. a kernel
-        // assembled outside symjit from compiled fragments. On MIR that went through it already,
-        // it finds little or nothing more to do.
+        // the kernels' MIRs, as compiling makes them (`Builder::prepare_kernel_mirs`)
         let mut mir = mir;
         let mut prog = prog;
-        prog.builder.wide = None;
-        prog.builder.fast_complex = None;
-        // the copies with more registers (`Builder::optimize_mir`), in the loaded stack
-        let pools = [
-            (prog.config().wants_wide_mir(), Pool::Wide),
-            (prog.config().wants_fast_complex_mir(), Pool::FastComplex),
-        ];
-        for (wanted, pool) in pools {
-            if wanted {
-                let mut m = mir.clone();
-                let need = crate::dag::allocate(prog.config(), pool, &mut m)?;
-                let k = Some(KernelMir {
-                    mir: m,
-                    count_stack: Some(prog.builder.stack_size().max(need)),
-                });
-                match pool {
-                    Pool::Wide => prog.builder.wide = k,
-                    _ => prog.builder.fast_complex = k,
-                }
-            }
-        }
-        if prog.config().promote() {
-            let need = crate::dag::allocate(prog.config(), Pool::Portable, &mut mir)?;
-            if need > prog.builder.stack_size() {
-                prog.builder.count_stack = Some(need);
-            }
-        }
+        prog.builder.prepare_kernel_mirs(&mut mir, false)?;
 
         let mut app = Application::with_mir(prog, reals, mir)?;
 
