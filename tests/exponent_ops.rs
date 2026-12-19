@@ -106,6 +106,22 @@ fn variants() -> Vec<Variant> {
     ]
 }
 
+/// a * b + c rounded once, as the kernels' `vfmadd` gives it: the CPU's FMA where there is one
+/// (`mul_add` calls the C library's `fma`, which MinGW's computes in software, off by an ulp for
+/// some inputs: tests under Wine failed)
+fn fma(a: f64, b: f64, c: f64) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("fma") {
+        #[target_feature(enable = "fma")]
+        fn hardware(a: f64, b: f64, c: f64) -> f64 {
+            use std::arch::x86_64::*;
+            _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)))
+        }
+        return unsafe { hardware(a, b, c) };
+    }
+    a.mul_add(b, c)
+}
+
 fn config(complex: bool, variant: fn(&mut Config)) -> Config {
     let mut c = base_config(); // `symbolica`: x is a parameter
     c.set_opt_level(2);
@@ -178,7 +194,7 @@ fn real_kernels() -> Result<()> {
                 let x = xs[i];
                 let xx = x * x;
                 let plain = f(xx) + xx;
-                let fused = x.mul_add(x, f(xx));
+                let fused = fma(x, x, f(xx));
                 assert_eq!(bits(got[0]), bits(f(x)), "{tag} {what} x = {x:e}");
                 assert!(
                     bits(got[1]) == bits(plain) || (c.fastmath() && bits(got[1]) == bits(fused)),

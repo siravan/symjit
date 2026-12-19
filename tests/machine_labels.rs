@@ -28,15 +28,16 @@ fn config_for(ty: &str, complex: bool) -> Config {
     config
 }
 
-/// does this host run AVX (else symjit's x86 generator falls back to SSE)?
+/// does symjit make AVX code for `amd` here (`Config::cpu_has_avx`; else its x86 generator falls
+/// back to SSE)? An x86-64 host with AVX and FMA, or any other host (x86-64-v3 is assumed)
 fn host_has_avx() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        is_x86_feature_detected!("avx")
+        is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        false
+        true
     }
 }
 

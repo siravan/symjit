@@ -112,7 +112,8 @@ directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_
 bit field in `RustyCompiler.__init__` (`engine.py`) that must match the constants at the top of
 `rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit;
 new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved from `.sjb` version 5 and as
-`opt_ext` in the JSON/TOML options). `ty` strings: `native`, `amd`,
+`opt_ext` in the JSON/TOML options). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
+else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_avx`),
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
 `lockstep` 256. `measure(...)` keys: `ker-scalar-size`, `ker-simd-size`, `ker-fast-size`, `mir-size`,

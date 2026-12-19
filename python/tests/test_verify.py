@@ -12,6 +12,7 @@ every compilation, to check a whole test suite.
 import os
 import re
 import unittest
+import warnings
 
 from sympy import Piecewise, exp, sin, symbols
 
@@ -80,6 +81,15 @@ class ReportTests(unittest.TestCase):
                     self.assertGreater(int(count), 10)
                     self.assertEqual(errors, "0")
                 self.assertEqual(found[0][0], "scalar")
+
+    def test_sse(self):
+        # the SSE generator (`amd-sse`, or `amd` on an x86-64 CPU without AVX): its `ifelse` reads
+        # 16 bytes from an 8-byte scratch slot with `andnpd`, upper half unused
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            f = sample(ty="amd-sse")
+        for _, a, _, errors, _ in headers(verify(f)):
+            self.assertEqual((a, errors), ("x86_64", "0"))
 
     def test_complex(self):
         for fast_complex in (True, False):
