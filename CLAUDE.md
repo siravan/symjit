@@ -88,6 +88,9 @@ permit" otherwise).
 `test_fuzz.py` (random expressions × ~10 option sets against numpy; `SYMJIT_FUZZ_VERBOSE=1` prints each case,
 needed to find a process-aborting panic), `test_composer_fuzz.py` (the `Composer` interface against a numpy
 interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` (ulp errors against mpmath),
+`test_api.py` (the public API against independent references: `Func` calling conventions, `compile_ode`/
+`compile_jac` with `solve_ivp`, CellML models in `examples/cellml`, save/load, `callable_quad`/`callable_filter`,
+`defuns`, `Sum`/`Product`, `coroutines`, Symbolica evaluators; its `expectedFailure` tests state open bugs),
 `test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
 `<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped),
