@@ -2187,8 +2187,9 @@ pub fn verify(
         if let Flow::Call(t) = e.flow
             && (t < body || t >= body_end)
         {
-            // a call of the kernel itself (`@self`, recursion): the kernel convention
-            e.flow = Flow::External(None);
+            // a call of the kernel itself (`@self`, recursion): the kernel convention, as
+            // `Frame::calls` records it under `@self`
+            e.flow = Flow::External(Some("@self".to_string()));
         }
         let call_reads = match &e.flow {
             Flow::External(Some(op)) => match frame.calls.get(op) {

@@ -274,7 +274,7 @@ impl DagAllocator {
         }
         let prog = self.build(&code)?;
         let (code, slots) = self.compile(&prog)?;
-        let mut code = crate::coalesce::coalesce(code);
+        let mut code = crate::coalesce::coalesce(code, false);
         if prog.end {
             code.push(Instruction::End);
         }
@@ -1196,7 +1196,7 @@ mod tests {
         let (code, slots) = a
             .compile(&prog)
             .unwrap_or_else(|| panic!("compile {code:?}"));
-        let mut code = crate::coalesce::coalesce(code);
+        let mut code = crate::coalesce::coalesce(code, false);
         code.push(Instruction::End);
         (code, slots)
     }
@@ -1360,7 +1360,7 @@ mod tests {
             for order in [sched.clone(), program_order(&sched)] {
                 let (got_code, _) = a.allocate(&prog, &order).expect("allocate");
                 lens.push(got_code.len());
-                let mut got_code = crate::coalesce::coalesce(got_code);
+                let mut got_code = crate::coalesce::coalesce(got_code, false);
                 got_code.push(Instruction::End);
                 assert_eq!(eval(&got_code, &mem, &consts), want, "seed {seed}");
             }

@@ -119,7 +119,7 @@ impl BridgeAllocator {
         self.allocate();
         let code = self.rewrite(code);
         let code = Self::peephole(code.iter().collect());
-        crate::coalesce::coalesce(code.iter().collect())
+        crate::coalesce::coalesce(code.iter().collect(), self.is_complexified)
     }
 
     /// The registers of the pool (`Config::count_scratch` and its counterparts)

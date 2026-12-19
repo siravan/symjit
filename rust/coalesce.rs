@@ -12,7 +12,9 @@
 //!   `a - b`, `a - t` → `a + b`, `-t` → `b` (the sign of a NaN result may differ);
 //! - dead register operations removed (`Mov`, `Bi`, `Uni`, loads into a register).
 //!
-//! Labels, branches, calls and argument transfers are barriers: every register is live there.
+//! Labels, branches, calls and argument transfers are barriers: no rewrite crosses them, and every
+//! register is live at them, except at calls (they read their arguments only) and at the end of
+//! the program (its results are in memory).
 //! Results are unchanged, bit for bit (but for the sign of NaNs).
 
 use crate::mir::{BinOp, Instruction, UniOp};
@@ -32,6 +34,12 @@ fn bit(r: &Reg) -> Mask {
         Reg::Static(_) => ALL,
     }
 }
+
+/// what a function call may read (`live_out`): the special registers (%$, %t, %l, %r: its
+/// arguments), and in complexified MIR the scratch `Gen(0..4)` (the generators' `call_complex`
+/// takes a complex argument from `Gen(0)`, `Gen(1)`)
+const CALL_READS: Mask = 0b1111 << 32;
+const CALL_READS_COMPLEXIFIED: Mask = CALL_READS | 0b1111;
 
 fn is_gen(r: &Reg) -> bool {
     matches!(r, Reg::Gen(k) if *k < 32)
@@ -77,12 +85,28 @@ fn uses(q: &Instruction) -> (Mask, Mask) {
 }
 
 /// live registers after each instruction
-fn live_out(code: &[Instruction]) -> Vec<Mask> {
+fn live_out(code: &[Instruction], complexified: bool) -> Vec<Mask> {
+    let call_reads = if complexified {
+        CALL_READS_COMPLEXIFIED
+    } else {
+        CALL_READS
+    };
     let mut out = vec![0; code.len()];
-    let mut live = ALL;
+    // `code` is a whole program (`coalesce`): at its end (or its `End`), no register is live,
+    // because its results are in memory (the epilogues, the fast kernels' included, read them from
+    // there); a value left in a register there, such as a copy the bridge made of a promoted slot,
+    // is dead
+    let mut live = 0;
     for (i, q) in code.iter().enumerate().rev() {
         out[i] = live;
-        live = if barrier(q) {
+        live = if matches!(q, Instruction::End) {
+            0
+        } else if matches!(q, Instruction::Call { num_args, .. } if *num_args > 0) {
+            // a function call reads its arguments (%l, %r; a complex call in complexified MIR
+            // Gen(0), Gen(1)) and no other register: liveness flows through it (it stays a
+            // barrier for the rewrites), so a copy left before it and read nowhere is dead
+            live | call_reads
+        } else if barrier(q) {
             ALL
         } else {
             let (r, w) = uses(q);
@@ -217,8 +241,13 @@ fn propagate(code: &mut [Instruction]) -> bool {
 /// the move (the expression compiler's accumulator: a value built in `%0`, saved to its own
 /// register and used on), those reads read `d` instead, up to x's next write or the end of its
 /// live range, provided `d` keeps the value that long (not written while x is live).
-fn coalesce_defs(code: &mut [Instruction], dead: &mut [bool], accumulators: bool) -> bool {
-    let live = live_out(code);
+fn coalesce_defs(
+    code: &mut [Instruction],
+    dead: &mut [bool],
+    accumulators: bool,
+    complexified: bool,
+) -> bool {
+    let live = live_out(code, complexified);
     let mut changed = false;
     let mut i = 0;
     while i < code.len() {
@@ -387,8 +416,8 @@ fn fold_negations(code: &mut [Instruction]) -> bool {
 
 /// removes pure operations whose result (a general register or %Ret) is never read: %Ret is read
 /// explicitly only, or at a barrier (a call's result, the end), where everything is live
-fn remove_dead(code: &mut [Instruction], dead: &mut [bool]) -> bool {
-    let live = live_out(code);
+fn remove_dead(code: &mut [Instruction], dead: &mut [bool], complexified: bool) -> bool {
+    let live = live_out(code, complexified);
     let mut changed = false;
     for i in 0..code.len() {
         if dead[i] {
@@ -413,7 +442,10 @@ fn compact(code: Vec<Instruction>, dead: &[bool]) -> Vec<Instruction> {
         .collect()
 }
 
-pub fn coalesce(mut code: Vec<Instruction>) -> Vec<Instruction> {
+/// Coalesces `code`, a whole program (straight-line or with branches; the bridge and the `dag`
+/// allocator pass theirs, without loops and not in compress mode): its end is the program's.
+/// `complexified`: complexified MIR, whose complex calls read `Gen(0)`, `Gen(1)`.
+pub fn coalesce(mut code: Vec<Instruction>, complexified: bool) -> Vec<Instruction> {
     // the accumulator renaming only once the rest has converged: earlier, it can leave in-place
     // negations (`%0 := -%0`) that hide a double negation from `fold_negations`
     for accumulators in [false, true] {
@@ -421,10 +453,10 @@ pub fn coalesce(mut code: Vec<Instruction>) -> Vec<Instruction> {
             let mut changed = propagate(&mut code);
             changed |= fold_negations(&mut code);
             let mut dead = vec![false; code.len()];
-            changed |= coalesce_defs(&mut code, &mut dead, accumulators);
+            changed |= coalesce_defs(&mut code, &mut dead, accumulators, complexified);
             code = compact(code, &dead);
             let mut dead = vec![false; code.len()];
-            changed |= remove_dead(&mut code, &mut dead);
+            changed |= remove_dead(&mut code, &mut dead, complexified);
             code = compact(code, &dead);
             if !changed {
                 break;
@@ -475,7 +507,7 @@ mod tests {
             save(g(4), 12),
             Instruction::End,
         ];
-        let out = coalesce(code);
+        let out = coalesce(code, false);
         assert_eq!(
             text(&out),
             text(&[
@@ -502,7 +534,7 @@ mod tests {
             save(g(4), 12),
             Instruction::End,
         ];
-        let out = coalesce(code);
+        let out = coalesce(code, false);
         // %0's value must still reach the second Plus
         assert!(has(&out, &bi(BinOp::Plus, g(4), g(0), g(3))), "{out:?}");
         assert!(has(&out, &bi(BinOp::Times, g(0), g(1), g(2))), "{out:?}");
@@ -522,7 +554,7 @@ mod tests {
             save(g(4), 12),
             Instruction::End,
         ];
-        let out = coalesce(code);
+        let out = coalesce(code, false);
         assert!(has(&out, &bi(BinOp::Times, g(0), g(1), g(2))), "{out:?}");
         assert!(has(&out, &bi(BinOp::Plus, g(4), g(0), g(5))), "{out:?}");
     }

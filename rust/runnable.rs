@@ -1168,6 +1168,15 @@ impl Application {
                 } else {
                     Conv::Regs(num_args)
                 };
+                // a recursive call is emitted as `call @self` (`Mir::rerun`): the callee, this
+                // kernel, reads its parameters from the argument slots (two each if complex)
+                if matches!(
+                    self.bytecode.mir.find_op(&label),
+                    Ok(crate::code::Func::Recursive)
+                ) {
+                    let n = self.count_params * if config.is_complex() { 2 } else { 1 };
+                    calls.insert("@self".to_string(), Conv::Stack(n));
+                }
                 calls.insert(label.clone(), conv);
             }
         }
