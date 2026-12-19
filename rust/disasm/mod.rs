@@ -285,10 +285,16 @@ fn is_address(name: &str) -> bool {
     name.starts_with("_func_") || name.starts_with("_simd_") || name.starts_with("_env_")
 }
 
-/// the 8 bytes at `ofs` as a double
-fn double_at(code: &[u8], ofs: usize) -> Option<f64> {
+/// the constant at `ofs`, as text: the 8 bytes as a double, or (`f32`: an f32 kernel's data area,
+/// the float in both halves) the low 4 as a float
+fn constant_at(code: &[u8], ofs: usize, f32: bool) -> Option<String> {
     let b = code.get(ofs..ofs + 8)?;
-    Some(f64::from_le_bytes(b.try_into().ok()?))
+    let q = u64::from_le_bytes(b.try_into().ok()?);
+    Some(if f32 {
+        format!("{:?}", f32::from_bits(q as u32))
+    } else {
+        format!("{:?}", f64::from_bits(q))
+    })
 }
 
 /// a label as an assembler symbol: local (`.L`), with only the characters `as` accepts; with
@@ -421,8 +427,9 @@ pub fn listing(
         (0, code_end)
     };
 
+    let f32 = kind.ends_with("-f32");
     let mut items = dec.decode(&code[..code_end]);
-    items.extend(data_items(code, code_end, &by_offset, kind.ends_with("-f32")));
+    items.extend(data_items(code, code_end, &by_offset, f32));
 
     // the points a label can be written at: item starts and the end
     let mut points: HashSet<usize> = items.iter().map(|i| i.pc).collect();
@@ -632,8 +639,8 @@ pub fn listing(
             };
             let label = by_offset.get(&t).and_then(|v| v.last());
             if t >= code_end && label.map(|l| !is_address(l)).unwrap_or(false) {
-                if let Some(x) = double_at(code, t) {
-                    let _ = write!(c, " = {:?}", x);
+                if let Some(x) = constant_at(code, t, f32) {
+                    let _ = write!(c, " = {}", x);
                 }
             }
             comment.push(c);

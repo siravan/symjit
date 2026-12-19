@@ -722,6 +722,13 @@ fn f32_kernels() {
                 // the hex form covers the whole kernel
                 let hex = app.disassemble(kind, &DisassemblerOptions::new()).unwrap();
                 assert!(hex.contains(&format!("{} bytes", bytes.len())), "{hex}");
+                // and a load of a constant notes its float, not the 8 bytes read as a double
+                // (0x4060000040600000 = 128.00000190734863); RISC-V's auipc + flw pairs have no
+                // note
+                if arch != "riscv64" {
+                    assert!(hex.contains("> = 3.5"), "{hex}");
+                }
+                assert!(!hex.contains("= 128.0000019"), "{hex}");
                 checked += 1;
                 done.push(format!(
                     "{arch} {kind}{}",
