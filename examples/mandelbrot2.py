@@ -29,8 +29,6 @@ f = compile_func([a, b], [X, Y], **args)
 
 t1 = time.perf_counter_ns()
 
-print(f.dumps("bytecode"))
-
 X, Y = f(A, B)
 
 t2 = time.perf_counter_ns()
