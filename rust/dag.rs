@@ -23,7 +23,9 @@
 //! Then the bridge's coalescing (`crate::coalesce`) runs on the result. A program the pass cannot
 //! take goes to the bridge allocator (`BridgeAllocator`) instead: compress mode, complex programs,
 //! calls, labels and branches, `IfElse`, registers other than `Gen`, `Ret` and `Temp`, a stack
-//! slot read before it is written or in the argument area, more than `DAG_MAX` instructions.
+//! slot read before it is written or in the argument area. There is no size limit: building the
+//! DAG is linear, and scheduling and allocation work on the DAG, which is no larger than the
+//! program (much smaller when the program repeats subexpressions, e.g. compiled without CSE).
 
 use std::collections::HashMap;
 
@@ -35,14 +37,6 @@ use super::mir::{ArithOp, BinOp, FusedOp, Instruction, Mir, UniOp};
 use super::serializer::MirWriter;
 use super::symbol::Loc;
 use super::utils::Reg;
-
-/// The largest program (MIR instructions) the pass takes; no limit with the cargo feature `testing`
-/// (for experiments on larger programs)
-pub const DAG_MAX: usize = if cfg!(feature = "testing") {
-    usize::MAX
-} else {
-    1 << 14
-};
 
 /// `promote`'s register pass over `mir` for the kernels of `pool`: the `dag` allocator if the
 /// option is set and it takes the program, the bridge allocator otherwise. Returns the stack
@@ -269,9 +263,6 @@ impl DagAllocator {
             return None;
         }
         let code: Vec<Instruction> = mir.code.iter().collect();
-        if code.len() > DAG_MAX {
-            return None;
-        }
         let prog = self.build(&code)?;
         let (code, slots) = self.compile(&prog)?;
         let mut code = crate::coalesce::coalesce(code, false);
@@ -879,17 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn size_guard() {
-        // lifted by the cargo feature `testing` only
-        let want = if cfg!(feature = "testing") {
-            usize::MAX
-        } else {
-            1 << 14
-        };
-        assert_eq!(DAG_MAX, want);
-    }
-
-    #[test]
     fn ershov_numbers() {
         assert_eq!(ershov(&balanced().nodes), vec![1, 1, 1, 1, 2, 2, 3]);
 
@@ -1376,6 +1356,57 @@ mod tests {
             post_spilled > 0,
             "the programs do not tell the orders apart"
         );
+    }
+
+    /// programs far above the 16384 instructions `dag` once refused (`DAG_MAX`, up to 2.31.0) give
+    /// the same memory: 50000 rows of rewrites, and a chain 100000 operations deep (scheduling is
+    /// iterative, not recursive)
+    #[test]
+    fn large_programs() {
+        let consts = [0.5, -1.25, 3.0];
+        let mut rng = Rng(5);
+        let mem: Vec<f64> = (0..MEM)
+            .map(|_| 0.5 + rng.below(1000) as f64 / 997.0)
+            .collect();
+        let code = rewrites(3, MEM, 50_000);
+        assert!(code.len() > 50_000);
+        let (got, _) = run(&allocator(14), &code);
+        assert_eq!(eval(&got, &mem, &consts), eval(&code, &mem, &consts));
+
+        // x <- x * c0 + Mem[1], 100000 times, then stored in Mem[2]
+        let mut chain = vec![Instruction::Load {
+            dst: Reg::Gen(0),
+            loc: Loc::Mem(0),
+        }];
+        for _ in 0..100_000 {
+            chain.push(Instruction::Load {
+                dst: Reg::Gen(1),
+                loc: Loc::Mem(1),
+            });
+            chain.push(Instruction::LoadConst {
+                dst: Reg::Gen(2),
+                idx: 0,
+            });
+            chain.push(Instruction::Bi {
+                op: BinOp::Times,
+                dst: Reg::Gen(0),
+                s1: Reg::Gen(0),
+                s2: Reg::Gen(2),
+            });
+            chain.push(Instruction::Bi {
+                op: BinOp::Plus,
+                dst: Reg::Gen(0),
+                s1: Reg::Gen(0),
+                s2: Reg::Gen(1),
+            });
+        }
+        chain.push(Instruction::Save {
+            src: Reg::Gen(0),
+            loc: Loc::Mem(2),
+        });
+        chain.push(Instruction::End);
+        let (got, _) = run(&allocator(14), &chain);
+        assert_eq!(eval(&got, &mem, &consts), eval(&chain, &mem, &consts));
     }
 
     /// outputs that overwrite each other's inputs (a swap through memory) are stored after every

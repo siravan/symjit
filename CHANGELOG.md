@@ -1,11 +1,11 @@
 # Version 2.31.0
 
 * `promote` and `dag` options added.
-* A register verifier is implemented to test the correctness of the generated kernels.
+* A register verifier is implemented to test the correctness of the generated kernels. It also
+  notes operations on constants only (constant tracking: what constant folding would remove).
 * Exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`) added to facilitate implementing
   inlined SIMD math operations.
 * Compiling and loading MIR in one place (`Builder::prepare_kernel_mirs`).
-* A `testing` cargo feature for experiments only.
 * Cleanup with `cargo clippy` (Rust 1.99): mainly collapsing nested `if`/`if let`.
 
 # Version 2.30.0

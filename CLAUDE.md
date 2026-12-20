@@ -39,9 +39,7 @@ disassembler, `rust/disasm/`: `Application::disassemble`, `dump(.., "asm-<kernel
 and the register verifier, `rust/disasm/verify.rs`: `Application::verify`, `dump(.., "verify-<kernel>")`,
 the `verify` option; enabled for the wheels in `pyproject.toml`; `cargo test --features disasm` adds
 `tests/disasm.rs`, `tests/verify.rs` and the decoder tables, regenerated from the encoding tests by
-`rust/disasm/gen_tests.py`), `testing` (experiments only,
-never in a release or wheel: lifts the optimization passes' size guards, so far `dag::DAG_MAX`, to try them
-on larger programs).
+`rust/disasm/gen_tests.py`).
 
 Integration tests take their options from `tests/symjit.toml` through `tests/common/mod.rs` `base_config()`
 (it sets `SYMJIT_TOML` once); every `Config` in `tests/` must come from it, so that a `symjit.toml` in the
@@ -171,7 +169,7 @@ per-host baseline (run by hand, not in the test suite).
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
    `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
    stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
-   programs as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
+   programs of any size as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
    MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
    more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).
    `mir/interpreter.rs` is the bytecode interpreter. Complex numbers:
@@ -223,7 +221,10 @@ per-host baseline (run by hand, not in the test suite).
    text, per architecture a rule per instruction (what it reads and writes) and the calling conventions.
    Errors: a read of a register or `Mem`/`Stack` granule valid on no path (may-analysis: an `ifelse`'s select
    reads slots each branch writes), an output not written on every path, an instruction without a rule;
-   warnings: dead stores (backward liveness). Funclets are summarized; general registers holding a constant
+   warnings: dead stores (backward liveness); notes: constant tracking (`check_constants`, a forward analysis
+   of which instruction defined the constant each place holds: pool loads, immediates, zeroing idioms; not
+   the parameters), the operations and math calls on constants only, i.e. what constant folding would
+   remove (`Report::constants`, after a `# constants` line). Funclets are summarized; general registers holding a constant
    or an address (`add x9, x24, #k`, `lui`/`addi`) are tracked in straight-line code, so stores through them
    and the result pointers passed to calls (complex functions, the kernel convention's `Stack[4]`) count.
    `verify` (`opt_ext` `VERIFY`; `verify = true` in `tests/symjit.toml`, Python `verify=True` or

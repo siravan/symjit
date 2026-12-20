@@ -140,6 +140,70 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(headers(quiet), headers(report))
 
 
+def constant_notes(report):
+    # the constant tracking's notes: (message without the MIR instruction, ...)
+    return [re.sub(r" \(MIR instruction \d+\)", "", line.split(": ", 1)[1].split("    #")[0])
+            for line in report.split("\n") if line.startswith("note ")]
+
+
+@unittest.skipUnless(HAS_VERIFIER, "symjit built without its disassembler (cargo feature `disasm`)")
+class ConstantTests(unittest.TestCase):
+    """constant tracking: notes on the operations whose inputs are all constants"""
+
+    @staticmethod
+    def composer():
+        # sqrt(2) * 3 and sin(0.5): constants computed in the kernel; x * sqrt(2): not
+        c = symjit.Composer(1, 2)
+        x0 = c.arg(0)
+        r2 = c.sqrt(c.constant(2.0))
+        t = c.fmul(r2, c.constant(3.0))
+        s = c.function("sin", c.constant(0.5))
+        c.assign(c.out(0), c.fadd(c.fmul(t, x0), s))
+        c.assign(c.out(1), c.fmul(c.fmul(x0, r2), x0))
+        return c
+
+    def test_found(self):
+        for ty in ("amd", "arm", "riscv"):
+            with self.subTest(ty=ty):
+                f = symjit.compile_composer(self.composer(), ty=ty, verify=True)
+                report = verify(f, "scalar")
+                self.assertIn("# constants: 3 operations on constants (3 MIR instructions)", report)
+                self.assertEqual(constant_notes(report), [
+                    "computes a constant from constants",
+                    "computes a constant from constants",
+                    "calls sin with constant arguments",
+                ])
+                # notes are neither errors nor warnings
+                self.assertEqual(headers(report)[0][3:], ("0", "0"))
+
+    def test_parameters_are_not_constants(self):
+        # a parameter is read-only but not a constant (Symbolica passes its inputs as parameters)
+        a = symbols("a")
+        f = compile_func([x], [x * a + 1.0], params=[a], ty="riscv")
+        self.assertEqual(constant_notes(verify(f)), [])
+
+    def test_folded_input(self):
+        # SymPy's numbers are folded before symjit sees them
+        f = compile_func([x], [x * 3.5 + sin(x) * 2 ** 0.5 + 2.25])
+        self.assertNotIn("# constants", verify(f))
+
+    def test_loop_counter(self):
+        # a loop counter starts as a constant, but its value differs from one iteration to the
+        # next: not a constant
+        from sympy import Sum
+        k = symbols("k")
+        for ty in ("amd", "arm", "riscv"):
+            with self.subTest(ty=ty):
+                f = compile_func([x], [Sum(x ** k / (k + 1), (k, 0, 20))], ty=ty)
+                self.assertEqual(constant_notes(verify(f, "scalar")), [])
+
+    def test_quiet(self):
+        f = symjit.compile_composer(self.composer())
+        quiet = verify(f, "scalar", warnings=False)
+        self.assertNotIn("note ", quiet)
+        self.assertNotIn("# constants", quiet)
+
+
 @unittest.skipUnless(HAS_VERIFIER, "symjit built without its disassembler (cargo feature `disasm`)")
 class OptionTests(unittest.TestCase):
     def test_compile_with_verify(self):
