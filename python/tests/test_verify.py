@@ -10,6 +10,7 @@ every compilation, to check a whole test suite.
 """
 
 import os
+import platform
 import re
 import unittest
 import warnings
@@ -102,8 +103,10 @@ class ReportTests(unittest.TestCase):
     def test_one_kernel(self):
         found = headers(verify(sample(), "scalar"))
         self.assertEqual([h[0] for h in found], ["scalar"])
-        found = headers(verify(sample(), ["scalar", "simd"]))
-        self.assertEqual(found[0][0], "scalar")
+        # RISC-V has only the scalar kernel
+        both = ["scalar"] if platform.machine().lower() == "riscv64" else ["scalar", "simd"]
+        found = headers(verify(sample(), both))
+        self.assertEqual([h[0] for h in found], both)
 
     def test_missing_kernel(self):
         # no fast kernel: two inputs, two outputs
