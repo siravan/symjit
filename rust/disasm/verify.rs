@@ -449,12 +449,14 @@ fn parse_int(s: &str) -> Option<i64> {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
+    // hexadecimal: a bit pattern, up to 64 bits (`movabs rcx, 0x80b6802c7d48561c`: the slot numbers
+    // packed for a compressed program's `_ultra` funclet calls)
     let v = if let Some(h) = s.strip_prefix("0x") {
-        i64::from_str_radix(h, 16).ok()?
+        u64::from_str_radix(h, 16).ok()? as i64
     } else {
         s.parse::<i64>().ok()?
     };
-    Some(if neg { -v } else { v })
+    Some(if neg { v.wrapping_neg() } else { v })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2809,5 +2811,24 @@ impl Analysis<'_> {
 
     fn index_of(&self, p: Place, index: &HashMap<Place, usize>) -> usize {
         index[&p]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_int;
+
+    #[test]
+    fn integers() {
+        assert_eq!(parse_int("42"), Some(42));
+        assert_eq!(parse_int("-0x10"), Some(-16));
+        assert_eq!(parse_int("+0x7fffffffffffffff"), Some(i64::MAX));
+        // a 64-bit pattern with the top bit set (`movabs`)
+        assert_eq!(
+            parse_int("0x80b6802c7d48561c"),
+            Some(0x80b6802c7d48561cu64 as i64)
+        );
+        assert_eq!(parse_int("0x1ffffffffffffffff"), None);
+        assert_eq!(parse_int("rcx"), None);
     }
 }
