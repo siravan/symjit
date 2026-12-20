@@ -64,10 +64,12 @@ OPTIONS = {
     "no-fastmath": (["--no-fastmath"], False),
     "compress": (["--compress"], False),
     "no-cse": (["--no-cse"], False),
+    "dag": (["--dag"], False),
+    "dag-no-cse": (["--dag", "--no-cse"], False),
     "no-fast-complex": (["--no-fast_complex"], True),
 }
 # no-cse is not run by default: the code of the wide sums gets 6-8x larger (impedance: 75 MiB, 7 minutes)
-DEFAULT_OPTIONS = [o for o in OPTIONS if o != "no-cse"]
+DEFAULT_OPTIONS = [o for o in OPTIONS if o not in ("no-cse", "dag-no-cse")]
 
 
 def run(example, option, quick, timeout, cache):

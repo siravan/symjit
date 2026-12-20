@@ -5,7 +5,6 @@
 * Exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`) added to facilitate implementing
   inlined SIMD math operations.
 * Compiling and loading MIR in one place (`Builder::prepare_kernel_mirs`).
-* A `testing` cargo feature for experiments only.
 * Cleanup with `cargo clippy` (Rust 1.99): mainly collapsing nested `if`/`if let`.
 
 # Version 2.30.0

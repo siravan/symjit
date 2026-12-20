@@ -46,9 +46,6 @@ sympy = []
 # the disassembler (rust/disasm/): Application::disassemble and dump(.., "asm-<kernel>" | "listing-<kernel>");
 # it only reads finished machine code, so without it symjit is unchanged (the Python wheels enable it)
 disasm = []
-# for experiments and tests only, never in a release: lifts the size guards that keep the optimization
-# passes off programs they were not designed or measured for (`dag`: `DAG_MAX`)
-testing = []
 
 [profile.profiling]
   inherits = "release"
