@@ -1,4 +1,4 @@
-from sympy.plotting.series import lambdify
+from sympy import lambdify
 import util
 
 args = util.process_argv()
