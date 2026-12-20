@@ -73,7 +73,7 @@ impl BridgeAllocator {
 
     pub fn optimize(&mut self, mir: &mut Mir) -> Result<()> {
         if self.config.compress() {
-            return Ok(());
+            // return Ok(());
         }
 
         let code: Vec<Instruction> = mir.code.iter().collect();
@@ -328,7 +328,11 @@ impl BridgeAllocator {
                     self.load(cond, ip, true);
                 }
                 Instruction::Branch { label } => {
-                    u = target(&at_label, label);
+                    u = if label == ".ret" {
+                        0
+                    } else {
+                        target(&at_label, label)
+                    };
                 }
                 Instruction::BranchIf { cond, label, .. } => {
                     u |= target(&at_label, label);
