@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Symjit (2.28) is a JIT compiler that turns SymPy/Symbolica
+Symjit (2.31) is a JIT compiler that turns SymPy/Symbolica
 expressions into machine code (AMD64 with SSE/AVX/AVX2/AVX-512, ARM64/NEON, RISC-V64) without LLVM. It is a
 Rust `cdylib`/`rlib` (`rust/lib.rs`, crate `symjit`) wrapped by a thin Python package (`python/symjit`) that
 talks to it over a C ABI with `ctypes`. The crate also has a public Rust API (`Compiler`, `Translator`,
@@ -14,15 +14,15 @@ talks to it over a C ABI with `ctypes`. The crate also has a public Rust API (`C
 [symjit-utils](https://github.com/siravan/symjit-utils)). Prose docs are in `docs/`
 (COMPILATION, COMPOSER, FUNCTIONS, INSPECTION, OPTIMIZATION, SYMBOLICA, COMPANIONS).
 
-Branches: `v230` is the main branch (the 2.30.x line; GitHub's default): new work branches off it and
-is merged into it. Each earlier minor version has its own maintenance branch: `v229` (2.29.x), `v228`
-(2.28.x), `v227` (2.27.x).
+Branches: `v231` is the main branch (the 2.31.x line; GitHub's default): new work branches off it and
+is merged into it. Each earlier minor version has its own maintenance branch: `v230` (2.30.x), `v229`
+(2.29.x), `v228` (2.28.x), `v227` (2.27.x).
 
 ## Build, test, run
 
 ```bash
 cargo build --release --lib                  # -> target/release/libsymjit.so
-cargo test --release                         # ~2200 unit + integration tests
+cargo test --release                         # ~2550 unit + integration tests
 cargo test --lib amd::tests                  # one module; add a test name to run a single test
 cargo test --release --test call_capacity    # one integration test file
 ```
@@ -112,7 +112,7 @@ directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_
 bit field in `RustyCompiler.__init__` (`engine.py`) that must match the constants at the top of
 `rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit;
 new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved from `.sjb` version 5 and as
-`opt_ext` in the JSON/TOML options). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
+`opt_ext` in the JSON/TOML options: so far `promote` `0x1`, `dag` `0x2`, `avx512` `0x4`, `verify` `0x8`). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
 else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_avx`),
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
@@ -121,7 +121,7 @@ else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_a
 version, the body's length, then the body, then an FNV-1a checksum of everything before it, checked
 before parsing (`fnv1a64`, `write_checked`/`read_checked_body` in `runnable.rs`; symjit-wasm writes the
 same); the body starts with the library that wrote the file, `Application::PRODUCER`, e.g. `symjit 2.29.5` or `symjit-wasm ...`;
-the `Config` adds `opt_ext`, the second, 64-bit option bitmap, empty so far: `opt`'s 32 bits are all used;
+the `Config` adds `opt_ext`, the second, 64-bit option bitmap (`opt`'s 32 bits are all used);
 at the end, each called function's kind, `Config::call_kind`, which `load`/`from_json` check against the
 configuration's `Defuns`: a missing function or one of another kind is an error; a version above 5 is
 refused; `Application::sjb_producer` reads the header). Version 4 (2.27–2.29.4: the `Config`
@@ -169,7 +169,12 @@ per-host baseline (run by hand, not in the test suite).
    two reserved scratch registers, `Reg::Ret` (call results, first argument) and `Reg::Temp` (imaginary part of
    call arguments/results, constants loaded by fused ops). `mir/peephole.rs` (`optimize_peephole`, FMA/recip/
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
-   `Stack[..]` slots) follow; `mir/interpreter.rs` is the bytecode interpreter. Complex numbers:
+   `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
+   stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
+   programs as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
+   MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
+   more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).
+   `mir/interpreter.rs` is the bytecode interpreter. Complex numbers:
    `complexify.rs` lowers complex MIR to real MIR, while "fast complex" uses packed-`f64x2` generators
    (`amd/complex.rs`, `arm/complex.rs`).
 4. **Code generation**: the `Generator` trait (`generator.rs`) per architecture and kernel flavor:
