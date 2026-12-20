@@ -61,6 +61,9 @@ pub struct Frame {
     pub calls: HashMap<String, Conv>,
 }
 
+/// constant tracking: a place that holds no known constant
+const NOT_CONST: u32 = u32::MAX;
+
 /// one finding
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -78,6 +81,11 @@ pub struct Report {
     /// the instructions analyzed (body and funclets)
     pub instructions: usize,
     pub findings: Vec<Finding>,
+    /// constant tracking: the instructions of the body that compute a constant from constants
+    /// (pool loads, immediates, zeroing idioms; parameters are not constants), and the math
+    /// functions called with constant arguments: what constant folding would remove. Notes,
+    /// neither errors nor warnings
+    pub constants: Vec<Finding>,
     /// whether the clobber check ran: the kernel has `verify`'s trace labels (`@mir:..`)
     pub clobber_check: bool,
 }
@@ -121,6 +129,22 @@ impl fmt::Display for Report {
                 x.message,
                 x.insn
             )?;
+        }
+        if !self.constants.is_empty() {
+            let mir: HashSet<&str> = self
+                .constants
+                .iter()
+                .filter_map(|x| x.message.rsplit_once("(MIR instruction ").map(|m| m.1))
+                .collect();
+            writeln!(
+                f,
+                "# constants: {} operations on constants ({} MIR instructions)",
+                self.constants.len(),
+                mir.len()
+            )?;
+        }
+        for x in &self.constants {
+            writeln!(f, "note {:x}: {}    # {}", x.pc, x.message, x.insn)?;
         }
         Ok(())
     }
@@ -174,6 +198,8 @@ struct Effects {
     flow: Flow,
     /// a write to memory that is never written (parameters, constants)
     read_only_write: bool,
+    /// a write to memory at an address not followed (constant tracking: any granule)
+    writes_any: bool,
     /// the value the first operand, a general register, gets, when known: a constant or an
     /// address in a region (`lea rdi, [rbx+0x20]`, `add x9, x24, #1152`)
     defines: Option<Sym>,
@@ -184,8 +210,10 @@ struct Effects {
 enum Region {
     Mem,
     Stack,
-    /// the parameters and the constants
-    ReadOnly,
+    /// the parameters (read-only, not constants)
+    Params,
+    /// the constant pool (read-only)
+    Consts,
     /// the machine stack (`sp`, ARM and RISC-V: the return address saved around calls), below
     /// the kernel's frame: not tracked
     Machine,
@@ -217,21 +245,25 @@ fn mem_operand(base: Option<Sym>, ofs: i64, width: usize, addr: Vec<Place>) -> O
             places: granules(Place::Mem, o + ofs, width),
             addr,
             read_only: false,
+            pool: false,
         },
         Some(Sym::Addr(Region::Stack, o)) => Opnd::Mem {
             places: granules(Place::Stack, o + ofs, width),
             addr,
             read_only: false,
+            pool: false,
         },
-        Some(Sym::Addr(Region::ReadOnly, _)) => Opnd::Mem {
+        Some(Sym::Addr(r @ (Region::Params | Region::Consts), _)) => Opnd::Mem {
             places: vec![],
             addr,
             read_only: true,
+            pool: r == Region::Consts,
         },
         _ => Opnd::Mem {
             places: vec![],
             addr,
             read_only: false,
+            pool: false,
         },
     }
 }
@@ -248,6 +280,8 @@ enum Opnd {
         places: Vec<Place>,
         addr: Vec<Place>,
         read_only: bool,
+        /// the constant pool (read-only): constants, not parameters
+        pool: bool,
     },
     /// a base register (not tracked), an immediate, a condition, ...
     None,
@@ -262,6 +296,7 @@ impl Opnd {
                 places,
                 addr,
                 read_only,
+                ..
             } => {
                 if places.is_empty() && !read_only {
                     out.push(Place::AnyMem);
@@ -282,10 +317,12 @@ impl Opnd {
                 places,
                 addr,
                 read_only,
+                ..
             } => {
                 e.writes.extend(places);
                 e.reads.extend(addr);
                 e.read_only_write |= *read_only;
+                e.writes_any |= places.is_empty() && !*read_only;
             }
             _ => {}
         }
@@ -344,6 +381,9 @@ trait Arch {
     fn base_region(&self, name: &str) -> Option<Region>;
     /// whether a general register takes an integer argument (a pointer) in calls
     fn is_arg_gpr(&self, name: &str) -> bool;
+    /// whether `mn` copies a value (loads, stores, moves, broadcasts, lane inserts): constant
+    /// tracking counts the other instructions computing constants from constants as foldable
+    fn is_move(&self, mn: &str) -> bool;
     /// the known value of a general register
     fn value(&self, name: &str, state: &ArchState) -> Option<Sym> {
         if let Some(r) = self.base_region(name) {
@@ -515,9 +555,31 @@ impl Arch for X86 {
         match name {
             "r13" => Some(Region::Mem),
             "rbx" => Some(Region::Stack),
-            "r15" => Some(Region::ReadOnly),
+            "r15" => Some(Region::Params),
             _ => None,
         }
+    }
+
+    fn is_move(&self, mn: &str) -> bool {
+        [
+            "mov",
+            "vmov",
+            "vbroadcast",
+            "vpbroadcast",
+            "lea",
+            "vinsert",
+            "vextract",
+            "vunpck",
+            "unpck",
+            "vperm",
+            "vshuf",
+            "shuf",
+            "kmov",
+            "push",
+            "pop",
+        ]
+        .iter()
+        .any(|p| mn.starts_with(p))
     }
 
     fn is_arg_gpr(&self, name: &str) -> bool {
@@ -589,6 +651,7 @@ impl Arch for X86 {
                     places: vec![],
                     addr,
                     read_only: true,
+                    pool: true,
                 });
             }
             return Ok(match (base, index) {
@@ -599,6 +662,7 @@ impl Arch for X86 {
                     places: vec![],
                     addr,
                     read_only: false,
+                    pool: false,
                 },
             });
         }
@@ -912,13 +976,45 @@ impl Arch for Arm {
             "x19" => Some(Region::Mem),
             "x24" => Some(Region::Stack),
             "sp" => Some(Region::Machine),
-            "x20" | "x25" => Some(Region::ReadOnly),
+            "x20" => Some(Region::Params),
+            "x25" => Some(Region::Consts),
             _ => None,
         }
     }
 
     fn is_arg_gpr(&self, name: &str) -> bool {
         matches!(name, "x0" | "x1" | "x2" | "x3" | "x4" | "x5" | "x6" | "x7")
+    }
+
+    fn is_move(&self, mn: &str) -> bool {
+        matches!(
+            mn,
+            "ldr"
+                | "ldur"
+                | "ldp"
+                | "ld1"
+                | "ld1r"
+                | "str"
+                | "stur"
+                | "stp"
+                | "st1"
+                | "fmov"
+                | "mov"
+                | "movi"
+                | "movz"
+                | "movk"
+                | "movn"
+                | "adr"
+                | "adrp"
+                | "dup"
+                | "ins"
+                | "umov"
+                | "zip1"
+                | "zip2"
+                | "trn1"
+                | "trn2"
+                | "ext"
+        )
     }
 
     fn operand(&self, text: &str, width: usize, state: &ArchState) -> Result<Opnd> {
@@ -970,6 +1066,7 @@ impl Arch for Arm {
                         places: vec![],
                         addr,
                         read_only: false,
+                        pool: false,
                     });
                 }
             }
@@ -979,6 +1076,7 @@ impl Arch for Arm {
                     places: vec![],
                     addr,
                     read_only: false,
+                    pool: false,
                 });
             }
             return Ok(mem_operand(self.value(parts[0], state), ofs, width, addr));
@@ -1207,13 +1305,32 @@ impl Arch for Riscv {
             "s1" => Some(Region::Mem),
             "s5" => Some(Region::Stack),
             "sp" => Some(Region::Machine),
-            "s4" => Some(Region::ReadOnly),
+            "s4" => Some(Region::Params),
             _ => None,
         }
     }
 
     fn is_arg_gpr(&self, name: &str) -> bool {
         matches!(name, "a0" | "a1" | "a2" | "a3" | "a4" | "a5" | "a6" | "a7")
+    }
+
+    fn is_move(&self, mn: &str) -> bool {
+        matches!(
+            mn,
+            "fld"
+                | "fsd"
+                | "ld"
+                | "sd"
+                | "lw"
+                | "sw"
+                | "fmv.d"
+                | "fmv.d.x"
+                | "fmv.x.d"
+                | "mv"
+                | "li"
+                | "lui"
+                | "auipc"
+        )
     }
 
     fn operand(&self, text: &str, width: usize, state: &ArchState) -> Result<Opnd> {
@@ -1473,6 +1590,14 @@ struct Insn {
     call_writes: Vec<usize>,
     /// reads memory at an address not followed (`Place::AnyMem`): for liveness, any granule
     reads_any: bool,
+    /// reads the constant pool (constant tracking: its memory operand is a constant)
+    pool: bool,
+    /// reads the parameters (read-only memory that is not constant)
+    params: bool,
+    /// copies a value (a load, store, move or broadcast): not an operation to fold
+    is_move: bool,
+    /// writes memory at an address not followed
+    writes_any: bool,
 }
 
 /// a funclet's summary
@@ -2154,15 +2279,40 @@ pub fn verify(
         let (mn, rest) = t.split_once(' ').unwrap_or((t, ""));
         let raw_ops = split_operands(rest);
         let raw: Vec<&str> = raw_ops.iter().map(|s| s.as_str()).collect();
-        let mut eff = if mn.starts_with('.') {
+        let ops = if mn.starts_with('.') {
             Err(anyhow!("not an instruction"))
         } else {
             let width = rules.width(mn, &raw);
             raw.iter()
                 .map(|o| rules.operand(o, width, &state))
                 .collect::<Result<Vec<_>>>()
-                .and_then(|ops| rules.effects(mn, &ops, &raw, refers.as_deref(), &mut state))
         };
+        // for the constant tracking: a load from the constant pool (a pool operand, or an
+        // operand naming a constant of the data area: RISC-V's `auipc` + load), a read of the
+        // parameters (read-only, not constants), a move
+        let data_label = refers.as_deref().is_some_and(|l| {
+            l.starts_with('_') && !l.starts_with("_func_") && !l.starts_with("_simd_")
+        });
+        let (mut pool, mut params) = (false, false);
+        if let Ok(ops) = &ops {
+            for o in ops {
+                if let Opnd::Mem {
+                    read_only: true,
+                    pool: p,
+                    ..
+                } = o
+                {
+                    pool |= *p;
+                    params |= !*p;
+                }
+            }
+            if data_label && ops.iter().any(|o| matches!(o, Opnd::Mem { .. })) {
+                pool = true;
+            }
+        }
+        let is_move = rules.is_move(mn);
+        let mut eff =
+            ops.and_then(|ops| rules.effects(mn, &ops, &raw, refers.as_deref(), &mut state));
         if let Ok(e) = &mut eff {
             if e.read_only_write {
                 read_only.push(item.pc);
@@ -2274,6 +2424,10 @@ pub fn verify(
             call_reads,
             call_writes,
             reads_any,
+            pool,
+            params,
+            is_move,
+            writes_any: e.writes_any,
         });
     }
 
@@ -2468,6 +2622,9 @@ pub fn verify(
     // that is not one of its destinations must not be live at the end of that code
     an.check_clobbers(labels, &main, &after, body_end);
 
+    // constant tracking (notes)
+    let constants = an.check_constants(entry, labels);
+
     let mut findings = an.findings;
     findings.sort_by_key(|f| (f.pc, !f.error));
     Ok(Report {
@@ -2475,11 +2632,181 @@ pub fn verify(
         kernel: kind.to_string(),
         instructions: analyzed,
         findings,
+        constants,
         clobber_check: labels.iter().any(|(_, n)| n.starts_with("@mir:")),
     })
 }
 
 impl Analysis<'_> {
+    /// constant tracking: the transfer of one instruction on the constants (`s[place]`: the
+    /// instruction that defined the constant the place holds, `NOT_CONST` if none); returns
+    /// whether the instruction's inputs are all constants
+    fn const_forward(&self, i: usize, s: &mut [u32]) -> bool {
+        let ins = &self.insns[i];
+        let def = i as u32;
+        let clear = |s: &mut [u32], set: &Bits| {
+            for k in set.ones() {
+                s[k] = NOT_CONST;
+            }
+        };
+        match &ins.flow {
+            Flow::Call(t) => {
+                // a funclet: what it may write is no longer known
+                match self.at.get(t).and_then(|k| self.summaries.get(k)) {
+                    Some(sum) => {
+                        for (k, v) in s.iter_mut().enumerate() {
+                            if !sum.keep.has(k) {
+                                *v = NOT_CONST;
+                            }
+                        }
+                    }
+                    None => s.fill(NOT_CONST),
+                }
+                false
+            }
+            Flow::External(op) => {
+                // a math function (register or complex convention) of constants; the kernel
+                // convention (`__Arg` slots: applets, recursion) may read the parameters and
+                // write memory, and internal functions (`_yield_`) are not math
+                let conv = op.as_deref().and_then(|o| self.frame.calls.get(o)).copied();
+                let pure = matches!(conv, Some(Conv::Regs(_) | Conv::Complex(_)))
+                    && !op.as_deref().is_some_and(|o| o.starts_with('_'));
+                let c = pure
+                    && !ins.call_reads.is_empty()
+                    && ins.call_reads.iter().all(|r| s[*r] != NOT_CONST);
+                clear(s, &self.clobber);
+                if !pure {
+                    clear(s, &self.any_mem);
+                }
+                for &w in ins.writes.iter().chain(&ins.merges).chain(&ins.call_writes) {
+                    s[w] = NOT_CONST;
+                }
+                if c {
+                    let parts = if matches!(conv, Some(Conv::Complex(_))) {
+                        2
+                    } else {
+                        1
+                    };
+                    for k in 0..parts {
+                        let a = self.arch.arg(k);
+                        if let Some(x) = self.places.iter().position(|p| *p == a) {
+                            s[x] = def;
+                        }
+                    }
+                    for &w in &ins.call_writes {
+                        s[w] = def;
+                    }
+                }
+                c
+            }
+            _ => {
+                if ins.writes_any {
+                    clear(s, &self.any_mem);
+                }
+                // a pool load through an address not followed (RISC-V `auipc` + `fld`) reads
+                // only the pool
+                let c = (!ins.reads_any || ins.pool)
+                    && !ins.params
+                    && ins.reads.iter().all(|r| s[*r] != NOT_CONST);
+                // a partial write: constant if the rest was (a new value, defined here)
+                for &m in &ins.merges {
+                    s[m] = if c && s[m] != NOT_CONST {
+                        def
+                    } else {
+                        NOT_CONST
+                    };
+                }
+                for &w in &ins.writes {
+                    s[w] = if c { def } else { NOT_CONST };
+                }
+                c
+            }
+        }
+    }
+
+    /// constant tracking over the body: a place holds a constant at a point if, on every path
+    /// to it, its value comes from the same instruction, whose inputs were constants (so a value
+    /// carried around a loop, such as a counter, is not a constant); the notes are the
+    /// instructions that compute a constant from constants
+    fn check_constants(&self, entry: usize, labels: &[(usize, String)]) -> Vec<Finding> {
+        let b0 = self.block[entry] as usize;
+        let mut before: HashMap<usize, Vec<u32>> = HashMap::new();
+        before.insert(b0, vec![NOT_CONST; self.n]);
+        let mut work = vec![b0];
+        while let Some(b) = work.pop() {
+            let mut s = before[&b].clone();
+            let (lo, hi) = self.blocks[b];
+            for i in lo..hi {
+                self.const_forward(i, &mut s);
+            }
+            for succ in self.block_succs(b) {
+                if let Succ::At(k) = succ {
+                    let bk = self.block[k] as usize;
+                    let changed = match before.get_mut(&bk) {
+                        Some(old) => {
+                            let mut changed = false;
+                            for (o, v) in old.iter_mut().zip(&s) {
+                                if *o != *v && *o != NOT_CONST {
+                                    *o = NOT_CONST;
+                                    changed = true;
+                                }
+                            }
+                            changed
+                        }
+                        None => {
+                            before.insert(bk, s.clone());
+                            true
+                        }
+                    };
+                    if changed {
+                        work.push(bk);
+                    }
+                }
+            }
+        }
+        let marks = mir_marks(labels);
+        let mut out = Vec::new();
+        let mut blocks: Vec<usize> = before.keys().copied().collect();
+        blocks.sort_unstable();
+        for b in blocks {
+            let mut s = before[&b].clone();
+            let (lo, hi) = self.blocks[b];
+            for i in lo..hi {
+                let c = self.const_forward(i, &mut s);
+                let ins = &self.insns[i];
+                let message = match &ins.flow {
+                    Flow::External(Some(op)) if c => format!("calls {op} with constant arguments"),
+                    Flow::Next | Flow::Branch(_)
+                        if c && !ins.is_move
+                            && (ins.pool || !ins.reads.is_empty())
+                            && ins
+                                .writes
+                                .iter()
+                                .chain(&ins.merges)
+                                .any(|w| matches!(self.places[*w], Place::F(_))) =>
+                    {
+                        "computes a constant from constants".to_string()
+                    }
+                    _ => continue,
+                };
+                let k = marks.partition_point(|m| m.0 <= ins.pc);
+                let origin = if k > 0 {
+                    format!(" (MIR instruction {})", marks[k - 1].1)
+                } else {
+                    String::new()
+                };
+                out.push(Finding {
+                    pc: ins.pc,
+                    insn: ins.text.clone(),
+                    error: false,
+                    message: format!("{message}{origin}"),
+                });
+            }
+        }
+        out.sort_by_key(|f| f.pc);
+        out
+    }
+
     fn index_of(&self, p: Place, index: &HashMap<Place, usize>) -> usize {
         index[&p]
     }

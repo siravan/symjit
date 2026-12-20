@@ -112,6 +112,24 @@ register as scratch that is in use). The compilation labels each MIR instruction
 defines (`@mir:<index>:<registers>`, labels only: the code is the same); `verify(f)` on a function compiled
 without `verify` cannot do this check, and its report says so (`no clobber check`).
 
+Notes: constant tracking lists the instructions that compute a constant from constants, and the math
+functions called with constant arguments: what constant folding would remove (symjit does not fold
+constants: SymPy and Symbolica fold theirs, but a Composer program, or a Symbolica evaluator such as one
+with `pow(1, -1)`, may compute some). A constant comes from the constant pool, an immediate or a
+zeroing idiom; parameters are not constants (Symbolica passes its inputs as parameters). A place holds a
+constant at a point if on every path its value comes from the same instruction, whose inputs were
+constants, so a value carried around a loop (a counter) is not one. The notes follow a `# constants: N
+operations on constants (M MIR instructions)` line (with `verify=True` each names its MIR instruction);
+they are neither errors nor warnings, and `warnings=False` leaves them out:
+
+```
+# verify scalar kernel, x86_64: 20 instructions, 0 errors, 0 warnings
+# constants: 3 operations on constants (3 MIR instructions)
+note 49: computes a constant from constants (MIR instruction 1)    # vsqrtsd xmm2, xmm0, xmm2
+note 5d: computes a constant from constants (MIR instruction 4)    # vmulsd xmm3, xmm2, xmm3
+note 74: calls sin with constant arguments (MIR instruction 7)    # call qword ptr [rip+_func_sin_]
+```
+
 The analysis is not a proof. Memory is tracked in 8-byte granules relative to `MEM` and `STACK` (and to
 registers loaded with their addresses), registers whole; a load through an address it does not follow (an index
 register: compress mode's funclet arguments) may read any slot, and requires none; a place written on only some paths may be read (the

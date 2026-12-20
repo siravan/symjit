@@ -221,7 +221,10 @@ per-host baseline (run by hand, not in the test suite).
    text, per architecture a rule per instruction (what it reads and writes) and the calling conventions.
    Errors: a read of a register or `Mem`/`Stack` granule valid on no path (may-analysis: an `ifelse`'s select
    reads slots each branch writes), an output not written on every path, an instruction without a rule;
-   warnings: dead stores (backward liveness). Funclets are summarized; general registers holding a constant
+   warnings: dead stores (backward liveness); notes: constant tracking (`check_constants`, a forward analysis
+   of which instruction defined the constant each place holds: pool loads, immediates, zeroing idioms; not
+   the parameters), the operations and math calls on constants only, i.e. what constant folding would
+   remove (`Report::constants`, after a `# constants` line). Funclets are summarized; general registers holding a constant
    or an address (`add x9, x24, #k`, `lui`/`addi`) are tracked in straight-line code, so stores through them
    and the result pointers passed to calls (complex functions, the kernel convention's `Stack[4]`) count.
    `verify` (`opt_ext` `VERIFY`; `verify = true` in `tests/symjit.toml`, Python `verify=True` or

@@ -168,11 +168,13 @@ def verify(f, kernel=None, warnings=True):
     each kernel's body: a read of a register or a memory slot that holds no value (e.g. a
     scratch register clobbered by the code generator), or an output not written, is an error;
     a register or stack slot written and overwritten before it is read is a warning (a dead
-    store).
+    store). Notes (`note` lines, counted in a `# constants` line) list the instructions that
+    compute a constant from constants (pool constants, not parameters) and the math functions
+    called with constant arguments: what constant folding would remove.
 
     kernel (default `None`, every kernel the function has): "scalar", "simd" or "fast", or a
     list of them.
-    warnings (default `True`): include the warnings in the report.
+    warnings (default `True`): include the warnings and the notes in the report.
 
     Raises `VerificationError` (with the report) if a kernel has errors.
 
@@ -210,7 +212,8 @@ def verify(f, kernel=None, warnings=True):
         lines = text.rstrip("\n").split("\n")
         failed |= any(line.startswith("error") for line in lines)
         if not warnings:
-            lines = [line for line in lines if not line.startswith("warning")]
+            lines = [line for line in lines
+                     if not line.startswith(("warning", "note", "# constants"))]
         reports.append("\n".join(lines))
 
     if not reports:
