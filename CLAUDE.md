@@ -195,7 +195,13 @@ per-host baseline (run by hand, not in the test suite).
    (and a GNU `as` pair in its tests), or f32 kernels using it are refused.
 6. **Compression mode** (`compress=True`, `topology.rs`, `statement.rs`): repeated expression shapes become
    funclets, called with their arguments in the funclet's spill area; the `_ultra` entry (all arguments
-   stack slots) gets their slot numbers packed into GPRs (`SUBROUTINE_ARGS` in `amd/mod.rs`).
+   stack slots) gets their slot numbers packed into GPRs (`SUBROUTINE_ARGS` in `amd/mod.rs`). Every x86-64
+   kernel and the NEON SIMD kernel use `ultra`; the AArch64 scalar and fast-complex generators (and RISC-V)
+   ignore it: they pass the arguments as in the plain call and leave the `_ultra` entry empty (it falls
+   through to the plain one), so the MIR and `.sjb` files are the same either way. On AArch64 a plain
+   argument load is one 4-byte instruction like a packing `movz`/`movk`, so packing saves no code there and
+   costs 2-3 instructions per argument; on x86-64 a plain load is 8-9 bytes against ~2.5 packed, and large
+   kernels (GL107795: 969 to 605 KB) run up to 20% faster on Zen 5 (2.31.1).
 7. **Stable math** (`stable_math`, `complexify.rs` `stable_*`): range-safe complex division, `1/z`, `abs` and
    `sqrt`, and negative integer powers, inlined in the complexified MIR with power-of-two scaling (exact, so
    in the normal range the bits equal the default code's). `stable_divide` puts the scaled numerator in

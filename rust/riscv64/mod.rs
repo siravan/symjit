@@ -602,7 +602,13 @@ impl Generator for RiscV {
         }
     }
 
-    fn save_args(&mut self, num_args: u8, _ultra: bool) {
+    fn save_args(&mut self, num_args: u8, ultra: bool) {
+        // no ultra here: the caller passes the arguments in registers, so the `_ultra` entry is
+        // empty and falls through to the plain entry, which saves them
+        if ultra {
+            return;
+        }
+
         for arg in 0..num_args.min(32) {
             self.save_d_to_loc(arg, self.config.location(arg));
         }
@@ -619,7 +625,13 @@ impl Generator for RiscV {
         }
     }
 
-    fn save_args_complex(&mut self, num_args: u8, _ultra: bool) {
+    fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        // no ultra here: the caller passes the arguments in registers, so the `_ultra` entry is
+        // empty and falls through to the plain entry, which saves them
+        if ultra {
+            return;
+        }
+
         for arg in 0..num_args.min(16) {
             self.save_c_to_loc(2 * arg, self.config.location(arg));
         }
