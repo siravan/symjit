@@ -73,7 +73,7 @@ impl BridgeAllocator {
 
     pub fn optimize(&mut self, mir: &mut Mir) -> Result<()> {
         if self.config.compress() {
-            // return Ok(());
+            return Ok(());
         }
 
         let code: Vec<Instruction> = mir.code.iter().collect();
