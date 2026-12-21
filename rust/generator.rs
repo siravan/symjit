@@ -181,6 +181,15 @@ pub trait Generator {
     fn call_complex(&mut self, op: &str, num_args: usize) -> Result<()>;
 
     fn call_funclet(&mut self, label: &str);
+
+    /// A call of the funclet `label` from the main body: before every label a `Call` targets
+    /// (`Mir::rerun`), so not from a funclet. AArch64 needs no link register save there (the
+    /// prologue saved it). Helpers such as complexify's `@complex_root` (and the inlined math
+    /// functions planned for 2.32) may come here too: a generator that treats them differently
+    /// must say so in both methods.
+    fn call_funclet_from_body(&mut self, label: &str) {
+        self.call_funclet(label)
+    }
     fn ret(&mut self);
 
     fn prologue_fast(&mut self, cap: usize, count_states: usize, count_obs: usize);

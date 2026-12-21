@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -1416,6 +1416,25 @@ impl Mir {
         let trace = self.config.verify() && ir.machine_reg(Reg::Ret).is_some();
         let mut index = 0usize;
 
+        // the main body: the code before the first label that a funclet call targets (a funclet's
+        // code starts at its label, so a call before it is not in a funclet)
+        let targets: HashSet<String> = self
+            .code
+            .iter()
+            .filter_map(|q| match q {
+                Instruction::Call { label, num_args: 0 } => Some(label),
+                _ => None,
+            })
+            .collect();
+        // (complexify's `@complex_root` helper, jumped over to `@jump_over_complex_root`, is not).
+        // `@complex_root` is the first of such helpers, not the only one: the inlined math
+        // functions planned for 2.32 will be helpers like it, placed where first used (in the main
+        // body or in a funclet) and called by `Call`. Each needs its region here, like
+        // `in_root`, so that the main body goes on after it and its calls take `call_funclet`, and
+        // its label in `arm/mod.rs` `call_funclet`/`call_funclet_from_body`.
+        let mut in_body = true;
+        let mut in_root = false;
+
         while let Some(ins) = iter.next() {
             if trace {
                 let fused = matches!(
@@ -1527,7 +1546,9 @@ impl Mir {
                     }
                 }
                 Instruction::Call { label, num_args } => {
-                    if *num_args == 0 {
+                    if *num_args == 0 && in_body && !in_root {
+                        ir.call_funclet_from_body(label);
+                    } else if *num_args == 0 {
                         ir.call_funclet(label);
                     } else {
                         let f = self.find_op(label)?;
@@ -1562,7 +1583,16 @@ impl Mir {
                         panic!("IfElse condition should be stored in the stack");
                     }
                 }
-                Instruction::Label { label } => ir.set_label(label),
+                Instruction::Label { label } => {
+                    match label.as_str() {
+                        "@complex_root" => in_root = true,
+                        "@jump_over_complex_root" => in_root = false,
+                        // (2.32's inlined math helpers will need their regions here too)
+                        _ if targets.contains(label) => in_body = false,
+                        _ => {}
+                    }
+                    ir.set_label(label)
+                }
                 Instruction::Branch { label } => {
                     if label == ".ret" {
                         ir.ret();
