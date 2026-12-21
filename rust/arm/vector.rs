@@ -14,6 +14,7 @@ const REG_SIZE: u32 = 16;
 pub struct ArmSimdGenerator {
     a: Assembler,
     config: Config,
+    tables: ArgTables,
 }
 
 impl ArmSimdGenerator {
@@ -21,6 +22,7 @@ impl ArmSimdGenerator {
         ArmSimdGenerator {
             a: Assembler::new(),
             config,
+            tables: ArgTables::default(),
         }
     }
 
@@ -296,6 +298,7 @@ impl Generator for ArmSimdGenerator {
         load_args_helper(
             &mut self.a,
             &self.config,
+            &mut self.tables,
             &locs[..],
             ultra,
             32,
@@ -329,6 +332,7 @@ impl Generator for ArmSimdGenerator {
         load_args_helper(
             &mut self.a,
             &self.config,
+            &mut self.tables,
             &locs[..],
             ultra,
             16,
@@ -695,7 +699,8 @@ impl Generator for ArmSimdGenerator {
 
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
-        add_consts(&mut self.a, consts, 16)
+        add_consts(&mut self.a, consts, 16);
+        self.tables.append(&mut self.a);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {
@@ -914,7 +919,7 @@ impl Generator for ArmSimdGenerator {
 
 impl ArmSimdGenerator {
     fn prologue_sympy(&mut self, regions: &StackRegions) {
-        save_nonvolatile_regs(&mut self.a);
+        save_nonvolatile_regs(&mut self.a, &self.config);
 
         self.emit(arm! {tst x(STATES), x(STATES)});
         self.jump("@main", 0, |offset, _| arm! {b.eq label(offset)});
@@ -957,7 +962,7 @@ impl ArmSimdGenerator {
     }
 
     fn prologue_symbolica(&mut self, regions: &StackRegions) {
-        save_nonvolatile_regs(&mut self.a);
+        save_nonvolatile_regs(&mut self.a, &self.config);
 
         self.emit(arm! {tst x(IDX), x(IDX)});
         self.jump("@main", 0, |offset, _| arm! {b.eq label(offset)});

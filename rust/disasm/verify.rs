@@ -919,10 +919,10 @@ impl Arch for X86 {
 
 struct Arm;
 
-/// not tracked: x12 (COUNTER), x15 (LR2), x19-x25 (MEM, PARAMS, STATES, IDX, CALL, STACK,
-/// CONSTS), x29 (FP), x30 (LR), x31 (sp/zr)
+/// not tracked: x12 (COUNTER), x15 (LR2), x19-x26 (MEM, PARAMS, STATES, IDX, CALL, STACK,
+/// CONSTS, ARGS), x29 (FP), x30 (LR), x31 (sp/zr)
 fn arm_base(k: u8) -> bool {
-    matches!(k, 12 | 15 | 19..=25 | 29..=31)
+    matches!(k, 12 | 15 | 19..=26 | 29..=31)
 }
 
 impl Arm {

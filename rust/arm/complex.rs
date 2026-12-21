@@ -20,6 +20,7 @@ const STABLE_FLOOR_FINITE: u64 = 0x0020_0000_0000_0000; // 2^-1021
 pub struct ArmComplexGenerator {
     a: Assembler,
     config: Config,
+    tables: ArgTables,
 }
 
 impl ArmComplexGenerator {
@@ -27,6 +28,7 @@ impl ArmComplexGenerator {
         ArmComplexGenerator {
             a: Assembler::new(),
             config,
+            tables: ArgTables::default(),
         }
     }
 
@@ -354,6 +356,7 @@ impl Generator for ArmComplexGenerator {
         load_args_helper(
             &mut self.a,
             &self.config,
+            &mut self.tables,
             &locs[..],
             ultra,
             32,
@@ -787,6 +790,7 @@ impl Generator for ArmComplexGenerator {
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
         add_consts(&mut self.a, consts, 8);
+        self.tables.append(&mut self.a);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {
@@ -854,6 +858,7 @@ impl Generator for ArmComplexGenerator {
         self.emit(arm! {stp x(CONSTS), x(CONSTS + 1), [sp, #32]});
         self.emit(arm! {mov x(FP), sp});
         set_const_base(&mut self.a);
+        set_args_base(&mut self.a, &self.config);
 
         let frame_size = align_stack((count_states + count_obs) as u32 * REG_SIZE);
         self.sub_stack(frame_size);
@@ -899,7 +904,7 @@ impl Generator for ArmComplexGenerator {
         count_obs: usize,
         _count_params: usize,
     ) {
-        save_nonvolatile_regs(&mut self.a);
+        save_nonvolatile_regs(&mut self.a, &self.config);
 
         self.emit(arm! {tst x(STATES), x(STATES)});
         self.jump("@main", 0, |offset, _| arm! {b.eq label(offset)});

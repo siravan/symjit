@@ -11,7 +11,8 @@
 //!   arrays, and it is called with half the index (element `idx` of a column is read at byte
 //!   8 x idx); its parameters are f32 values in the low half of 8-byte slots.
 //!
-//! The data area after the code (the constant pool and the generators' tables) is converted:
+//! The data area after the code (the constant pool and the generators' tables, up to `@args`, the
+//! aarch64 `_ultra` calls' slot tables) is converted:
 //! each 8-byte double becomes its float in both halves, and a NaN pattern (the masks: all ones,
 //! 0x7fff_ffff_ffff_ffff) keeps its high 32 bits in both halves, so -0.0 (0x8000_0000_0000_0000)
 //! becomes the sign mask 0x8000_0000_8000_0000. A double out of the float range is an error.
@@ -94,7 +95,15 @@ pub fn downgrade_f32(
         _ => return Err(anyhow!("no f32 kernels for {arch}")),
     };
 
-    convert_data(&mut out, start)?;
+    // the data from `@args` on (aarch64: the slot tables of `_ultra` calls) are not doubles
+    let end = labels
+        .iter()
+        .find(|(_, s)| s == "@args")
+        .map_or(out.len(), |(k, _)| *k);
+    if end < start || end > out.len() {
+        return Err(anyhow!("@args (0x{end:x}) is outside the data area"));
+    }
+    convert_data(&mut out[..end], start)?;
     Ok(out)
 }
 

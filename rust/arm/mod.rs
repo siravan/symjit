@@ -1,6 +1,8 @@
 #[macro_use]
 mod macros;
 
+use std::collections::HashMap;
+
 use super::assembler::Assembler;
 use super::code::Func;
 use super::config::Config;
@@ -17,6 +19,7 @@ const IDX: u8 = 22; // third arg = index if indirect mode
 const CALL: u8 = 23; // call pointer
 const STACK: u8 = 24;
 const CONSTS: u8 = 25; // the constant pool (`@consts`), set by the prologues: one load per constant
+const ARGS: u8 = 26; // `@args`, the `_ultra` calls' slot tables (`ArgTables`): set in compressed ultra programs
 
 const SCRATCH1: u8 = 9;
 const SCRATCH2: u8 = 10;
@@ -131,7 +134,7 @@ fn emit_getmant(a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
     }
 }
 
-fn save_nonvolatile_regs(a: &mut Assembler) {
+fn save_nonvolatile_regs(a: &mut Assembler, config: &Config) {
     a.set_label("@self");
     emit(a, arm! {sub sp, sp, #80});
     emit(a, arm! {stp lr, x(FP), [sp, #0]});
@@ -140,6 +143,7 @@ fn save_nonvolatile_regs(a: &mut Assembler) {
     emit(a, arm! {stp x(CALL), x(STACK), [sp, #48]});
     emit(a, arm! {stp x(CONSTS), x(CONSTS + 1), [sp, #64]});
     set_const_base(a);
+    set_args_base(a, config);
 
     emit(a, arm! {mov x(FP), sp});
 
@@ -171,6 +175,80 @@ fn set_const_base(a: &mut Assembler) {
         0,
         |offset, _| arm! {add x(CONSTS), x(CONSTS), #offset & 0x0fff},
     );
+}
+
+/// `x(ARGS)` := the address of `@args` (`ArgTables`), in the kernels of compressed programs that
+/// may call `_ultra` funclets (x26 is saved with x25 by every prologue).
+fn set_args_base(a: &mut Assembler, config: &Config) {
+    if !(config.compress() && config.ultra()) {
+        return;
+    }
+    a.jump_abs("@args", (a.ip() & 0xfffff000) as u32, |offset, pg| {
+        arm! {adrp x(ARGS), label((offset - pg as i32) as u32)}
+    });
+    a.jump_abs(
+        "@args",
+        0,
+        |offset, _| arm! {add x(ARGS), x(ARGS), #offset & 0x0fff},
+    );
+}
+
+/// The slot tables of a compressed program's `_ultra` funclet calls, at `@args` after the constant
+/// pool. A call passes its table's position (in 8-byte units from `@args`, `x(ARGS)`) in x0, one
+/// `movz` (a `movk` too past 512 KB), instead of packing the slot numbers into x0-x7 itself (a
+/// `movz`/`movk` per argument); the funclet's `_ultra` entry loads the table into x0, x1, ... (`ldp`)
+/// and unpacks them as before. A table is the 16-bit slot numbers of a call's arguments packed as
+/// the registers were (four to an 8-byte word, the first in the low bits), padded to 8 bytes; calls
+/// with the same arguments share one.
+#[derive(Default)]
+pub struct ArgTables {
+    data: Vec<u16>,
+    index: HashMap<Vec<u16>, usize>,
+}
+
+impl ArgTables {
+    /// x0 := the position of the table of `locs` (all stack slots below 65536: `Statement` passes
+    /// only those to `_ultra` funclets)
+    fn load(&mut self, a: &mut Assembler, locs: &[Loc]) {
+        let slots: Vec<u16> = locs
+            .iter()
+            .map(|loc| match loc {
+                Loc::Stack(idx) if *idx < 65536 => *idx as u16,
+                _ => panic!("an argument of an _ultra call is not a stack slot below 65536: {loc:?}"),
+            })
+            .collect();
+
+        let k = match self.index.get(&slots) {
+            Some(k) => *k,
+            None => {
+                let k = self.data.len() / 4;
+                self.data.extend(&slots);
+                self.data.resize(self.data.len().next_multiple_of(4), 0);
+                self.index.insert(slots, k);
+                k
+            }
+        };
+
+        assert!(k < 1 << 32);
+        emit(a, arm! {movz x(0), #k & 0xffff});
+        if k >> 16 != 0 {
+            emit(a, arm! {movk_lsl16 x(0), #k >> 16});
+        }
+    }
+
+    /// `@args` and the tables (8-byte words: `downgrade_f32` converts the data before `@args` only)
+    fn append(&mut self, a: &mut Assembler) {
+        assert!(a.ip() & 7 == 0);
+        a.set_label("@args");
+        for w in std::mem::take(&mut self.data).chunks(4) {
+            let q = w
+                .iter()
+                .enumerate()
+                .fold(0u64, |q, (i, s)| q | ((*s as u64) << (16 * i)));
+            a.append_quad(q);
+        }
+        self.index.clear();
+    }
 }
 
 fn allocate_stack(a: &mut Assembler, size: u32, _with_arena: bool) {
@@ -619,25 +697,10 @@ fn add_stack(a: &mut Assembler, size: u32) {
 }
 */
 
-fn pack_locs(a: &mut Assembler, locs: &[Loc]) {
-    for (i, loc) in locs.iter().enumerate() {
-        let r = i / 4;
-        if let Loc::Stack(idx) = loc {
-            assert!(*idx < 65536);
-            match i % 4 {
-                0 => emit(a, arm! {movz x(r), #*idx}),
-                1 => emit(a, arm! {movk_lsl16 x(r), #*idx}),
-                2 => emit(a, arm! {movk_lsl32 x(r), #*idx}),
-                3 => emit(a, arm! {movk_lsl48 x(r), #*idx}),
-                _ => unreachable!(),
-            }
-        }
-    }
-}
-
 fn load_args_helper<F1, F2>(
     a: &mut Assembler,
     config: &Config,
+    tables: &mut ArgTables,
     locs: &[Loc],
     ultra: bool,
     n: usize,
@@ -658,7 +721,7 @@ fn load_args_helper<F1, F2>(
     }
 
     if ultra {
-        pack_locs(a, locs.get(0..n).unwrap_or(locs));
+        tables.load(a, locs.get(0..n).unwrap_or(locs));
     } else {
         for (arg, loc) in locs.iter().enumerate() {
             if arg < n {
@@ -681,7 +744,21 @@ fn save_args_helper<F1, F2>(
     F2: Fn(&mut Assembler, u8, Loc),
 {
     if ultra {
-        for arg in 0..num_args.min(n) {
+        // the call's slot table (`ArgTables`, at x(ARGS) + 8 x0): four slot numbers into each of
+        // x0, x1, ... (independent loads, two registers each), then x8 := each slot number
+        let m = num_args.min(n);
+        if m > 0 {
+            emit(a, arm! {add x(8), x(ARGS), x(0), lsl #3});
+            let regs = m.div_ceil(4) as u32;
+            for r in (0..regs).step_by(2) {
+                if r + 1 < regs {
+                    emit(a, arm! {ldp x(r), x(r + 1), [x(8), #8 * r]});
+                } else {
+                    emit(a, arm! {ldr x(r), [x(8), #8 * r]});
+                }
+            }
+        }
+        for arg in 0..m {
             let r = arg / 4;
             let immr = (arg as u32 % 4) * 16;
             let imml = immr + 15;
