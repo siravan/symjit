@@ -173,6 +173,50 @@ class Regressions(unittest.TestCase):
                 f = compile_composer(cp, dtype="complex128", **options)
                 self.assertEqual(complex(f.evaluate_complex([[1 + 2j, 3 + 4j]])[0, 0]), 3 + 4j)
 
+    def test_compressed_stack_slots_freed_after_calls(self):
+        # The compactor never returned to the pool a stack slot whose last read was a call's
+        # LoadArgs (it recorded the last use one instruction later than it checked). In
+        # compressed programs, where shared values are passed to funclets, the frame grew with
+        # the program: Symbolica's 3-loop evaluator needed 36954 slots instead of 15996, and its
+        # SIMD kernel was refused for the stack limit. A call that passes the same slot twice
+        # must free it once.
+        from symjit import compile_evaluator
+
+        def evaluator(n):
+            ir, t = [], 0
+
+            def dot(a, b, c, d, kind):
+                nonlocal t
+                ir.append(("mul", ("temp", t), [(kind, a), (kind, b)], 0))
+                ir.append(("mul", ("temp", t + 1), [(kind, c), (kind, d)], 0))
+                ir.append(("add", ("temp", t + 2), [("temp", t), ("temp", t + 1)], 0))
+                t += 3
+                return t - 1
+
+            for k in range(n):
+                s = [dot((k + j) % 8, (k + 2 * j + 1) % 8, (k + 3 * j + 2) % 8, (k + j + 5) % 8, "param")
+                     for j in range(4)]
+                # shared values passed to funclets; the last call repeats an argument
+                for m, r in enumerate([dot(s[0], s[1], s[2], s[3], "temp"),
+                                       dot(s[3], s[2], s[1], s[0], "temp"),
+                                       dot(s[0], s[1], s[0], s[2], "temp")]):
+                    ir.append(("add", ("out", 3 * k + m), [("temp", r), ("const", 0)], 0))
+            return str((ir, t, [1]))
+
+        rng = np.random.default_rng(7)
+        X = rng.uniform(0.5, 1.5, (5, 8)) + 1j * rng.uniform(0.5, 1.5, (5, 8))
+        ev = evaluator(100)
+        sizes, values = [], []
+        for options in (dict(compress=False), dict(compress=True), dict(compress=True, ultra=True)):
+            f = compile_evaluator(ev, dtype="complex128", num_params=8, fast_complex=True,
+                                  use_simd=False, use_threads=False, **options)
+            sizes.append(f.complex_compiler.measure("stack-size"))
+            values.append(f.evaluate_complex(X))
+        # the compressed frames are about as large as the uncompressed one (1344 before)
+        self.assertLess(max(sizes[1:]), sizes[0] + 16)
+        for v in values[1:]:
+            np.testing.assert_allclose(v, values[0], rtol=1e-14)
+
     def test_compressed_funclets_with_many_arguments(self):
         # Compression mode passes the first arguments of a funclet in registers, or (opt_level
         # 3, "ultra" entry) packs their stack slot numbers into general registers, 4 per
