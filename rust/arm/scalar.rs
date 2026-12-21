@@ -217,12 +217,13 @@ impl Generator for ArmGenerator {
         self.save_stack(Reg::Ret, idx);
     }
 
-    fn load_args(&mut self, locs: Vec<Loc>, ultra: bool) {
+    fn load_args(&mut self, locs: Vec<Loc>, _ultra: bool) {
+        // no ultra here (see `save_args`)
         load_args_helper(
             &mut self.a,
             &self.config,
             &locs[..],
-            ultra,
+            false,
             32,
             |a, src, dst| {
                 load_d_from_loc(a, 0, src);
@@ -235,11 +236,19 @@ impl Generator for ArmGenerator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        // no ultra here (NEON SIMD and x86-64 keep it): a plain argument load is one instruction,
+        // as is packing a slot number, so packing saves no code and costs 2-3 instructions per
+        // argument. The caller passes the arguments in registers (`load_args`), so the `_ultra`
+        // entry is empty and falls through to the plain entry, which saves them.
+        if ultra {
+            return;
+        }
+
         save_args_helper(
             &mut self.a,
             &self.config,
             num_args,
-            ultra,
+            false,
             32,
             |a, arg| {
                 emit(a, arm! {ldr d(arg), [x(STACK), x(8), lsl #3]});
@@ -250,12 +259,13 @@ impl Generator for ArmGenerator {
         );
     }
 
-    fn load_args_complex(&mut self, locs: Vec<Loc>, ultra: bool) {
+    fn load_args_complex(&mut self, locs: Vec<Loc>, _ultra: bool) {
+        // no ultra here (see `save_args`)
         load_args_helper(
             &mut self.a,
             &self.config,
             &locs[..],
-            ultra,
+            false,
             32,
             |a, src, dst| {
                 load_c_from_loc(a, 0, src);
@@ -268,11 +278,16 @@ impl Generator for ArmGenerator {
     }
 
     fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        // no ultra here (see `save_args`)
+        if ultra {
+            return;
+        }
+
         save_args_helper(
             &mut self.a,
             &self.config,
             num_args,
-            ultra,
+            false,
             32,
             |a, arg| {
                 emit(a, arm! {lsr x(8), x(8), #1});
