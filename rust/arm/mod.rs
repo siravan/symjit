@@ -179,6 +179,8 @@ fn allocate_stack(a: &mut Assembler, size: u32, _with_arena: bool) {
 }
 
 fn call_funclet(a: &mut Assembler, label: &str) {
+    // `@complex_root` (and the helpers like it planned for 2.32's inlined math functions) is a leaf
+    // that leaves x(LR2) alone: the caller keeps its link register there instead of on the stack
     if label == "@complex_root" {
         emit(a, arm! {mov x(LR2), x(LR)});
         a.jump(label, 0, |offset, _| arm! {bl label(offset)});
@@ -195,6 +197,17 @@ fn call_funclet(a: &mut Assembler, label: &str) {
     a.jump(label, 0, |offset, _| arm! {bl label(offset)});
     emit(a, arm! {ldp lr, x(LR2), [sp, #0]});
     emit(a, arm! {add sp, sp, #16});
+}
+
+/// A funclet call from the main body: the prologue saved the link register, and the epilogue
+/// restores it from there. Helpers like `@complex_root` keep `call_funclet`'s x(LR2) handoff
+/// (`@complex_root` is not the only one: 2.32's inlined math functions will add more; list them
+/// here and in `call_funclet`).
+fn call_funclet_from_body(a: &mut Assembler, label: &str) {
+    if label == "@complex_root" {
+        return call_funclet(a, label);
+    }
+    a.jump(label, 0, |offset, _| arm! {bl label(offset)});
 }
 
 fn load_long(a: &mut Assembler, reg: u8, label: &str) {

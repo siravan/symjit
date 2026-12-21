@@ -828,6 +828,10 @@ impl Generator for ArmSimdGenerator {
         call_funclet(&mut self.a, label);
     }
 
+    fn call_funclet_from_body(&mut self, label: &str) {
+        call_funclet_from_body(&mut self.a, label);
+    }
+
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         if true_val == false_val {
             self.fmov(dst, true_val);

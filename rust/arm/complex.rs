@@ -828,6 +828,10 @@ impl Generator for ArmComplexGenerator {
         call_funclet(&mut self.a, label);
     }
 
+    fn call_funclet_from_body(&mut self, label: &str) {
+        call_funclet_from_body(&mut self.a, label);
+    }
+
     fn ret(&mut self) {
         self.emit(arm! {ret});
     }
