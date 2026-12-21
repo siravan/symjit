@@ -542,15 +542,17 @@ fn save_args_helper<F1, F2>(
     F2: Fn(&mut Amd, u8, Loc),
 {
     if ultra {
-        // the arguments from PACKED_ARGS to `n` are already in their registers
-        for arg in 0..num_args.min(n).min(PACKED_ARGS as u8) {
-            amd.mov(Amd::RAX, SUBROUTINE_ARGS[arg as usize / 4]);
-            let k = arg % 4;
-            if k > 0 {
-                amd.shr_imm(Amd::RAX, 16 * k);
+        // the arguments from PACKED_ARGS to `n` are already in their registers; the slot
+        // numbers are taken from the low 16 bits of their register, which is then shifted to
+        // the next one (2 instructions per argument, none after the last of a register)
+        let packed = num_args.min(n).min(PACKED_ARGS as u8);
+        for arg in 0..packed {
+            let reg = SUBROUTINE_ARGS[arg as usize / 4];
+            amd.movzx(Amd::RAX, reg);
+            f1(amd, arg);
+            if arg % 4 < 3 && arg + 1 < packed {
+                amd.shr_imm(reg, 16);
             }
-            amd.movzx(Amd::RAX, Amd::RAX);
-            f1(amd, arg)
         }
     } else {
         for arg in 0..num_args.min(n) {

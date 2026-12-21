@@ -1,5 +1,5 @@
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::config::Config;
 use super::mir::{Instruction, Mir};
@@ -111,7 +111,7 @@ impl Compactor {
                             && idx >= self.fixed
                             && let Some(x) = self.live.get_mut(&loc)
                         {
-                            *x = ip + 1;
+                            *x = ip;
                         }
                     }
                 }
@@ -151,6 +151,9 @@ impl Compactor {
         }
     }
 
+    /// the new slot of `loc` (a read at `ip`), returned to the pool after its last read: a
+    /// slot last read by a call's `LoadArgs` is free after the call (its result is saved after
+    /// it, and the funclet reads the arguments during the call)
     fn load(&mut self, loc: Loc, ip: usize) -> Loc {
         if let Loc::Stack(idx) = loc {
             if idx < self.fixed {
@@ -195,7 +198,18 @@ impl Compactor {
                     complex,
                     ultra,
                 } => {
-                    let l: Vec<Loc> = locs.iter().map(|x| self.load(*x, ip)).collect();
+                    // an argument passed twice is freed once
+                    let mut seen: HashSet<Loc> = HashSet::new();
+                    let l: Vec<Loc> = locs
+                        .iter()
+                        .map(|x| {
+                            if seen.insert(*x) {
+                                self.load(*x, ip)
+                            } else {
+                                *self.stack.get(x).unwrap_or(x)
+                            }
+                        })
+                        .collect();
                     self.push(Instruction::LoadArgs {
                         locs: l,
                         complex: *complex,
