@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
+use crate::config::SPILL_AREA;
+use crate::disasm::x86::Ins;
 use crate::mir::ArithOp;
 use crate::utils::Reg::Gen;
 
@@ -62,7 +64,7 @@ impl BridgeAllocator {
             pool,
             live: Vec::new(),
             defs: Vec::new(),
-            fixed: config.fixed(),
+            fixed: 0, // config.fixed(),
             spans: HashMap::new(),
             available: 0,
             is_complexified: false,
@@ -73,7 +75,7 @@ impl BridgeAllocator {
 
     pub fn optimize(&mut self, mir: &mut Mir) -> Result<()> {
         if self.config.compress() {
-            return Ok(());
+            // return Ok(());
         }
 
         let code: Vec<Instruction> = mir.code.iter().collect();
@@ -305,7 +307,28 @@ impl BridgeAllocator {
                         self.load(loc, ip, true);
                     }
                 }
-                Instruction::SaveArgs { .. } => {}
+                Instruction::SaveArgs {
+                    num_args,
+                    complex,
+                    ultra,
+                } => {
+                    if !ultra {
+                        let n = (*num_args).min(16);
+                        for i in 0..n as u32 {
+                            let src = match i {
+                                0 => Reg::Ret,
+                                1 => Reg::Temp,
+                                r => Reg::Gen(r as u8 - 2),
+                            };
+
+                            let loc =
+                                Loc::Stack(SPILL_AREA as u32 + i * if *complex { 2 } else { 1 });
+
+                            u = Self::rhs(u, &src);
+                            self.save(&loc, ip);
+                        }
+                    }
+                }
                 Instruction::Mov { dst, s1 } => {
                     u = Self::lhs(u, dst);
                     u = Self::rhs(u, s1);
@@ -606,6 +629,26 @@ impl BridgeAllocator {
                         l.push(&Instruction::Mov { dst: y, s1: *ys });
                     } else {
                         l.push(q);
+                    }
+                }
+                Instruction::SaveArgs {
+                    num_args,
+                    complex,
+                    ultra: false,
+                } => {
+                    let n = (*num_args).min(16);
+                    for i in 0..n as u32 {
+                        let loc = Loc::Stack(SPILL_AREA as u32 + i * if *complex { 2 } else { 1 });
+                        let src = match i {
+                            0 => Reg::Ret,
+                            1 => Reg::Temp,
+                            r => Reg::Gen(r as u8 - 2),
+                        };
+                        if let Some(dst) = self.alloc_reg(&loc, &mut l) {
+                            l.push(&Instruction::Mov { dst, s1: src });
+                        } else {
+                            l.push(&Instruction::Save { src, loc });
+                        }
                     }
                 }
                 q => l.push(q),
