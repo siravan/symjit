@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 
 use crate::config::SPILL_AREA;
-use crate::disasm::x86::Ins;
 use crate::mir::ArithOp;
 use crate::utils::Reg::Gen;
 
@@ -64,7 +63,7 @@ impl BridgeAllocator {
             pool,
             live: Vec::new(),
             defs: Vec::new(),
-            fixed: 0, // config.fixed(),
+            fixed: config.fixed(),
             spans: HashMap::new(),
             available: 0,
             is_complexified: false,
@@ -74,10 +73,6 @@ impl BridgeAllocator {
     }
 
     pub fn optimize(&mut self, mir: &mut Mir) -> Result<()> {
-        if self.config.compress() {
-            // return Ok(());
-        }
-
         let code: Vec<Instruction> = mir.code.iter().collect();
 
         if Self::has_loop(&code) {
@@ -86,7 +81,11 @@ impl BridgeAllocator {
 
         self.available = self.registers(mir.code.is_complexified);
 
-        let code = self.run(&code);
+        let code = if self.config.compress() {
+            self.run_compressed(code)
+        } else {
+            self.run(&code)
+        };
 
         let mut l = MirWriter::new();
         for q in code.iter() {
@@ -113,6 +112,111 @@ impl BridgeAllocator {
         // and only registers the kernels' generators can encode
         let gens = self.addressable_gens();
         ((((1u64 << n) - 1) << shift) & ((1u64 << gens) - 1)) as u32
+    }
+
+    /// A compressed program: the main body, then the funclets, each ending with an unconditional
+    /// branch (`@success` after the main body, `.ret` after a funclet) and entered only through its
+    /// labels, so each is allocated on its own. All funclets use the same argument slots
+    /// (`Config::location`): with one span per slot over the whole program, none got a register.
+    /// In a funclet, the argument area is its own (`fixed` = `SPILL_AREA`); in the main body it is
+    /// the callees' (kernel-convention calls, the funclets' stack arguments).
+    fn run_compressed(&mut self, code: Vec<Instruction>) -> Vec<Instruction> {
+        let mut out = Vec::new();
+        let mut seg: Vec<Instruction> = Vec::new();
+        let mut in_body = true;
+        for q in code.into_iter() {
+            let end = matches!(&q, Instruction::Branch { label } if label == ".ret" || label == "@success");
+            seg.push(q);
+            if end {
+                out.extend(self.run_segment(&seg, in_body));
+                seg.clear();
+                in_body = false;
+            }
+        }
+        if !seg.is_empty() {
+            out.extend(self.run_segment(&seg, in_body));
+        }
+        out
+    }
+
+    fn run_segment(&mut self, code: &[Instruction], in_body: bool) -> Vec<Instruction> {
+        self.live.clear();
+        self.defs.clear();
+        self.spans.clear();
+        self.loaded.clear();
+        self.labels.clear();
+        self.fixed = if in_body {
+            self.config.fixed()
+        } else {
+            SPILL_AREA as u32
+        };
+        self.run(code)
+    }
+
+    /// How a funclet's `SaveArgs` (its plain entry) is lowered: the arguments every kernel takes in
+    /// registers (`Config::register_args`) come from `Reg::Raw(i)` into their slots
+    /// (`Config::location`), as `Save`s or as moves into the slots' registers; the others are
+    /// saved by a `SaveArgs` from the first not lowered (each kernel those it takes in registers).
+    /// Also the `Gen` registers (a mask) that are one of those machine registers in some kernel
+    /// compiled from this MIR: live at the entry, so that no slot gets one of them before its
+    /// argument is read. None: not lowered (`SaveArgs` stays).
+    fn lowering(&self, num_args: u8) -> Option<(Vec<(Reg, Loc)>, u32)> {
+        // the shared MIR (compress mode has no wide or fast-complex copy), not yet complexified;
+        // SSE kernels do not take arguments in registers
+        if self.pool != Pool::Portable || self.is_complexified || self.config.is_sse() {
+            return None;
+        }
+        let complex = self.config.is_complex();
+        let n = num_args.min(self.config.register_args(complex));
+        let moves = (0..n)
+            .map(|i| (Reg::Raw(i), self.config.location(i)))
+            .collect();
+        let alias = (0..n).fold(0, |m, i| m | self.raw_alias(i));
+        Some((moves, alias))
+    }
+
+    /// The `Gen` registers (a mask) that are `Reg::Raw(i)` in some kernel compiled from this MIR:
+    /// live wherever argument i is still to be read, so that no move writes one of them before
+    /// (in the lowered `SaveArgs`, and in its moves when a saved MIR is bridged again on load)
+    fn raw_alias(&self, i: u8) -> u32 {
+        (0..32u8)
+            .filter(|&g| self.aliases(g, i))
+            .fold(0, |m, g| m | (1 << g))
+    }
+
+    /// The machine register of `Gen(g)` in the real kernels (each generator's `ϕ`)
+    fn real_machine_reg(&self, g: u8) -> Option<u8> {
+        if self.config.is_amd64() {
+            Some(g + 2) // amd/mod.rs
+        } else if self.config.is_arm64() {
+            crate::arm::FMAP.get(g as usize).copied()
+        } else if self.config.is_riscv64() {
+            crate::riscv64::FMAP.get(g as usize).copied()
+        } else {
+            None
+        }
+    }
+
+    /// Whether `Gen(g)` of this MIR is the machine register of `Reg::Raw(i)` in some kernel compiled
+    /// from it: a real (or complexified) program's kernels; a complex program's fast-complex
+    /// kernel (argument i packed in register i) and its complexified kernels (complex `Gen(g)` is
+    /// the pair `Gen(4 + 2g)`, `Gen(5 + 2g)`, argument i the pair 2i, 2i + 1)
+    fn aliases(&self, g: u8, i: u8) -> bool {
+        if !self.config.is_complex() || self.is_complexified {
+            return self.real_machine_reg(g) == Some(i);
+        }
+        let fast = if self.config.is_amd64() {
+            Some(g + 4) // amd/complex.rs
+        } else if self.config.is_arm64() {
+            crate::arm::FMAP.get(g as usize).copied()
+        } else {
+            None
+        };
+        let pair = [4 + 2 * g, 5 + 2 * g].map(|r| self.real_machine_reg(r));
+        fast == Some(i)
+            || pair
+                .iter()
+                .any(|r| *r == Some(2 * i) || *r == Some(2 * i + 1))
     }
 
     /// The allocation of straight-line `code`, its rewrite and coalescing.
@@ -289,6 +393,9 @@ impl BridgeAllocator {
                 }
                 Instruction::Save { src, loc } => {
                     u = Self::rhs(u, src);
+                    if let Reg::Raw(i) = src {
+                        u |= self.raw_alias(*i);
+                    }
                     self.save(loc, ip);
                 }
                 Instruction::LoadComplex { xd, yd, loc } => {
@@ -309,29 +416,26 @@ impl BridgeAllocator {
                 }
                 Instruction::SaveArgs {
                     num_args,
-                    complex,
-                    ultra,
+                    ultra: false,
+                    first: 0,
+                    ..
                 } => {
-                    if !ultra {
-                        let n = (*num_args).min(16);
-                        for i in 0..n as u32 {
-                            let src = match i {
-                                0 => Reg::Ret,
-                                1 => Reg::Temp,
-                                r => Reg::Gen(r as u8 - 2),
-                            };
-
-                            let loc =
-                                Loc::Stack(SPILL_AREA as u32 + i * if *complex { 2 } else { 1 });
-
-                            u = Self::rhs(u, &src);
-                            self.save(&loc, ip);
+                    // lowered (see `rewrite`): the slots are written here, from the argument
+                    // registers, which are live here (a `Raw` read is no `Gen` read)
+                    if let Some((moves, alias)) = self.lowering(*num_args) {
+                        for (_, loc) in moves.iter() {
+                            self.save(loc, ip);
                         }
+                        u |= alias;
                     }
                 }
+                Instruction::SaveArgs { .. } => {}
                 Instruction::Mov { dst, s1 } => {
                     u = Self::lhs(u, dst);
                     u = Self::rhs(u, s1);
+                    if let Reg::Raw(i) = s1 {
+                        u |= self.raw_alias(*i);
+                    }
                 }
                 Instruction::Fused { dst, a, b, c, .. } => {
                     u = Self::lhs(u, dst);
@@ -363,7 +467,7 @@ impl BridgeAllocator {
                 }
                 Instruction::Call { .. } => {
                     // all registers are clobbered in a call. Narrowing this for funclet calls
-                    // (only compressed programs have them, and they skip this pass) to the
+                    // (only compressed programs have them) to the
                     // registers a funclet writes would not pay: those are its body's and its
                     // argument registers (xmm0.. at the call: Gen(r) is xmm(r + 4) in fast
                     // complex, other layouts per generator), a median of 5-12 of the 12 fast
@@ -635,22 +739,32 @@ impl BridgeAllocator {
                     num_args,
                     complex,
                     ultra: false,
-                } => {
-                    let n = (*num_args).min(16);
-                    for i in 0..n as u32 {
-                        let loc = Loc::Stack(SPILL_AREA as u32 + i * if *complex { 2 } else { 1 });
-                        let src = match i {
-                            0 => Reg::Ret,
-                            1 => Reg::Temp,
-                            r => Reg::Gen(r as u8 - 2),
-                        };
-                        if let Some(dst) = self.alloc_reg(&loc, &mut l) {
-                            l.push(&Instruction::Mov { dst, s1: src });
-                        } else {
-                            l.push(&Instruction::Save { src, loc });
+                    first: 0,
+                } => match self.lowering(*num_args) {
+                    // the arguments a kernel takes in registers beyond the lowered ones first,
+                    // saved before the moves write registers. The lowered arguments' registers
+                    // are live here (`find_live`), so no slot's register is one of them: the
+                    // moves cannot overwrite an argument not yet read
+                    Some((moves, _)) => {
+                        let first = moves.len() as u8;
+                        if *num_args > first {
+                            l.push(&Instruction::SaveArgs {
+                                num_args: *num_args,
+                                complex: *complex,
+                                ultra: false,
+                                first,
+                            });
+                        }
+                        for (src, loc) in moves {
+                            if let Some(dst) = self.alloc_reg(&loc, &mut l) {
+                                l.push(&Instruction::Mov { dst, s1: src });
+                            } else {
+                                l.push(&Instruction::Save { src, loc });
+                            }
                         }
                     }
-                }
+                    None => l.push(q),
+                },
                 q => l.push(q),
             }
         }

@@ -236,6 +236,10 @@ impl Generator for ArmGenerator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         // no ultra here (NEON SIMD and x86-64 keep it): a plain argument load is one instruction,
         // as is packing a slot number, so packing saves no code and costs 2-3 instructions per
         // argument. The caller passes the arguments in registers (`load_args`), so the `_ultra`
@@ -247,6 +251,7 @@ impl Generator for ArmGenerator {
         save_args_helper(
             &mut self.a,
             &self.config,
+            first,
             num_args,
             false,
             32,
@@ -266,18 +271,24 @@ impl Generator for ArmGenerator {
             &self.config,
             &locs[..],
             false,
-            32,
+            16,
             |a, src, dst| {
                 load_c_from_loc(a, 0, src);
                 save_c_to_loc(a, 0, dst);
             },
+            // a pair, as in the SIMD kernels (`Config::register_args`)
             |a, arg, src| {
-                load_c_from_loc(a, arg, src);
+                load_d_from_loc(a, 2 * arg, src);
+                load_d_from_loc(a, 2 * arg + 1, src.imag());
             },
         );
     }
 
     fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_complex_from(0, num_args, ultra)
+    }
+
+    fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         // no ultra here (see `save_args`)
         if ultra {
             return;
@@ -286,15 +297,18 @@ impl Generator for ArmGenerator {
         save_args_helper(
             &mut self.a,
             &self.config,
+            first,
             num_args,
             false,
-            32,
+            16,
             |a, arg| {
-                emit(a, arm! {lsr x(8), x(8), #1});
-                emit(a, arm! {ldr q(arg), [x(STACK), x(8), lsl #4]});
+                emit(a, arm! {ldr d(2 * arg), [x(STACK), x(8), lsl #3]});
+                emit(a, arm! {add x(8), x(8), #1});
+                emit(a, arm! {ldr d(2 * arg + 1), [x(STACK), x(8), lsl #3]});
             },
             |a, arg, dst| {
-                save_c_to_loc(a, arg, dst);
+                save_d_to_loc(a, 2 * arg, dst);
+                save_d_to_loc(a, 2 * arg + 1, dst.imag());
             },
         );
     }

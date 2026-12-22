@@ -163,9 +163,10 @@ per-host baseline (run by hand, not in the test suite).
    instructions/Composer calls into a program: `IndirectTranslator` (`compiler.rs`; builds a `Node` tree
    through `builder.rs`, which also rewrites some patterns, e.g. `x**1.5`, `x * i` → `times_i` in complex
    mode) and `DirectTranslator` (`composer.rs`; emits MIR directly; needed for kernel loops).
-3. **MIR** (`mir.rs`, `serializer.rs`, `block.rs`): a linear register IR with `Reg::Gen(n)`, `Reg::Static`, and
-   two reserved scratch registers, `Reg::Ret` (call results, first argument) and `Reg::Temp` (imaginary part of
-   call arguments/results, constants loaded by fused ops). `mir/peephole.rs` (`optimize_peephole`, FMA/recip/
+3. **MIR** (`mir.rs`, `serializer.rs`, `block.rs`): a linear register IR with `Reg::Gen(n)`, `Reg::Static`,
+   `Reg::Raw(n)` (machine register n, only read: see compression mode), and two reserved scratch registers,
+   `Reg::Ret` (call results, first argument) and `Reg::Temp` (imaginary part of call arguments/results,
+   constants loaded by fused ops). `mir/peephole.rs` (`optimize_peephole`, FMA/recip/
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
    `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
    stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
@@ -202,6 +203,17 @@ per-host baseline (run by hand, not in the test suite).
    argument load is one 4-byte instruction like a packing `movz`/`movk`, so packing saves no code there and
    costs 2-3 instructions per argument; on x86-64 a plain load is 8-9 bytes against ~2.5 packed, and large
    kernels (GL107795: 969 to 605 KB) run up to 20% faster on Zen 5 (2.31.1).
+   The plain entry (`SaveArgs`) saves the arguments the caller passed in registers (argument i in machine
+   register i, each generator up to its own count). `promote` allocates the main body and each funclet
+   on its own (`BridgeAllocator::run_compressed`) and lowers `SaveArgs` to moves from `Reg::Raw(i)`
+   (machine register i in every generator's `ϕ`; complexified, a complex `Raw(i)` is the pair `Raw(2i)`,
+   `Raw(2i+1)`) into the slots or their registers, for the arguments every kernel takes in registers
+   (`Config::register_args`: x86-64 16 real, 8 complex; AArch64/RISC-V 32 and 16), and a `SaveArgs` with
+   `first` for the rest (`Generator::save_args_from`; serialized as `SAVE_ARGS_FROM`). A `Gen` that is
+   some kernel's `Raw(i)` (`BridgeAllocator::raw_alias`) stays live until argument i is read, also when a
+   saved MIR is bridged again on load; a `Raw` beyond the loading target's count is refused
+   (`Mir::validate`: a MIR lowered on AArch64 does not load on x86-64). The complexified scalar kernels
+   take complex arguments as pairs (x86-64 8, AArch64 16), like the SIMD kernels.
 7. **Stable math** (`stable_math`, `complexify.rs` `stable_*`): range-safe complex division, `1/z`, `abs` and
    `sqrt`, and negative integer powers, inlined in the complexified MIR with power-of-two scaling (exact, so
    in the normal range the bits equal the default code's). `stable_divide` puts the scaled numerator in

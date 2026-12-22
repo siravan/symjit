@@ -32,6 +32,9 @@ fn bit(r: &Reg) -> Mask {
         Reg::Left => 1 << 34,
         Reg::Right => 1 << 35,
         Reg::Static(_) => ALL,
+        // the same register as some Gen, Ret or Temp (`Reg::Raw`): its reads touch everything, so
+        // no rewrite moves them or renames a register they alias into their place
+        Reg::Raw(_) => ALL,
     }
 }
 
@@ -106,6 +109,9 @@ fn live_out(code: &[Instruction], complexified: bool) -> Vec<Mask> {
             // Gen(0), Gen(1)) and no other register: liveness flows through it (it stays a
             // barrier for the rewrites), so a copy left before it and read nowhere is dead
             live | call_reads
+        } else if matches!(q, Instruction::Branch { label } if label == ".ret") {
+            // a funclet's return (compress mode): only its result is read after it
+            bit(&Reg::Ret)
         } else if barrier(q) {
             ALL
         } else {
@@ -443,7 +449,8 @@ fn compact(code: Vec<Instruction>, dead: &[bool]) -> Vec<Instruction> {
 }
 
 /// Coalesces `code`, a whole program (straight-line or with branches; the bridge and the `dag`
-/// allocator pass theirs, without loops and not in compress mode): its end is the program's.
+/// allocator pass theirs, without loops), or in compress mode the main body or one funclet (the
+/// bridge's `run_compressed`): its end is the program's, or a funclet's return.
 /// `complexified`: complexified MIR, whose complex calls read `Gen(0)`, `Gen(1)`.
 pub fn coalesce(mut code: Vec<Instruction>, complexified: bool) -> Vec<Instruction> {
     // the accumulator renaming only once the rest has converged: earlier, it can leave in-place

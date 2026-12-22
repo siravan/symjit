@@ -148,10 +148,16 @@ pub enum Instruction {
         complex: bool,
         ultra: bool,
     },
+    /// A funclet's entry: its arguments from `first` on (`promote` lowers the first ones to moves
+    /// from `Reg::Raw`, `Config::register_args`) saved from the registers the caller passed them
+    /// in into their slots (`Config::location`); the others are in their slots already.
     SaveArgs {
         num_args: u8,
         complex: bool,
         ultra: bool,
+        // absent in MIR JSON before it, and left out when 0
+        #[serde(default, skip_serializing_if = "is_zero")]
+        first: u8,
     },
     Call {
         label: String,
@@ -243,14 +249,17 @@ impl fmt::Debug for Instruction {
             } => write!(f, "Load Args {:?}; complex, {}", locs, ultra),
             Instruction::SaveArgs {
                 num_args,
-                complex: false,
+                complex,
                 ultra,
-            } => write!(f, "Save Args; n = {}; real, {}", num_args, ultra),
-            Instruction::SaveArgs {
-                num_args,
-                complex: true,
-                ultra,
-            } => write!(f, "Save Args; n = {}; complex, {}", num_args, ultra),
+                first,
+            } => {
+                write!(f, "Save Args; n = {}", num_args)?;
+                if *first > 0 {
+                    write!(f, " from {}", first)?;
+                }
+                let kind = if *complex { "complex" } else { "real" };
+                write!(f, "; {}, {}", kind, ultra)
+            }
             Instruction::Fused { op, dst, a, b, c } => match op {
                 FusedOp::MulAdd => write!(f, "{:?} := {:?} * {:?} + {:?}", dst, a, b, c),
                 FusedOp::NegMulAdd => write!(f, "{:?} := - {:?} * {:?} + {:?}", dst, a, b, c),
@@ -623,10 +632,15 @@ impl Mir {
     }
 
     pub fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    pub fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         self.push(Instruction::SaveArgs {
             num_args,
             complex: false,
             ultra,
+            first,
         })
     }
 
@@ -639,10 +653,15 @@ impl Mir {
     }
 
     pub fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_complex_from(0, num_args, ultra)
+    }
+
+    pub fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         self.push(Instruction::SaveArgs {
             num_args,
             complex: true,
             ultra,
+            first,
         })
     }
 
@@ -1538,11 +1557,12 @@ impl Mir {
                     num_args,
                     ultra,
                     complex,
+                    first,
                 } => {
                     if *complex {
-                        ir.save_args_complex(*num_args, *ultra);
+                        ir.save_args_complex_from(*first, *num_args, *ultra);
                     } else {
-                        ir.save_args(*num_args, *ultra);
+                        ir.save_args_from(*first, *num_args, *ultra);
                     }
                 }
                 Instruction::Call { label, num_args } => {
@@ -1914,4 +1934,8 @@ impl Compiled<f64> for CompiledMir {
     fn as_machine(&self) -> Option<&MachineCode<f64>> {
         None
     }
+}
+
+fn is_zero(x: &u8) -> bool {
+    *x == 0
 }

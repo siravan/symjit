@@ -100,6 +100,19 @@ pub trait Generator {
     fn load_args_complex(&mut self, locs: Vec<Loc>, ultra: bool);
     fn save_args_complex(&mut self, num_args: u8, ultra: bool);
 
+    /// `SaveArgs` with `first` (`promote` in compress mode lowers the first arguments to moves from
+    /// `Reg::Raw`): saves the arguments from `first` on. A generator without it can compile only
+    /// MIR not lowered.
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
+        assert!(first == 0, "a lowered SaveArgs (first = {first})");
+        self.save_args(num_args, ultra)
+    }
+
+    fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
+        assert!(first == 0, "a lowered SaveArgs (first = {first})");
+        self.save_args_complex(num_args, ultra)
+    }
+
     fn save_mem_result(&mut self, idx: u32);
     fn save_stack_result(&mut self, idx: u32);
 

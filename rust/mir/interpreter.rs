@@ -24,6 +24,9 @@ impl Mir {
             Reg::Temp | Reg::Right => regs[1],
             Reg::Gen(r) => regs[r as usize + 2],
             Reg::Static(..) => todo!(),
+            // only in compressed programs, which the interpreter does not run (`LoadArgs` is an
+            // error before any funclet is called)
+            Reg::Raw(..) => unreachable!("a raw register in the interpreter"),
         }
     }
 
@@ -39,6 +42,7 @@ impl Mir {
                 regs[r as usize + 2] = val;
             }
             Reg::Static(..) => todo!(),
+            Reg::Raw(..) => unreachable!("a raw register in the interpreter"),
         }
     }
 

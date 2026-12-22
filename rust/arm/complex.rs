@@ -369,6 +369,10 @@ impl Generator for ArmComplexGenerator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         // no ultra here (NEON SIMD and x86-64 keep it): a plain argument load is one instruction,
         // as is packing a slot number, so packing saves no code and costs 2-3 instructions per
         // argument. The caller passes the arguments in registers (`load_args`), so the `_ultra`
@@ -380,6 +384,7 @@ impl Generator for ArmComplexGenerator {
         save_args_helper(
             &mut self.a,
             &self.config,
+            first,
             num_args,
             false,
             32,

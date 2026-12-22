@@ -449,9 +449,14 @@ impl Generator for AmdVectorF64x8Generator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         save_args_helper(
             &mut self.amd,
             &self.config,
+            first,
             num_args,
             ultra,
             32,
@@ -486,9 +491,14 @@ impl Generator for AmdVectorF64x8Generator {
     }
 
     fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_complex_from(0, num_args, ultra)
+    }
+
+    fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         save_args_helper(
             &mut self.amd,
             &self.config,
+            first,
             num_args,
             ultra,
             16,
