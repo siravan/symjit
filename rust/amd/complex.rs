@@ -37,6 +37,7 @@ fn ϕ(r: Reg) -> u8 {
         Reg::Left => 0,
         Reg::Right => 1,
         Reg::Gen(dst) => dst + 4,
+        Reg::Raw(r) => r,
         Reg::Static(..) => panic!("passing static registers to codegen"),
     }
 }
@@ -411,9 +412,14 @@ impl Generator for AmdComplexGenerator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         save_args_helper(
             &mut self.amd,
             &self.config,
+            first,
             num_args,
             ultra,
             16,

@@ -14,6 +14,9 @@ const REG_RET: u8 = REG_SPECIAL;
 const REG_TEMP: u8 = REG_SPECIAL | 0x01;
 const REG_LEFT: u8 = REG_SPECIAL | 0x02;
 const REG_RIGHT: u8 = REG_SPECIAL | 0x03;
+// `Reg::Raw(r)`, r < 32: only in the code the kernels compile (the bridge pass of a compressed
+// program); never saved (`Builder::saved`), and refused on load (`Mir::validate`)
+const REG_RAW: u8 = REG_SPECIAL | 0x20;
 
 const LOC_MEM: u8 = 0x40;
 const LOC_PARAM: u8 = 0x80;
@@ -46,6 +49,8 @@ const LABEL: u8 = 12;
 const IFELSE: u8 = 13;
 const LOAD_ARGS: u8 = 14;
 const SAVE_ARGS: u8 = 15;
+// `SaveArgs` with `first` > 0: the flags byte, then `first`; as `REG_RAW`, never saved
+const SAVE_ARGS_FROM: u8 = 16;
 
 const FUSED_MUL_ADD: u8 = 32;
 const FUSED_MUL_SUB: u8 = 33;
@@ -218,11 +223,19 @@ impl MirWriter {
                 num_args,
                 complex,
                 ultra,
+                first,
             } => {
-                self.append_byte(SAVE_ARGS);
+                self.append_byte(if *first > 0 {
+                    SAVE_ARGS_FROM
+                } else {
+                    SAVE_ARGS
+                });
                 self.append_byte(
                     num_args | if *complex { 0x80 } else { 0 } | if *ultra { 0x40 } else { 0 },
                 );
+                if *first > 0 {
+                    self.append_byte(*first);
+                }
             }
             Instruction::Branch { label } => {
                 self.append_byte(BRANCH);
@@ -351,6 +364,7 @@ impl MirWriter {
             Reg::Right => self.append_byte(REG_RIGHT),
             Reg::Gen(r) => self.append_byte(REG_GENERAL | r),
             Reg::Static(s) => self.num(REG_STATIC, s),
+            Reg::Raw(r) => self.append_byte(REG_RAW | (r & 0x1f)),
         }
     }
 
@@ -791,15 +805,21 @@ impl MirIterator {
                     ultra,
                 })
             }
-            SAVE_ARGS => {
+            SAVE_ARGS | SAVE_ARGS_FROM => {
                 let b = self.pop()?;
                 let complex = b & 0x80 != 0;
                 let ultra = b & 0x40 != 0;
                 let num_args = b & 0x3f;
+                let first = if header & 0x3f == SAVE_ARGS_FROM {
+                    self.pop()?
+                } else {
+                    0
+                };
                 Ok(Instruction::SaveArgs {
                     num_args,
                     complex,
                     ultra,
+                    first,
                 })
             }
             BRANCH => {
@@ -1093,6 +1113,7 @@ impl MirIterator {
                 REG_TEMP => Reg::Temp,
                 REG_LEFT => Reg::Left,
                 REG_RIGHT => Reg::Right,
+                b if b & 0xe0 == REG_RAW => Reg::Raw(b & 0x1f),
                 _ => return Err(anyhow!("undefined Reg type")),
             },
             _ => return Err(anyhow!("undefined Reg type")),

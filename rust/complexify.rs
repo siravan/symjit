@@ -15,6 +15,8 @@ fn re(reg: Reg) -> Reg {
         Reg::Left => Reg::Left,
         Reg::Right => Reg::Gen(0),
         Reg::Gen(r) => Reg::Gen(4 + 2 * r),
+        // a complex argument in registers is a pair, as complex `Ret` (`Raw(0)`) is (`Ret`, `Temp`)
+        Reg::Raw(r) => Reg::Raw(2 * r),
         Reg::Static(_) => unreachable!(),
     }
 }
@@ -26,6 +28,7 @@ fn im(reg: Reg) -> Reg {
         Reg::Left => Reg::Temp,
         Reg::Right => Reg::Gen(1),
         Reg::Gen(r) => Reg::Gen(4 + 2 * r + 1),
+        Reg::Raw(r) => Reg::Raw(2 * r + 1),
         Reg::Static(_) => unreachable!(),
     }
 }
@@ -37,6 +40,8 @@ fn ϕ(r: Reg) -> usize {
         Reg::Left => 0,
         Reg::Right => 1,
         Reg::Gen(dst) => dst as usize + 2,
+        // its own entry in `real_regs`, never set: an argument is complex
+        Reg::Raw(_) => 32,
         Reg::Static(..) => panic!("passing static registers to codegen"),
     }
 }
@@ -51,7 +56,7 @@ enum Types {
 pub struct Complexifier {
     mir: Mir,
     real_locs: HashSet<Loc>,
-    real_regs: [bool; 32],
+    real_regs: [bool; 33],
     root_defined: bool,
 }
 
@@ -61,7 +66,7 @@ impl Complexifier {
             mir: Mir::new(config),
             // Real declarations have the same scalar offsets as MIR loads.
             real_locs: reals.clone(),
-            real_regs: [false; 32],
+            real_regs: [false; 33],
             root_defined: false,
         }
     }
@@ -460,7 +465,12 @@ impl Generator for Complexifier {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
-        self.mir.save_args_complex(num_args, ultra)
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    // the arguments are counted, not their registers: the same `first`
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
+        self.mir.save_args_complex_from(first, num_args, ultra)
     }
 
     fn load_args_complex(&mut self, _loc: Vec<Loc>, _ultra: bool) {}

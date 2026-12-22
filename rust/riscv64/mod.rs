@@ -101,7 +101,7 @@ impl RiscV {
     const ft11: u8 = 31;
 }
 
-const FMAP: [u8; 32] = [
+pub(crate) const FMAP: [u8; 32] = [
     RiscV::fa2,
     RiscV::fa3,
     RiscV::fa4,
@@ -141,6 +141,7 @@ fn ϕ(r: Reg) -> u8 {
         Reg::Ret | Reg::Left => RiscV::fa0,
         Reg::Temp | Reg::Right => RiscV::fa1,
         Reg::Gen(dst) => FMAP[dst as usize],
+        Reg::Raw(r) => r,
         Reg::Static(..) => panic!("passing static registers to codegen"),
     }
 }
@@ -592,47 +593,57 @@ impl Generator for RiscV {
     }
 
     fn load_args(&mut self, locs: Vec<Loc>, _ultra: bool) {
-        for (arg, loc) in locs.iter().enumerate().skip(32) {
+        let n = 32;
+        for (arg, loc) in locs.iter().enumerate().skip(n) {
             self.load_d_from_loc(0, *loc);
             self.save_d_to_loc(0, self.config.location(arg as u8));
         }
 
-        for (arg, loc) in locs.iter().enumerate().take(32) {
+        for (arg, loc) in locs.iter().enumerate().take(n) {
             self.load_d_from_loc(arg as u8, *loc);
         }
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         // no ultra here: the caller passes the arguments in registers, so the `_ultra` entry is
         // empty and falls through to the plain entry, which saves them
         if ultra {
             return;
         }
 
-        for arg in 0..num_args.min(32) {
+        for arg in first..num_args.min(32) {
             self.save_d_to_loc(arg, self.config.location(arg));
         }
     }
 
     fn load_args_complex(&mut self, locs: Vec<Loc>, _ultra: bool) {
-        for (arg, loc) in locs.iter().enumerate().skip(16) {
+        let n = 16;
+        for (arg, loc) in locs.iter().enumerate().skip(n) {
             self.load_c_from_loc(0, *loc);
             self.save_c_to_loc(0, self.config.location(arg as u8));
         }
 
-        for (arg, loc) in locs.iter().enumerate().take(16) {
+        for (arg, loc) in locs.iter().enumerate().take(n) {
             self.load_c_from_loc(2 * arg as u8, *loc);
         }
     }
 
     fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_complex_from(0, num_args, ultra)
+    }
+
+    fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         // no ultra here: the caller passes the arguments in registers, so the `_ultra` entry is
         // empty and falls through to the plain entry, which saves them
         if ultra {
             return;
         }
 
-        for arg in 0..num_args.min(16) {
+        for arg in first..num_args.min(16) {
             self.save_c_to_loc(2 * arg, self.config.location(arg));
         }
     }

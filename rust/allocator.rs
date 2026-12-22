@@ -218,11 +218,13 @@ impl GreedyAllocator {
                     num_args,
                     complex,
                     ultra,
+                    first,
                 } => {
                     self.push(Instruction::SaveArgs {
                         num_args,
                         complex,
                         ultra,
+                        first,
                     });
                 }
                 Instruction::Mov { dst, s1 } => {
@@ -496,11 +498,13 @@ impl GreedyAllocator {
                     num_args,
                     complex,
                     ultra,
+                    first,
                 } => {
                     self.push(Instruction::SaveArgs {
                         num_args,
                         complex,
                         ultra,
+                        first,
                     });
                 }
                 Instruction::Mov { dst, s1 } => {

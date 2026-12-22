@@ -172,6 +172,8 @@ impl Mir {
                     b.gens
                 )),
                 Reg::Static(_) => Err(anyhow!("a static register")),
+                // made by the bridge pass of a compressed program (`Builder::saved`), never saved
+                Reg::Raw(_) => Err(anyhow!("a raw register")),
                 _ => Ok(()),
             }
         };
@@ -269,9 +271,14 @@ impl Mir {
                     loc(l, false, b.pair)?;
                 }
             }
-            Instruction::SaveArgs { num_args, .. } => {
+            Instruction::SaveArgs {
+                num_args, first, ..
+            } => {
                 if *num_args as usize > SLICE_CAP {
                     return Err(anyhow!("{} arguments", num_args));
+                }
+                if *first > 0 {
+                    return Err(anyhow!("a lowered SaveArgs (from {})", first));
                 }
             }
             Instruction::IfElse {

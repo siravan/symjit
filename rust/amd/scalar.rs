@@ -303,9 +303,14 @@ impl Generator for AmdScalarGenerator {
     }
 
     fn save_args(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_from(0, num_args, ultra)
+    }
+
+    fn save_args_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         save_args_helper(
             &mut self.amd,
             &self.config,
+            first,
             num_args,
             ultra,
             16,
@@ -324,29 +329,39 @@ impl Generator for AmdScalarGenerator {
             &self.config,
             &locs[..],
             ultra,
-            16,
+            8,
             |amd, src, dst| {
                 load_f64x2_from_loc(amd, 0, src);
                 save_f64x2_to_loc(amd, 0, dst);
             },
+            // a pair, as in the SIMD kernels (`Config::register_args`)
             |amd, arg, src| {
-                load_f64x2_from_loc(amd, arg, src);
+                load_f64_from_loc(amd, 2 * arg, src);
+                load_f64_from_loc(amd, 2 * arg + 1, src.imag());
             },
         );
     }
 
     fn save_args_complex(&mut self, num_args: u8, ultra: bool) {
+        self.save_args_complex_from(0, num_args, ultra)
+    }
+
+    fn save_args_complex_from(&mut self, first: u8, num_args: u8, ultra: bool) {
         save_args_helper(
             &mut self.amd,
             &self.config,
+            first,
             num_args,
             ultra,
-            16,
+            8,
             |amd, arg| {
-                amd.vmovdd_xmm_indexed(arg, STACK, Amd::RAX, 8);
+                amd.vmovsd_xmm_indexed(2 * arg, STACK, Amd::RAX, 8);
+                amd.inc(Amd::RAX);
+                amd.vmovsd_xmm_indexed(2 * arg + 1, STACK, Amd::RAX, 8);
             },
             |amd, arg, dst| {
-                save_f64x2_to_loc(amd, arg, dst);
+                save_f64_to_loc(amd, 2 * arg, dst);
+                save_f64_to_loc(amd, 2 * arg + 1, dst.imag());
             },
         );
     }

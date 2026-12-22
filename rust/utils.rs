@@ -151,6 +151,13 @@ pub enum Reg {
     Left,
     Right,
     Static(u32),
+    /// A machine register by its number (xmm/ymm/zmm r, d/q r, f r), for every generator's `ϕ`
+    /// the identity: a funclet's argument i at its plain entry is `Raw(i)` (each generator's
+    /// `load_args` puts it in register i; complexified, a complex argument i is the pair
+    /// `Raw(2i)`, `Raw(2i + 1)`). Only read, and only by the moves that start a funclet, which
+    /// `promote` makes of its `SaveArgs` (`BridgeAllocator`): it is the same register as some
+    /// `Gen` or `Ret`/`Temp`, which the code after them may write.
+    Raw(u8),
 }
 
 impl fmt::Debug for Reg {
@@ -162,6 +169,7 @@ impl fmt::Debug for Reg {
             Reg::Temp => write!(f, "%t"),
             Reg::Gen(r) => write!(f, "%{}", r),
             Reg::Static(r) => write!(f, "σ{}", r),
+            Reg::Raw(r) => write!(f, "ρ{}", r),
         }
     }
 }

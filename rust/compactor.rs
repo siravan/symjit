@@ -255,10 +255,12 @@ impl Compactor {
                     num_args,
                     complex,
                     ultra,
+                    first,
                 } => self.push(Instruction::SaveArgs {
                     num_args: *num_args,
                     complex: *complex,
                     ultra: *ultra,
+                    first: *first,
                 }),
                 Instruction::Label { label } => {
                     self.push(Instruction::Label {

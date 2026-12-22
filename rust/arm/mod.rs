@@ -31,7 +31,7 @@ const LR2: u8 = 15;
  * registers v8 to v15 are ABI-preserved
  * registers v29-v31 can be temporary
  */
-const FMAP: [u8; 32] = [
+pub(crate) const FMAP: [u8; 32] = [
     2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 8, 9, 10, 11, 12, 13, 14,
     15, 29, 30, 31, 0, 1,
 ];
@@ -59,6 +59,7 @@ const fn ϕ(r: Reg) -> u8 {
         Reg::Left => 0,
         Reg::Right => 1,
         Reg::Gen(dst) => FMAP[dst as usize],
+        Reg::Raw(r) => r,
         Reg::Static(..) => panic!("passing static registers to codegen"),
     }
 }
@@ -684,6 +685,7 @@ fn load_args_helper<F1, F2>(
 fn save_args_helper<F1, F2>(
     a: &mut Assembler,
     config: &Config,
+    first: u8,
     num_args: u8,
     ultra: bool,
     n: u8,
@@ -693,6 +695,8 @@ fn save_args_helper<F1, F2>(
     F1: Fn(&mut Assembler, u8),
     F2: Fn(&mut Assembler, u8, Loc),
 {
+    // a lowered `SaveArgs` (`first` > 0) is the plain entry's only
+    assert!(!ultra || first == 0);
     if ultra {
         for arg in 0..num_args.min(n) {
             let r = arg / 4;
@@ -702,7 +706,7 @@ fn save_args_helper<F1, F2>(
             f1(a, arg)
         }
     } else {
-        for arg in 0..num_args.min(n) {
+        for arg in first..num_args.min(n) {
             f2(a, arg, config.location(arg))
         }
     }

@@ -701,7 +701,7 @@ impl Config {
     /// AArch64 and RISC-V every kernel (not the fast function).
     pub fn wants_wide_mir(&self) -> bool {
         self.promote()
-            && !self.compress() // the bridge skips compress mode
+            && !self.compress() // compress mode: the shared MIR only
             && (self.is_arm64()
                 || self.is_riscv64()
                 || (self.is_amd64() && self.has_avx() && self.use_simd512()))
@@ -739,7 +739,7 @@ impl Config {
         self.is_complex()
             && self.fast_complex()
             && self.promote()
-            && !self.compress() // the bridge skips compress mode
+            && !self.compress() // compress mode: the shared MIR only
             && self.addressable_gens(Generated::Scalar, true) > self.count_scratch()
     }
 
@@ -1087,6 +1087,23 @@ impl Config {
         }
     }
 
+    /// How many of a funclet's arguments (compress mode) `promote` lowers: their `SaveArgs`
+    /// becomes moves from `Reg::Raw(i)` (argument i in machine register i; complexified, a complex
+    /// argument i in the pair 2i, 2i + 1) and a `SaveArgs` from this count on. Every kernel
+    /// compiled from the MIR takes at least these in registers (x86-64: real 16, xmm0-15, the
+    /// AVX-512 kernel 32; complex 8 in pairs, the AVX-512 kernel 16, the fast-complex kernel 16
+    /// packed; AArch64 and RISC-V: real 32, complex 16 in pairs, AArch64's fast-complex kernel 32
+    /// packed); each saves the others it takes in registers itself. The lowered MIR is never
+    /// saved (`Builder::saved`), so the counts may differ by target.
+    pub fn register_args(&self, complex: bool) -> u8 {
+        match (self.is_amd64(), complex) {
+            (true, false) => 16,
+            (true, true) => 8,
+            (false, false) => 32,
+            (false, true) => 16,
+        }
+    }
+
     pub fn location(&self, arg: u8) -> Loc {
         let k = if self.is_complex() { 2 } else { 1 };
         Loc::Stack(SPILL_AREA as u32 + k * arg as u32)
@@ -1157,7 +1174,9 @@ impl Config {
     /// one saved) is portable: sized for the 16 registers of the smallest register file (x86-64
     /// SSE/AVX). Kernels with more registers (x86-64 AVX-512, AArch64, RISC-V) and the fast-complex
     /// scalar kernel are compiled from copies bridged with theirs, made at run time (and again when
-    /// an application is loaded). Not in compress mode or in code with loops.
+    /// an application is loaded). In compress mode, only the shared MIR, allocated a funclet at a
+    /// time, with the funclets' `SaveArgs` lowered to moves from their arguments' registers
+    /// (`Reg::Raw`, `Config::register_args`). Not in code with loops.
     pub fn promote(&self) -> bool {
         self.test_ext(PROMOTE) || self.test_ext(DAG) || self.opt_level() >= 3
     }

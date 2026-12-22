@@ -241,6 +241,7 @@ fn ϕ(r: Reg) -> u8 {
         Reg::Left => 0,
         Reg::Right => 1,
         Reg::Gen(dst) => dst + 2,
+        Reg::Raw(r) => r,
         Reg::Static(..) => panic!("passing static registers to codegen"),
     }
 }
@@ -532,6 +533,7 @@ fn load_args_helper<F1, F2>(
 fn save_args_helper<F1, F2>(
     amd: &mut Amd,
     config: &Config,
+    first: u8,
     num_args: u8,
     ultra: bool,
     n: u8,
@@ -541,6 +543,8 @@ fn save_args_helper<F1, F2>(
     F1: Fn(&mut Amd, u8),
     F2: Fn(&mut Amd, u8, Loc),
 {
+    // a lowered `SaveArgs` (`first` > 0) is the plain entry's only
+    assert!(!ultra || first == 0);
     if ultra {
         // the arguments from PACKED_ARGS to `n` are already in their registers; the slot
         // numbers are taken from the low 16 bits of their register, which is then shifted to
@@ -555,7 +559,7 @@ fn save_args_helper<F1, F2>(
             }
         }
     } else {
-        for arg in 0..num_args.min(n) {
+        for arg in first..num_args.min(n) {
             f2(amd, arg, config.location(arg))
         }
     }
