@@ -530,6 +530,7 @@ fn load_args_helper<F1, F2>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_args_helper<F1, F2>(
     amd: &mut Amd,
     config: &Config,
