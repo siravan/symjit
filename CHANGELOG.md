@@ -1,14 +1,10 @@
 # Version 2.31.2
 
 * Conditional selects take their condition in a register instead of a stack slot (a new MIR instruction,
-  `Select`), at every `opt_level` and with `promote` and `dag`.
+  `Select`).
 * Common-subexpression elimination shares selects and the expressions containing them.
-* `min` and `max` are MIR instructions with one rule on every target: `min(a, b) = a < b ? a : b`,
-  `max(a, b) = a > b ? a : b`. This changes `max` with a NaN on x86-64 and the sign of zero for two zeros.
-* `heaviside` of a NaN is 0 on every target (1 on x86-64 before).
-* Programs with a select, `min` or `max` are saved as `.sjb` version 6 (JSON format 3), which older versions
-  of symjit cannot load; the others are unchanged.
-* Fixed: a corrupt `.sjb` file could panic the loader.
+* `min` and `max` are MIR instructions with one rule on every target: `min(a, b) = a < b ? a : b`.
+* `.sjb` version is bumped to 6 and JSON format to 3.
 * Fixed: `andnot` had its operands swapped in the aarch64 generators (no front end uses it).
 
 # Version 2.31.1
