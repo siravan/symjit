@@ -1,28 +1,18 @@
 # Version 2.31.1
 
-* `promote` works in compress mode: the main body and each funclet are allocated on their own, and a
-  funclet's `SaveArgs` is lowered to moves from the argument registers (`Reg::Raw`). Up to 15% faster
-  compressed kernels on Apple M4 (GL297 13%); about the same on x86-64. `.sjb` files are unchanged:
-  the MIR from before the lowering is saved.
-* The complexified scalar kernels take complex arguments as register pairs, like the SIMD kernels.
+* `promote` works in compress mode; for this, the complexified scalar kernels pass complex funclet
+  arguments as register pairs, like the SIMD kernels.
 * `ultra` is used by every x86-64 kernel and the NEON SIMD kernel, and ignored by the AArch64 scalar
-  and fast-complex kernels (where it costs code without saving any).
+  and fast-complex kernels.
 * aarch64: funclet calls from the main body are bare `bl`s.
-* x86-64: the `ultra` entry unpacks its slot numbers in 2 instructions instead of 3.
-* The compactor frees the stack slots last read by a funclet call's `LoadArgs`.
-* An application's MIRs are held in one place (`Application::mirs`, a `MirLibrary`), and each MIR
-  carries its own stack size (`Mir::count_stack`).
-* The register verifier reads 64-bit immediates with the top bit set (`movabs`).
+* An application's MIRs are held in one place (a `MirLibrary`).
 
 # Version 2.31.0
 
 * `promote` and `dag` options added.
-* A register verifier is implemented to test the correctness of the generated kernels. It also
-  notes operations on constants only (constant tracking: what constant folding would remove).
+* A register verifier is implemented to test the correctness of the generated kernels.
 * Exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`) added to facilitate implementing
   inlined SIMD math operations.
-* Compiling and loading MIR in one place (`Builder::prepare_kernel_mirs`).
-* Cleanup with `cargo clippy` (Rust 1.99): mainly collapsing nested `if`/`if let`.
 
 # Version 2.30.0
 
