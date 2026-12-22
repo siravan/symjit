@@ -20,7 +20,7 @@ x = symbols("x")
 p = factorial(x, 20)
 f = compile_func([x], p, **args)
 
-# print(f.dumps())
+# print(f.dumps("bytecode"))
 
 print(f(18), " ?= ", math.factorial(18))
 

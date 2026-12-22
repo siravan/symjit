@@ -19,7 +19,7 @@ use symjit::{Application, Compiler, Config, Storage};
 fn application(config: Config) -> Result<Application> {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/symbolica/1loop_instructions_2.txt"
+        "/tests/data/1loop_instructions_2.txt"
     ))?;
     let mut app = Compiler::with_config(config).translate(text, 1)?;
     app.prepare_simd();
