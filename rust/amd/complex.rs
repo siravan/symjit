@@ -735,6 +735,18 @@ impl Generator for AmdComplexGenerator {
         self.amd.vunpckldd(ϕ(dst), ϕ(s1), ϕ(s2));
     }
 
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // the real parts compared, the complex number taken whole
+        self.lt(Reg::Temp, s1, s2);
+        self.select(dst, Reg::Temp, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // the real parts compared, the complex number taken whole
+        self.lt(Reg::Temp, s2, s1);
+        self.select(dst, Reg::Temp, s1, s2);
+    }
+
     fn gt(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         binop!(self, vcmpnlesd, dst, s1, s2);
         binop!(self, vunpckldd, dst, dst, dst);
@@ -890,17 +902,18 @@ impl Generator for AmdComplexGenerator {
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         if true_val == false_val {
             self.fmov(dst, true_val);
-        } else if dst != false_val {
-            self.load_stack(Reg::Temp, idx);
-            self.and(dst, Reg::Temp, true_val);
-            self.andnot(Reg::Temp, Reg::Temp, false_val);
-            self.or(dst, dst, Reg::Temp);
         } else {
-            // dst == false_val && dst != true_val
             self.load_stack(Reg::Temp, idx);
-            self.andnot(dst, Reg::Temp, false_val);
-            self.and(Reg::Temp, Reg::Temp, true_val);
-            self.or(dst, dst, Reg::Temp);
+            self.select(dst, Reg::Temp, true_val, false_val);
+        }
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        if true_val == false_val {
+            self.fmov(dst, true_val);
+        } else {
+            self.amd
+                .vblendvdd(ϕ(dst), ϕ(false_val), ϕ(true_val), ϕ(cond));
         }
     }
 

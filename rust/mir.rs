@@ -73,6 +73,10 @@ pub enum BinOp {
     Or,
     Xor,
     Complex,
+    /// `s1 < s2 ? s1 : s2`, bit for bit on every target (`Generator::min`)
+    Min,
+    /// `s1 > s2 ? s1 : s2`
+    Max,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash, Serialize, Deserialize)]
@@ -180,7 +184,7 @@ pub enum Instruction {
         cond: Loc,
     },
     /// `IfElse` with its condition, a comparison's mask, in a register. A file with one is `.sjb`
-    /// version 6, JSON format 3 (`Mir::has_select`).
+    /// version 6, JSON format 3 (`Mir::needs_new_format`).
     Select {
         dst: Reg,
         cond: Reg,
@@ -480,12 +484,20 @@ impl Mir {
         }
     }
 
-    /// Whether the MIR has a `Select`, which symjit before 2.31.2 cannot read: its files have a
-    /// newer version (`Application::SJB_VERSION`, `mir::json::FORMAT_VERSION`)
-    pub fn has_select(&self) -> bool {
-        self.code
-            .iter()
-            .any(|q| matches!(q, Instruction::Select { .. }))
+    /// Whether the MIR has an instruction that symjit before 2.31.2 cannot read (`Select`,
+    /// `BinOp::Min`, `BinOp::Max`): its files have a newer version (`Application::SJB_VERSION`,
+    /// `mir::json::FORMAT_VERSION`)
+    pub fn needs_new_format(&self) -> bool {
+        self.code.iter().any(|q| {
+            matches!(
+                q,
+                Instruction::Select { .. }
+                    | Instruction::Bi {
+                        op: BinOp::Min | BinOp::Max,
+                        ..
+                    }
+            )
+        })
     }
 
     /// Whether the MIR has an exponent-field operation (`Pow2i`, `GetExp`, `GetMant`), which
@@ -1022,6 +1034,24 @@ impl Mir {
         });
     }
 
+    pub fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        self.push(Instruction::Bi {
+            op: BinOp::Min,
+            dst,
+            s1,
+            s2,
+        });
+    }
+
+    pub fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        self.push(Instruction::Bi {
+            op: BinOp::Max,
+            dst,
+            s1,
+            s2,
+        });
+    }
+
     pub fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
         self.push(Instruction::Select {
             dst,
@@ -1435,6 +1465,8 @@ impl Mir {
             BinOp::Or => ir.or(dst, s1, s2),
             BinOp::Xor => ir.xor(dst, s1, s2),
             BinOp::Complex => ir.complex(dst, s1, s2),
+            BinOp::Min => ir.min(dst, s1, s2),
+            BinOp::Max => ir.max(dst, s1, s2),
         };
     }
 

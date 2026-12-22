@@ -103,6 +103,21 @@ impl Mir {
             BinOp::Or => f64::from_bits(s1.to_bits() | s2.to_bits()),
             BinOp::Xor => f64::from_bits(s1.to_bits() ^ s2.to_bits()),
             BinOp::Complex => s1,
+            // not f64::min and max: a NaN or two zeros give s2
+            BinOp::Min => {
+                if s1 < s2 {
+                    s1
+                } else {
+                    s2
+                }
+            }
+            BinOp::Max => {
+                if s1 > s2 {
+                    s1
+                } else {
+                    s2
+                }
+            }
         };
 
         Self::set(regs, dst, val);

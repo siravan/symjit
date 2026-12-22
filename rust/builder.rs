@@ -346,16 +346,6 @@ impl Builder {
                     let (arg, power) = left.arg_power().unwrap();
                     self.create_modular_powi(arg, right, power)?
                 }
-                "min" => {
-                    let cond =
-                        self.create_binary(Operation::new("leq"), left.clone(), right.clone())?;
-                    self.create_ifelse(cond, left, right)?
-                }
-                "max" => {
-                    let cond =
-                        self.create_binary(Operation::new("geq"), left.clone(), right.clone())?;
-                    self.create_ifelse(cond, left, right)?
-                }
                 "heaviside" => {
                     /*
                      * In sympy, Heaviside is considered a binary operator,

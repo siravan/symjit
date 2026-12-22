@@ -273,7 +273,8 @@ class Composer:
         return self.join(self.lt(x, y), x, y)
 
     def max(self, x: Slot, y: Slot) -> Slot:
-        return self.join(self.gt(x, y), x, y)
+        # `lt`, not `gt`: false for a NaN on every target (y, as `min`)
+        return self.join(self.lt(y, x), x, y)
 
     def heaviside(self, x: Slot) -> Slot:
         return self.join(

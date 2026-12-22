@@ -288,6 +288,27 @@ impl Amd {
         self.modrm_reg(reg, rm);
     }
 
+    pub fn vminqd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        Prefix::new(reg, vreg, rm).evex(self);
+        self.append_byte(0x5d);
+        self.modrm_reg(reg, rm);
+    }
+
+    pub fn vmaxqd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        Prefix::new(reg, vreg, rm).evex(self);
+        self.append_byte(0x5f);
+        self.modrm_reg(reg, rm);
+    }
+
+    /// Any bitwise function of three operands: bit `4 a + 2 b + c` of `table`, for the bits a of `reg`
+    /// (read, then written), b of `vreg` and c of `rm`.
+    pub fn vpternlogq(&mut self, reg: u8, vreg: u8, rm: u8, table: u8) {
+        Prefix::new(reg, vreg, rm).set_encoding(3).evex(self);
+        self.append_byte(0x25);
+        self.modrm_reg(reg, rm);
+        self.append_byte(table);
+    }
+
     pub fn vsubqd(&mut self, reg: u8, vreg: u8, rm: u8) {
         Prefix::new(reg, vreg, rm).evex(self);
         self.append_byte(0x5c);

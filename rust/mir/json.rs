@@ -42,7 +42,7 @@
 //!                   "self"), which `from_json` checks against its configuration's functions
 //!
 //! Format version 3 (symjit 2.31.2) adds the instruction `Select` (`IfElse` with the condition in a
-//! register, `cond`). A file without one is written as version 2, which older libraries read.
+//! register, `cond`) and the `Bi` operations `Min` and `Max`. A file without them is written as version 2, which older libraries read.
 //!
 //! `Application::dump(path, "json-wide")` writes, in the same format, the wide MIR (`promote` or
 //! `dag`: the MIR with the registers of the AVX-512 kernel on x86-64, of the scalar and SIMD kernels on
@@ -63,10 +63,10 @@ use super::super::utils::Storage;
 use super::{Instruction, Mir};
 
 pub const FORMAT: &str = "symjit-application";
-/// the newest version, written for a MIR with a `Select`
+/// the newest version, written for a MIR with a `Select`, `Min` or `Max`
 pub const FORMAT_VERSION: usize = 3;
 /// the version of the other files
-pub const FORMAT_VERSION_NO_SELECT: usize = 2;
+pub const FORMAT_VERSION_BASE: usize = 2;
 
 /// a double as its bit pattern, "0x" and 16 hex digits
 pub fn const_bits(x: f64) -> String {
@@ -189,10 +189,10 @@ pub fn application_to_json(
 
     Ok(json!({
         "format": FORMAT,
-        "format_version": if mir.has_select() {
+        "format_version": if mir.needs_new_format() {
             FORMAT_VERSION
         } else {
-            FORMAT_VERSION_NO_SELECT
+            FORMAT_VERSION_BASE
         },
         "symjit_version": env!("CARGO_PKG_VERSION"),
         "producer": producer,

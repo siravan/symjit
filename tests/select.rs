@@ -1,4 +1,4 @@
-//! `Instruction::Select` (`IfElse` with its condition in a register), bit for bit on every kernel
+//! `Instruction::Select` (`IfElse` with its condition in a register), `BinOp::Min` and `Max`, bit for bit on every kernel
 //! and the bytecode interpreter, with every aliasing of its registers. The programs are MIR written
 //! by hand and loaded as JSON (`Application::from_json`), as pacrunner's fragments are.
 mod common;
@@ -185,6 +185,65 @@ fn and_not() -> Result<()> {
     Ok(())
 }
 
+/// (dst, s1, s2) of a `min` or `max`: x, y, t, f in Gen(0) to Gen(3)
+const PAIRS: [[u8; 3]; 7] = [
+    [4, 0, 1],
+    [0, 0, 1],
+    [1, 0, 1],
+    [4, 2, 3],
+    [2, 2, 3],
+    [3, 2, 3],
+    [4, 2, 2],
+];
+
+fn bi(op: &str, [dst, s1, s2]: [u8; 3]) -> Value {
+    json!({"Bi": {"op": op, "dst": gen_(dst), "s1": gen_(s1), "s2": gen_(s2)}})
+}
+
+/// `min` is `s1 < s2 ? s1 : s2` and `max` `s1 > s2 ? s1 : s2` everywhere (x86's `minsd`, `maxsd`):
+/// whether s1 is taken
+fn takes_s1(op: &str, a: f64, b: f64) -> bool {
+    if op == "Min" {
+        a < b
+    } else {
+        a > b
+    }
+}
+
+#[test]
+fn min_max() -> Result<()> {
+    for (name, variant) in variants() {
+        let c = config(false, variant);
+        for op in ["Min", "Max"] {
+            for p in PAIRS {
+                check_real(name, &c, bi(op, p), p[0], |row| {
+                    let (a, b) = (reg(row, p[1]), reg(row, p[2]));
+                    if takes_s1(op, f64::from_bits(a), f64::from_bits(b)) {
+                        a
+                    } else {
+                        b
+                    }
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `Expr::min` and `max` compile to the instructions, not to selects, and give their rule.
+#[test]
+fn min_max_from_expressions() -> Result<()> {
+    for complex in [false, true] {
+        let c = config(complex, |_| {});
+        let (x, y) = (var("x"), var("y"));
+        let app = Compiler::with_config(c).compile_params(&[], &[x.min(&y), x.max(&y)], &[x, y])?;
+        let text = app.to_json()?;
+        assert!(text.contains("\"Min\"") && text.contains("\"Max\""));
+        assert!(!text.contains("IfElse"), "{text}");
+    }
+    Ok(())
+}
+
 /// Complexified and fast-complex kernels: the real parts are compared, both parts selected.
 #[test]
 fn complex_kernels() -> Result<()> {
@@ -200,22 +259,30 @@ fn complex_kernels() -> Result<()> {
         for (name, variant) in variants() {
             let mut c = config(true, variant);
             c.set_fast_complex(fast_complex);
-            for s in SHAPES {
+            let selects = SHAPES.map(|s| (select(s), s[0], s[2], s[3], "Select"));
+            let pairs = ["Min", "Max"]
+                .iter()
+                .flat_map(|op| PAIRS.map(|p| (bi(op, p), p[0], p[1], p[2], *op)));
+            for (ins, dst, t, f, op) in selects.into_iter().chain(pairs) {
                 let check = |what: &str, i: usize, got: &[Complex<f64>]| {
                     let z = &zs[4 * i..4 * i + 4];
-                    let pick = z[if z[0].re < z[1].re { s[2] } else { s[3] } as usize];
-                    let kept = z[if s[0] == 2 { 3 } else { 2 }];
+                    let first = match op {
+                        "Select" => z[0].re < z[1].re,
+                        op => takes_s1(op, z[t as usize].re, z[f as usize].re),
+                    };
+                    let pick = z[if first { t } else { f } as usize];
+                    let kept = z[if dst == 2 { 3 } else { 2 }];
                     for (g, w) in got.iter().zip([pick, kept]) {
                         assert_eq!(
                             (g.re.to_bits(), g.im.to_bits()),
                             (w.re.to_bits(), w.im.to_bits()),
-                            "{name} fast_complex={fast_complex} {s:?} {what} {z:?}: {got:?}"
+                            "{name} fast_complex={fast_complex} {ins} {what} {z:?}: {got:?}"
                         );
                     }
                 };
                 let zero = Complex::new(0.0, 0.0);
                 for ty in [Some("bytecode"), None] {
-                    let v = program(&c, select(s), s[0], ty)?;
+                    let v = program(&c, ins.clone(), dst, ty)?;
                     let mut app = Application::load_json(&v, &c, 0)?;
                     let mut outs = vec![zero; 2 * n];
                     if ty.is_some() {
@@ -258,6 +325,21 @@ fn file_versions() -> Result<()> {
     assert_eq!(out, [3.0, 3.0]);
 
     app.downgrade_f32(F32Kernel::Scalar)?;
+    if !cfg!(target_arch = "riscv64") {
+        app.downgrade_f32(F32Kernel::Simd)?;
+    }
+    for op in ["Min", "Max"] {
+        let v = program(&c, bi(op, PAIRS[0]), 4, None)?;
+        let app = Application::load_json(&v, &c, 0)?;
+        assert_eq!(app.save_json()?["format_version"], 3);
+        let mut bytes = Vec::new();
+        app.save(&mut bytes)?;
+        assert_eq!(bytes[8..16], 6u64.to_le_bytes());
+        assert_eq!(
+            app.to_json()?,
+            Application::load(&mut &bytes[..], &c)?.to_json()?
+        );
+    }
 
     let x = var("x");
     let plain = Compiler::with_config(c).compile_params(&[], &[&x * &x], &[x])?;

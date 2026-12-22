@@ -84,7 +84,7 @@ fn version_3_files_load() -> anyhow::Result<()> {
 fn version_3_files_are_saved_as_the_current_version() -> anyhow::Result<()> {
     let mut bytes = Vec::new();
     load(&SJB_2_26_4)?.save(&mut bytes)?;
-    assert_eq!(bytes[8..16], symjit::Application::SJB_VERSION_NO_SELECT.to_le_bytes());
+    assert_eq!(bytes[8..16], symjit::Application::SJB_VERSION_BASE.to_le_bytes());
     assert_eq!(evaluate(load(&bytes)?)?, evaluate(load(&SJB_2_26_4)?)?);
     Ok(())
 }

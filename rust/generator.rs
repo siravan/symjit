@@ -228,6 +228,35 @@ pub trait Generator {
 
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32);
 
+    /// `s1 < s2 ? s1 : s2`, x86's `minsd`, on every target: `s2` if either is a NaN or both are zeros.
+    /// In a complex generator the real parts are compared. This default uses `Reg::Temp`, which is
+    /// not an operand.
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        self.lt(Reg::Temp, s1, s2);
+        self.select_temp(dst, s1, s2);
+    }
+
+    /// `s1 > s2 ? s1 : s2`, x86's `maxsd` (see `min`)
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        self.lt(Reg::Temp, s2, s1);
+        self.select_temp(dst, s1, s2);
+    }
+
+    /// `select` with its condition in `Reg::Temp`, for the defaults of `min` and `max`
+    fn select_temp(&mut self, dst: Reg, true_val: Reg, false_val: Reg) {
+        if true_val == false_val {
+            self.fmov(dst, true_val);
+        } else if dst != false_val {
+            self.and(dst, Reg::Temp, true_val);
+            self.andnot(Reg::Temp, Reg::Temp, false_val);
+            self.or(dst, dst, Reg::Temp);
+        } else {
+            self.andnot(dst, Reg::Temp, false_val);
+            self.and(Reg::Temp, Reg::Temp, true_val);
+            self.or(dst, dst, Reg::Temp);
+        }
+    }
+
     /// `true_val` where the bits of `cond` are set and `false_val` where they are not. `cond` is a
     /// comparison's mask (all ones or all zeros in each lane). `dst` may be any of the operands;
     /// none of the registers is `Reg::Temp`, which this default, `f ^ ((t ^ f) & cond)`, uses.

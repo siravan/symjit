@@ -11813,3 +11813,269 @@ fn subsd_label_3() {
         a.subsd_label(15, "L");
     });
 }
+
+// ---- min, max and the selects (2.31.2) ----
+
+#[test]
+fn vminsd_0() {
+    // vminsd xmm1, xmm2, xmm3
+    check(DataType::F64, &[0xc5, 0xeb, 0x5d, 0xcb], |a| {
+        a.vminsd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vminsd_1() {
+    // vminsd xmm9, xmm10, xmm11
+    check(DataType::F64, &[0xc4, 0x41, 0x2b, 0x5d, 0xcb], |a| {
+        a.vminsd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vminsd_2() {
+    // vminsd xmm2, xmm8, xmm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x3b, 0x5d, 0xd7], |a| {
+        a.vminsd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vminpd_0() {
+    // vminpd ymm1, ymm2, ymm3
+    check(DataType::F64, &[0xc5, 0xed, 0x5d, 0xcb], |a| {
+        a.vminpd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vminpd_1() {
+    // vminpd ymm9, ymm10, ymm11
+    check(DataType::F64, &[0xc4, 0x41, 0x2d, 0x5d, 0xcb], |a| {
+        a.vminpd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vminpd_2() {
+    // vminpd ymm2, ymm8, ymm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x3d, 0x5d, 0xd7], |a| {
+        a.vminpd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vminqd_0() {
+    // vminpd zmm1, zmm2, zmm3
+    check(DataType::F64, &[0x62, 0xf1, 0xed, 0x48, 0x5d, 0xcb], |a| {
+        a.vminqd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vminqd_1() {
+    // vminpd zmm9, zmm10, zmm11
+    check(DataType::F64, &[0x62, 0x51, 0xad, 0x48, 0x5d, 0xcb], |a| {
+        a.vminqd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vminqd_2() {
+    // vminpd zmm17, zmm18, zmm19
+    check(DataType::F64, &[0x62, 0xa1, 0xed, 0x40, 0x5d, 0xcb], |a| {
+        a.vminqd(17, 18, 19);
+    });
+}
+
+#[test]
+fn vminqd_3() {
+    // vminpd zmm30, zmm5, zmm29
+    check(DataType::F64, &[0x62, 0x01, 0xd5, 0x48, 0x5d, 0xf5], |a| {
+        a.vminqd(30, 5, 29);
+    });
+}
+
+#[test]
+fn vmaxsd_0() {
+    // vmaxsd xmm1, xmm2, xmm3
+    check(DataType::F64, &[0xc5, 0xeb, 0x5f, 0xcb], |a| {
+        a.vmaxsd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vmaxsd_1() {
+    // vmaxsd xmm9, xmm10, xmm11
+    check(DataType::F64, &[0xc4, 0x41, 0x2b, 0x5f, 0xcb], |a| {
+        a.vmaxsd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vmaxsd_2() {
+    // vmaxsd xmm2, xmm8, xmm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x3b, 0x5f, 0xd7], |a| {
+        a.vmaxsd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vmaxpd_0() {
+    // vmaxpd ymm1, ymm2, ymm3
+    check(DataType::F64, &[0xc5, 0xed, 0x5f, 0xcb], |a| {
+        a.vmaxpd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vmaxpd_1() {
+    // vmaxpd ymm9, ymm10, ymm11
+    check(DataType::F64, &[0xc4, 0x41, 0x2d, 0x5f, 0xcb], |a| {
+        a.vmaxpd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vmaxpd_2() {
+    // vmaxpd ymm2, ymm8, ymm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x3d, 0x5f, 0xd7], |a| {
+        a.vmaxpd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vmaxqd_0() {
+    // vmaxpd zmm1, zmm2, zmm3
+    check(DataType::F64, &[0x62, 0xf1, 0xed, 0x48, 0x5f, 0xcb], |a| {
+        a.vmaxqd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vmaxqd_1() {
+    // vmaxpd zmm9, zmm10, zmm11
+    check(DataType::F64, &[0x62, 0x51, 0xad, 0x48, 0x5f, 0xcb], |a| {
+        a.vmaxqd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vmaxqd_2() {
+    // vmaxpd zmm17, zmm18, zmm19
+    check(DataType::F64, &[0x62, 0xa1, 0xed, 0x40, 0x5f, 0xcb], |a| {
+        a.vmaxqd(17, 18, 19);
+    });
+}
+
+#[test]
+fn vmaxqd_3() {
+    // vmaxpd zmm30, zmm5, zmm29
+    check(DataType::F64, &[0x62, 0x01, 0xd5, 0x48, 0x5f, 0xf5], |a| {
+        a.vmaxqd(30, 5, 29);
+    });
+}
+
+#[test]
+fn vblendvpd_0() {
+    // vblendvpd ymm1, ymm2, ymm3, ymm4
+    check(DataType::F64, &[0xc4, 0xe3, 0x6d, 0x4b, 0xcb, 0x40], |a| {
+        a.vblendvpd(1, 2, 3, 4);
+    });
+}
+
+#[test]
+fn vblendvpd_1() {
+    // vblendvpd ymm9, ymm10, ymm11, ymm12
+    check(DataType::F64, &[0xc4, 0x43, 0x2d, 0x4b, 0xcb, 0xc0], |a| {
+        a.vblendvpd(9, 10, 11, 12);
+    });
+}
+
+#[test]
+fn vblendvpd_2() {
+    // vblendvpd ymm2, ymm8, ymm15, ymm7
+    check(DataType::F64, &[0xc4, 0xc3, 0x3d, 0x4b, 0xd7, 0x70], |a| {
+        a.vblendvpd(2, 8, 15, 7);
+    });
+}
+
+#[test]
+fn vblendvpd_3() {
+    // vblendvpd ymm12, ymm1, ymm5, ymm15
+    check(DataType::F64, &[0xc4, 0x63, 0x75, 0x4b, 0xe5, 0xf0], |a| {
+        a.vblendvpd(12, 1, 5, 15);
+    });
+}
+
+#[test]
+fn vblendvdd_0() {
+    // vblendvpd xmm1, xmm2, xmm3, xmm4
+    check(DataType::F64, &[0xc4, 0xe3, 0x69, 0x4b, 0xcb, 0x40], |a| {
+        a.vblendvdd(1, 2, 3, 4);
+    });
+}
+
+#[test]
+fn vblendvdd_1() {
+    // vblendvpd xmm9, xmm10, xmm11, xmm12
+    check(DataType::F64, &[0xc4, 0x43, 0x29, 0x4b, 0xcb, 0xc0], |a| {
+        a.vblendvdd(9, 10, 11, 12);
+    });
+}
+
+#[test]
+fn vblendvdd_2() {
+    // vblendvpd xmm2, xmm8, xmm15, xmm7
+    check(DataType::F64, &[0xc4, 0xc3, 0x39, 0x4b, 0xd7, 0x70], |a| {
+        a.vblendvdd(2, 8, 15, 7);
+    });
+}
+
+#[test]
+fn vblendvdd_3() {
+    // vblendvpd xmm12, xmm1, xmm5, xmm15
+    check(DataType::F64, &[0xc4, 0x63, 0x71, 0x4b, 0xe5, 0xf0], |a| {
+        a.vblendvdd(12, 1, 5, 15);
+    });
+}
+
+#[test]
+fn vblendvps_0() {
+    // vblendvps ymm9, ymm10, ymm3, ymm12
+    check(DataType::F32, &[0xc4, 0x63, 0x2d, 0x4a, 0xcb, 0xc0], |a| {
+        a.vblendvpd(9, 10, 3, 12);
+    });
+}
+
+#[test]
+fn vpternlogq_0() {
+    // vpternlogq zmm1, zmm2, zmm3, 202
+    check(DataType::F64, &[0x62, 0xf3, 0xed, 0x48, 0x25, 0xcb, 0xca], |a| {
+        a.vpternlogq(1, 2, 3, 0xca);
+    });
+}
+
+#[test]
+fn vpternlogq_1() {
+    // vpternlogq zmm9, zmm10, zmm11, 226
+    check(DataType::F64, &[0x62, 0x53, 0xad, 0x48, 0x25, 0xcb, 0xe2], |a| {
+        a.vpternlogq(9, 10, 11, 0xe2);
+    });
+}
+
+#[test]
+fn vpternlogq_2() {
+    // vpternlogq zmm17, zmm18, zmm19, 184
+    check(DataType::F64, &[0x62, 0xa3, 0xed, 0x40, 0x25, 0xcb, 0xb8], |a| {
+        a.vpternlogq(17, 18, 19, 0xb8);
+    });
+}
+
+#[test]
+fn vpternlogq_3() {
+    // vpternlogq zmm30, zmm5, zmm29, 202
+    check(DataType::F64, &[0x62, 0x03, 0xd5, 0x48, 0x25, 0xf5, 0xca], |a| {
+        a.vpternlogq(30, 5, 29, 0xca);
+    });
+}

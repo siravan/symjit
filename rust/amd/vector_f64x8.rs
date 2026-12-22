@@ -689,6 +689,14 @@ impl Generator for AmdVectorF64x8Generator {
         self.fmov(dst, s1);
     }
 
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        binop!(self, vminqd, dst, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        binop!(self, vmaxqd, dst, s1, s2);
+    }
+
     fn gt(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         compare!(self, vcmpnleqd, dst, s1, s2);
     }
@@ -819,19 +827,25 @@ impl Generator for AmdVectorF64x8Generator {
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         if true_val == false_val {
             self.fmov(dst, true_val);
-        }
-
-        self.load_stack(Reg::Temp, idx);
-        self.amd.vpmovq2m_qd(1, ϕ(Reg::Temp));
-
-        if dst == true_val {
-            self.amd.knotw(1, 1);
-            self.amd.vmovaqd_masked(ϕ(dst), ϕ(false_val), 1, false);
-        } else if dst == false_val {
-            self.amd.vmovaqd_masked(ϕ(dst), ϕ(true_val), 1, false);
         } else {
-            self.amd.vmovaqd(ϕ(dst), ϕ(false_val));
-            self.amd.vmovaqd_masked(ϕ(dst), ϕ(true_val), 1, false);
+            self.load_stack(Reg::Temp, idx);
+            self.select(dst, Reg::Temp, true_val, false_val);
+        }
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        let (d, c, t, f) = (ϕ(dst), ϕ(cond), ϕ(true_val), ϕ(false_val));
+
+        // the table of `c ? t : f` for the operand `dst` is
+        if t == f {
+            self.fmov(dst, true_val);
+        } else if d == t {
+            self.amd.vpternlogq(d, c, f, 0xe2);
+        } else if d == f {
+            self.amd.vpternlogq(d, c, t, 0xb8);
+        } else {
+            self.fmov(dst, cond);
+            self.amd.vpternlogq(d, t, f, 0xca);
         }
     }
 

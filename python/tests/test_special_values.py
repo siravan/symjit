@@ -33,7 +33,7 @@ NAN, INF = np.nan, np.inf
 
 # PLATFORM-DEPENDENT: on x86-64, `x > y` and `x >= y` are true when an operand is NaN (a known
 # deviation); the other architectures (aarch64 fcmgt/fcmge, RISC-V fgt.d/fge.d) follow IEEE and give
-# false. Min and Max are selects on `x <= y` and `x >= y` (builder.rs), so Max(NaN, y) follows suit.
+# false. Min and Max follow one rule everywhere: `x < y ? x : y` and `x > y ? x : y` (x86's minsd, maxsd).
 HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
 expected_failure_on_x86 = unittest.expectedFailure if HOST_X86 else (lambda f: f)
 
@@ -158,18 +158,28 @@ class SpecialValues(unittest.TestCase):
         self.check_binary("Max", sp.Max(x, y), np.maximum, finite, signed_zero=False)
 
     def test_min_max_nan_operand(self):
-        # DOCUMENTED BEHAVIOR: when an operand is NaN, Min returns its second operand; Max returns its
-        # first one on x86-64 and its second one elsewhere (see HOST_X86 above). The result depends
+        # DOCUMENTED BEHAVIOR: when an operand is NaN, Min and Max return their second operand, on every
+        # target (up to 2.31.1, Max returned the first one on x86-64). The result depends
         # on the operand order (sympy also sorts the arguments of Min/Max). It is neither numpy's
         # `minimum`/`maximum` (NaN propagates) nor `fmin`/`fmax` (NaN is ignored).
         pts = np.array([NAN, 1.0, -2.0, INF])
-        for expr, name, pick in ((sp.Min(x, y), "Min", lambda a, b: b), (sp.Max(x, y), "Max", (lambda a, b: a) if HOST_X86 else (lambda a, b: b))):
+        for expr, name in ((sp.Min(x, y), "Min"), (sp.Max(x, y), "Max")):
             f = compile_func([x, y], [expr])
             for a, b in itertools.product(pts, pts):
                 if np.isnan(a) or np.isnan(b):
                     got = float(np.ravel(f(float(a), float(b)))[0])
-                    want = float(pick(a, b))
+                    want = float(b)
                     self.assertTrue(got == want or (np.isnan(got) and np.isnan(want)), f"{name}({a}, {b}) = {got}")
+        # the kernels and the bytecode interpreter alike, zeros too
+        a, b = (p.ravel() for p in np.meshgrid(BINARY_POINTS, BINARY_POINTS))
+        for expr, pick in ((sp.Min(x, y), a < b), (sp.Max(x, y), a > b)):
+            want = np.where(pick, a, b)
+            for kw in (*OPTIONS, dict(ty="bytecode")):
+                with self.subTest(expr=str(expr), **kw):
+                    got = np.ravel(compile_func([x, y], [expr], **kw)(a, b))
+                    np.testing.assert_array_equal(got, want)
+                    ok = ~np.isnan(want)
+                    np.testing.assert_array_equal(np.signbit(got[ok]), np.signbit(want[ok]))
 
     # ---------------------------------------------------------------- Mod and Heaviside
     def test_mod_finite(self):

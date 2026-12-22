@@ -817,7 +817,8 @@ impl Arch for X86 {
             }
             // the destination is read too: FMA, two-operand forms, conditional moves, inserts of
             // the legacy encoding
-            _ if mn.starts_with("vfmadd")
+            _ if mn.starts_with("vpternlog")
+                || mn.starts_with("vfmadd")
                 || mn.starts_with("vfmsub")
                 || mn.starts_with("vfnmadd")
                 || mn.starts_with("vfnmsub")

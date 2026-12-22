@@ -662,6 +662,28 @@ impl Generator for ArmComplexGenerator {
         self.emit(arm! {zip1 q(ϕ(dst)), q(ϕ(s1)), q(ϕ(s2))});
     }
 
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmin, whose rules for a NaN and for zeros differ
+        let mask = if ϕ(dst) != ϕ(s1) && ϕ(dst) != ϕ(s2) {
+            dst
+        } else {
+            Reg::Temp
+        };
+        self.lt(mask, s1, s2);
+        self.select(dst, mask, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmax, whose rules for a NaN and for zeros differ
+        let mask = if ϕ(dst) != ϕ(s1) && ϕ(dst) != ϕ(s2) {
+            dst
+        } else {
+            Reg::Temp
+        };
+        self.lt(mask, s2, s1);
+        self.select(dst, mask, s1, s2);
+    }
+
     fn gt(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         self.emit(arm! {fcmgt d(ϕ(dst)), d(ϕ(s1)), d(ϕ(s2))});
         self.emit(arm! {dup q(ϕ(dst)), q(ϕ(dst))[0]});
@@ -849,6 +871,23 @@ impl Generator for ArmComplexGenerator {
 
     fn ret(&mut self) {
         self.emit(arm! {ret});
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        let (d, c, t, f) = (ϕ(dst), ϕ(cond), ϕ(true_val), ϕ(false_val));
+
+        if t == f {
+            self.fmov(dst, true_val);
+        } else if d == t {
+            // f where the mask is not set
+            self.emit(arm! {bif v(d).16b, v(f).16b, v(c).16b});
+        } else if d == f {
+            // t where the mask is set
+            self.emit(arm! {bit v(d).16b, v(t).16b, v(c).16b});
+        } else {
+            self.fmov(dst, cond);
+            self.emit(arm! {bsl v(d).16b, v(t).16b, v(f).16b});
+        }
     }
 
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {

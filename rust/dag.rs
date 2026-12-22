@@ -189,7 +189,7 @@ const UNI: [UniOp; 23] = [
     UniOp::GetMant,
 ];
 
-const BI: [BinOp; 15] = [
+const BI: [BinOp; 17] = [
     BinOp::Plus,
     BinOp::Minus,
     BinOp::Times,
@@ -205,6 +205,8 @@ const BI: [BinOp; 15] = [
     BinOp::Or,
     BinOp::Xor,
     BinOp::Complex,
+    BinOp::Min,
+    BinOp::Max,
 ];
 
 const FUSED: [FusedOp; 4] = [
