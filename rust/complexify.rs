@@ -77,6 +77,7 @@ impl Complexifier {
         }
 
         self.mir.consts = mir.consts.clone();
+        self.mir.count_stack = mir.count_stack;
         // self.mir.labels = mir.labels.clone();
         mir.rerun(self)?;
         self.mir.populate_labels();

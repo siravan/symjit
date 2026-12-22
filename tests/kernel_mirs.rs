@@ -7,6 +7,7 @@ mod common;
 use common::base_config;
 
 use anyhow::Result;
+use symjit::backend::MirKind;
 use symjit::{var, Application, Compiled, Compiler, Config, Expr, Matrix};
 
 /// Many values that live long: `t[i]` is used near the start and again near the end.
@@ -56,12 +57,18 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
 
     let mut app2 = Compiler::with_config(config(2))
         .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
-    assert!(app2.wide.is_none(), "opt_level 2 is portable");
+    assert!(
+        !app2.mirs.contains(MirKind::Wide),
+        "opt_level 2 is portable"
+    );
 
     let mut app = Compiler::with_config(config(3))
         .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
-    let k = app.wide.as_ref().expect("the AVX-512 kernel's MIR");
-    let m = k.mir.max_gen().unwrap_or(0);
+    let k = app
+        .mirs
+        .get(MirKind::Wide)
+        .expect("the AVX-512 kernel's MIR");
+    let m = k.max_gen().unwrap_or(0);
     assert!(m >= 14, "the AVX-512 MIR uses Gen({m}) at most");
     assert!(
         app.bytecode.mir.max_gen().unwrap_or(0) < 14,
@@ -85,7 +92,7 @@ fn avx512_kernel_has_its_own_mir() -> Result<()> {
 
     // a loaded application makes its AVX-512 MIR again
     let mut loaded = Application::from_json(&app.to_json()?, &config(3))?;
-    assert!(loaded.wide.is_some());
+    assert!(loaded.mirs.contains(MirKind::Wide));
     assert_eq!(vectorized(&mut loaded, &xs, &ys), got);
     Ok(())
 }
@@ -117,7 +124,10 @@ fn fast_complex_kernel_has_its_own_mir() -> Result<()> {
         std::slice::from_ref(&f),
         &[x.clone(), y.clone()],
     )?;
-    assert!(app2.fast_complex.is_none(), "opt_level 2 is portable");
+    assert!(
+        !app2.mirs.contains(MirKind::FastComplex),
+        "opt_level 2 is portable"
+    );
 
     let app = Compiler::with_config(config(3)).compile_params(
         &[],
@@ -125,20 +135,25 @@ fn fast_complex_kernel_has_its_own_mir() -> Result<()> {
         &[x.clone(), y.clone()],
     )?;
     let k = app
-        .fast_complex
-        .as_ref()
+        .mirs
+        .get(MirKind::FastComplex)
         .expect("the fast-complex kernel's MIR");
-    let m = k.mir.max_gen().unwrap_or(0) as usize;
+    let m = k.max_gen().unwrap_or(0) as usize;
     assert!(m >= common, "the fast-complex MIR uses Gen({m}) at most");
     assert!(
-        app.original.as_ref().unwrap().max_gen().unwrap_or(0) < common as u8,
+        app.mirs
+            .get(MirKind::Original)
+            .unwrap()
+            .max_gen()
+            .unwrap_or(0)
+            < common as u8,
         "the common MIR"
     );
 
     // the same values as opt_level 2 and as the complexified (bytecode) MIR, bit for bit
     let loaded = Application::from_json(&app.to_json()?, &config(3))?;
     assert!(
-        loaded.fast_complex.is_some(),
+        loaded.mirs.contains(MirKind::FastComplex),
         "a loaded application makes it again"
     );
     let (app, app2, loaded) = (app.seal()?, app2.seal()?, loaded.seal()?);
@@ -197,13 +212,15 @@ fn promote_is_an_option_and_portable() -> Result<()> {
         m < 14 && m > 8,
         "the shared MIR: Gen({m}) at most, on every target"
     );
-    assert_eq!(a.wide.is_some(), config(2, true).wants_wide_mir());
+    assert_eq!(
+        a.mirs.contains(MirKind::Wide),
+        config(2, true).wants_wide_mir()
+    );
     if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
         let w = a
-            .wide
-            .as_ref()
+            .mirs
+            .get(MirKind::Wide)
             .expect("every kernel's MIR")
-            .mir
             .max_gen()
             .unwrap_or(0);
         assert!(w >= 14, "the wide MIR: Gen({w}) at most");
@@ -248,9 +265,9 @@ fn promote_is_an_option_and_portable() -> Result<()> {
 }
 
 /// a kernel MIR as text: its instructions and its stack
-fn kernel_text(mir: &symjit::backend::Mir, count_stack: Option<usize>) -> String {
+fn kernel_text(mir: &symjit::backend::Mir) -> String {
     let code: Vec<String> = mir.code.iter().map(|q| format!("{q:?}")).collect();
-    format!("stack {:?}\n{}", count_stack, code.join("\n"))
+    format!("stack {:?}\n{}", mir.count_stack, code.join("\n"))
 }
 
 /// Compiling and loading prepare the kernels' MIRs in one place (`Builder::prepare_kernel_mirs`):
@@ -277,12 +294,8 @@ fn loaded_kernel_mirs_are_the_compiled_ones() -> Result<()> {
             saved_mir(&app)?,
             "{what}: the saved MIR"
         );
-        let wide = |a: &Application| a.wide.as_ref().map(|k| kernel_text(&k.mir, k.count_stack));
-        let fast = |a: &Application| {
-            a.fast_complex
-                .as_ref()
-                .map(|k| kernel_text(&k.mir, k.count_stack))
-        };
+        let wide = |a: &Application| a.mirs.get(MirKind::Wide).map(kernel_text);
+        let fast = |a: &Application| a.mirs.get(MirKind::FastComplex).map(kernel_text);
         assert_eq!(wide(&loaded), wide(&app), "{what}: the wide MIR");
         assert_eq!(fast(&loaded), fast(&app), "{what}: the fast-complex MIR");
     }

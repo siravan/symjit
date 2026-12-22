@@ -15,7 +15,7 @@ const REG_TEMP: u8 = REG_SPECIAL | 0x01;
 const REG_LEFT: u8 = REG_SPECIAL | 0x02;
 const REG_RIGHT: u8 = REG_SPECIAL | 0x03;
 // `Reg::Raw(r)`, r < 32: only in the code the kernels compile (the bridge pass of a compressed
-// program); never saved (`Builder::saved`), and refused on load (`Mir::validate`)
+// program); never saved (`MirKind::Saved`), and refused on load (`Mir::validate`)
 const REG_RAW: u8 = REG_SPECIAL | 0x20;
 
 const LOC_MEM: u8 = 0x40;
@@ -453,6 +453,8 @@ impl Storage for Mir {
             consts,
             labels: HashMap::new(),
             config: config.clone(),
+            // a file holds the stack as the builder's
+            count_stack: None,
         };
 
         // mir.add_consts(&consts);
