@@ -606,7 +606,8 @@ impl Generator for ArmSimdGenerator {
     }
 
     fn andnot(&mut self, dst: Reg, s1: Reg, s2: Reg) {
-        self.emit(arm! {bic v(ϕ(dst)).16b, v(ϕ(s1)).16b, v(ϕ(s2)).16b});
+        // !s1 & s2, as `BinOp::AndNot` and x86's andnpd; bic is vn & !vm
+        self.emit(arm! {bic v(ϕ(dst)).16b, v(ϕ(s2)).16b, v(ϕ(s1)).16b});
     }
 
     fn or(&mut self, dst: Reg, s1: Reg, s2: Reg) {

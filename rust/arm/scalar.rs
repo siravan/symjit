@@ -484,7 +484,8 @@ impl Generator for ArmGenerator {
     }
 
     fn andnot(&mut self, dst: Reg, s1: Reg, s2: Reg) {
-        self.emit(arm! {bic v(ϕ(dst)).8b, v(ϕ(s1)).8b, v(ϕ(s2)).8b});
+        // !s1 & s2, as `BinOp::AndNot` and x86's andnpd; bic is vn & !vm
+        self.emit(arm! {bic v(ϕ(dst)).8b, v(ϕ(s2)).8b, v(ϕ(s1)).8b});
     }
 
     fn or(&mut self, dst: Reg, s1: Reg, s2: Reg) {
