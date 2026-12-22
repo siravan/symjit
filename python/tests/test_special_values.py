@@ -210,12 +210,36 @@ class SpecialValues(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_heaviside_nan(self):
-        # KNOWN DEVIATION: Heaviside(NaN) = 1 (numpy: NaN)
+        # KNOWN DEVIATION: Heaviside(NaN) = 0 (numpy: NaN; up to 2.31.1, 1 on x86-64 and 0 elsewhere)
         self.check_unary("Heaviside", sp.Heaviside, lambda a: np.heaviside(a, 0.5), UNARY_POINTS)
 
     def test_heaviside(self):
         pts = UNARY_POINTS[~np.isnan(UNARY_POINTS)]
         self.check_unary("Heaviside", sp.Heaviside, lambda a: np.heaviside(a, 0.5), pts)
+
+    def test_heaviside_everywhere(self):
+        # the kernels and the bytecode interpreter alike: 0 for a NaN, h for both zeros
+        a, b = (p.ravel() for p in np.meshgrid(UNARY_POINTS, BINARY_POINTS))
+        want = np.where(a == 0, b, np.where(a > 0, 1.0, 0.0))
+        for kw in (*OPTIONS, dict(opt_level=3), dict(dag=True), dict(ty="bytecode")):
+            with self.subTest(**kw):
+                got = np.ravel(compile_func([x, y], [sp.Heaviside(x, y)], **kw)(a, b))
+                np.testing.assert_array_equal(got, want)
+                ok = ~np.isnan(want)
+                np.testing.assert_array_equal(np.signbit(got[ok]), np.signbit(want[ok]))
+
+    def test_heaviside_nested(self):
+        # a tree in Heaviside is computed once: the code grows linearly with the depth
+        def nest(n):
+            e = x
+            for i in range(n):
+                e = sp.Heaviside(e * y - sp.Rational(i, 7), sp.Rational(1, 2)) + x
+            return e
+        def size(n, **kw):
+            return compile_func([x, y], [nest(n)], **kw).compiler.measure("mir-size")
+        for kw in (dict(), dict(cse=False)):
+            s = [size(n, **kw) for n in (8, 11, 14)]
+            self.assertLess(s[2] - s[1], 1.2 * (s[1] - s[0]), f"{kw} {s}")
 
     def test_sign(self):
         # sympy.sign was not compilable ("op_code sign is not found"); sign(+-0) = 0, sign(NaN) = NaN

@@ -4,6 +4,8 @@
 //!   - the program becomes a DAG of values: the inputs (`Mem`/`Param` locations read before any
 //!     write), the constants, and the operations, shared when equal (commutative operands in a
 //!     canonical order); stack slots and registers are only names of values here;
+//!   - `IfElse` and `Select` are one operation, of the condition's value (`Kind::Select`): the
+//!     schedule computes a mask next to its use, in a register;
 //!   - negations folded where IEEE gives the same bits: a + (-b) = a - b, (-a)·b = -(a·b),
 //!     --a = a, ... (`Dag::bi`);
 //!   - the schedule: post-order from the outputs (the `Mem` locations written), in the order they
@@ -22,7 +24,7 @@
 //!
 //! Then the bridge's coalescing (`crate::coalesce`) runs on the result. A program the pass cannot
 //! take goes to the bridge allocator (`BridgeAllocator`) instead: compress mode, complex programs,
-//! calls, labels and branches, `IfElse`, registers other than `Gen`, `Ret` and `Temp`, a stack
+//! calls, labels and branches, registers other than `Gen`, `Ret` and `Temp`, a stack
 //! slot read before it is written or in the argument area. There is no size limit: building the
 //! DAG is linear, and scheduling and allocation work on the DAG, which is no larger than the
 //! program (much smaller when the program repeats subexpressions, e.g. compiled without CSE).
@@ -59,6 +61,7 @@ enum Kind {
     Uni(u8),
     Bi(u8),
     Fused(u8),
+    Select, // condition, true value, false value
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +162,20 @@ impl Dag {
                 (mk(self, op, x, y), false)
             }
         }
+    }
+
+    /// The bits of `t` or `f`, so negating both is exact: c ? -a : -b = -(c ? a : b)
+    fn select(&mut self, c: Val, t: Val, f: Val) -> Val {
+        if t == f {
+            return t;
+        }
+        let c = self.pos(c);
+        let (t, f, neg) = if t.1 && f.1 {
+            (t.0, f.0, true)
+        } else {
+            (self.pos(t), self.pos(f), false)
+        };
+        (self.mk(Kind::Select, &[c, t, f]), neg)
     }
 }
 
@@ -554,6 +571,26 @@ impl Tracer {
                 let b = (self.dag.mk(Kind::Const(*idx), &[]), false);
                 (dst, self.dag.bi(arith(*op), a, b))
             }
+            Instruction::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => {
+                let c = self.read(cond)?;
+                let (t, f) = (self.read(true_val)?, self.read(false_val)?);
+                (dst, self.dag.select(c, t, f))
+            }
+            Instruction::IfElse {
+                dst,
+                true_val,
+                false_val,
+                cond,
+            } => {
+                let c = self.load(cond)?;
+                let (t, f) = (self.read(true_val)?, self.read(false_val)?);
+                (dst, self.dag.select(c, t, f))
+            }
             _ => return None,
         })
     }
@@ -609,9 +646,7 @@ impl<'a> Alloc<'a> {
         let rd = match node.kind {
             Kind::Bi(op) => self.emit_bi(op, node.args[0], node.args[1], p, node.args())?,
             Kind::Uni(op) => self.emit_uni(op, node.args[0], p)?,
-            Kind::Fused(op) => {
-                self.emit_fused(op, [node.args[0], node.args[1], node.args[2]], p)?
-            }
+            Kind::Fused(_) | Kind::Select => self.emit_ternary(node.kind, node.args, p)?,
             Kind::In(_) | Kind::Const(_) => return None,
         };
         self.reg.insert(k, rd);
@@ -674,7 +709,10 @@ impl<'a> Alloc<'a> {
         Some(rd)
     }
 
-    fn emit_fused(&mut self, op: u8, args: [usize; 3], p: usize) -> Option<u8> {
+    /// a fused operation or a select. The arguments are released in order, so a value of a select
+    /// that dies here gives its register to the result (the last one first), which saves the
+    /// generators a move
+    fn emit_ternary(&mut self, kind: Kind, args: [usize; 3], p: usize) -> Option<u8> {
         let mut r = [0u8; 3];
         for i in 0..3 {
             r[i] = self.fetch(args[i], p, &args)?;
@@ -683,12 +721,23 @@ impl<'a> Alloc<'a> {
             self.release(v, p);
         }
         let rd = self.alloc(p, &args)?;
-        self.code.push(Instruction::Fused {
-            op: FUSED[op as usize],
-            dst: Reg::Gen(rd),
-            a: Reg::Gen(r[0]),
-            b: Reg::Gen(r[1]),
-            c: Reg::Gen(r[2]),
+        let dst = Reg::Gen(rd);
+        let [a, b, c] = r.map(Reg::Gen);
+        self.code.push(match kind {
+            Kind::Fused(op) => Instruction::Fused {
+                op: FUSED[op as usize],
+                dst,
+                a,
+                b,
+                c,
+            },
+            Kind::Select => Instruction::Select {
+                dst,
+                cond: a,
+                true_val: b,
+                false_val: c,
+            },
+            _ => return None,
         });
         Some(rd)
     }
@@ -1029,6 +1078,7 @@ mod tests {
             BinOp::Minus => a - b,
             BinOp::Times => a * b,
             BinOp::Divide => a / b,
+            BinOp::LittleThan => f64::from_bits(if a < b { !0 } else { 0 }),
             _ => unreachable!(),
         };
         for q in code {
@@ -1061,6 +1111,32 @@ mod tests {
                 Instruction::LoadConstMath { op, dst, s1, idx } => {
                     r.insert(*dst, arith(super::arith(*op), r[s1], consts[*idx as usize]));
                 }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    let v = r[if r[cond].to_bits() != 0 {
+                        true_val
+                    } else {
+                        false_val
+                    }];
+                    r.insert(*dst, v);
+                }
+                Instruction::IfElse {
+                    dst,
+                    true_val,
+                    false_val,
+                    cond,
+                } => {
+                    let v = r[if m[cond].to_bits() != 0 {
+                        true_val
+                    } else {
+                        false_val
+                    }];
+                    r.insert(*dst, v);
+                }
                 Instruction::End | Instruction::Nop => {}
                 _ => panic!("{q:?}"),
             }
@@ -1092,7 +1168,7 @@ mod tests {
         for _ in 0..len {
             let dst = regs[rng.below(regs.len() as u64) as usize];
             let pick = |rng: &mut Rng, set: &Vec<Reg>| set[rng.below(set.len() as u64) as usize];
-            let ins = match rng.below(if set.len() < 2 { 3 } else { 12 }) {
+            let ins = match rng.below(if set.len() < 2 { 3 } else { 14 }) {
                 0 | 1 => Instruction::Load {
                     dst,
                     loc: Loc::Mem(rng.below(MEM as u64) as u32),
@@ -1140,6 +1216,35 @@ mod tests {
                     s1: pick(&mut rng, &set),
                     idx: rng.below(3) as u32,
                 },
+                12 | 13 => {
+                    // a mask, in `Temp` or a stack slot nothing else uses, and its select
+                    let (s1, s2) = (pick(&mut rng, &set), pick(&mut rng, &set));
+                    let (true_val, false_val) = (pick(&mut rng, &set), pick(&mut rng, &set));
+                    let cond = Reg::Temp;
+                    code.push(Instruction::Bi {
+                        op: BinOp::LittleThan,
+                        dst: cond,
+                        s1,
+                        s2,
+                    });
+                    if rng.below(2) == 0 {
+                        Instruction::Select {
+                            dst,
+                            cond,
+                            true_val,
+                            false_val,
+                        }
+                    } else {
+                        let loc = Loc::Stack(FIXED + 9);
+                        code.push(Instruction::Save { src: cond, loc });
+                        Instruction::IfElse {
+                            dst,
+                            true_val,
+                            false_val,
+                            cond: loc,
+                        }
+                    }
+                }
                 _ => Instruction::Bi {
                     op: ops[rng.below(4) as usize],
                     dst,

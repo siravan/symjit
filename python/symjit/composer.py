@@ -277,9 +277,8 @@ class Composer:
         return self.join(self.lt(y, x), x, y)
 
     def heaviside(self, x: Slot) -> Slot:
-        return self.join(
-            self.geq(x, self.constant(0)), self.constant(1), self.constant(0)
-        )
+        # `leq`, not `geq`: 0 for a NaN on every target
+        return self.and_(self.leq(self.constant(0), x), self.constant(1))
 
     def branch(self, label: Label):
         # self.ir.append(("goto", label))

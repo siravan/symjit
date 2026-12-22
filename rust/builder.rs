@@ -354,12 +354,22 @@ impl Builder {
                     let zero = self.create_const(0.0)?;
                     let one = self.create_const(1.0)?;
 
-                    let c0 =
-                        self.create_binary(Operation::new("eq"), left.clone(), zero.clone())?;
-                    let x0 = self.create_ifelse(c0, right, one)?;
+                    // read twice: a tree is computed once, so that nested ones do not grow
+                    let x = match left {
+                        Node::Var { .. } | Node::Const { .. } => left,
+                        _ => {
+                            let tmp = self.block().create_tmp();
+                            self.block().add_assign(tmp.clone(), left);
+                            tmp
+                        }
+                    };
 
-                    let c1 = self.create_binary(Operation::new("geq"), left, zero.clone())?;
-                    self.create_ifelse(c1, x0, zero)?
+                    // x == 0 ? right : (0 <= x) & 1.0; `leq`, not `geq`: false for a NaN on every
+                    // target
+                    let c = self.create_binary(Operation::new("eq"), x.clone(), zero.clone())?;
+                    let pos = self.create_binary(Operation::new("leq"), zero, x)?;
+                    let step = self.create_binary(Operation::new("and"), pos, one)?;
+                    self.create_ifelse(c, right, step)?
                 }
                 // note: block() is needed here to prevent a infinite loop
                 _ => self.block().create_binary(op, left, right),

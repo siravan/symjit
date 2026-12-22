@@ -7,7 +7,7 @@ use common::base_config;
 use anyhow::Result;
 use num_complex::Complex;
 use serde_json::{json, Value};
-use symjit::{var, Application, Compiler, Config, F32Kernel, Storage};
+use symjit::{var, Application, Compiler, Config, Expr, F32Kernel, Storage};
 
 /// (dst, cond, true_val, false_val): x, y, t, f and x < y are in Gen(0) to Gen(4)
 const SHAPES: [[u8; 4]; 6] = [
@@ -347,5 +347,186 @@ fn file_versions() -> Result<()> {
     plain.save(&mut bytes)?;
     assert_eq!(bytes[8..16], 5u64.to_le_bytes());
     assert_eq!(plain.save_json()?["format_version"], 2);
+    Ok(())
+}
+
+/// the number of `Select`s and of `IfElse`s in the MIR `app` saves
+fn count(app: &Application) -> Result<(usize, usize)> {
+    let v = app.save_json()?;
+    let code = v["mir"]["code"].as_array().unwrap();
+    let n = |k: &str| code.iter().filter(|q| q.get(k).is_some()).count();
+    Ok((n("Select"), n("IfElse")))
+}
+
+/// `examples/factorial.py`: a product of 19 selects (n = 2 to 20), whose masks the front end computes
+/// all at once and keeps in stack slots. The bridge (`opt_level` 3) gives some of them registers, and
+/// `dag` all: it computes each next to its select. The results are factorials, exactly.
+#[test]
+fn factorial() -> Result<()> {
+    let x = var("x");
+    let one = Expr::from(1.0);
+    let f = (2..=20).fold(one.clone(), |f, n| {
+        let n = Expr::from(n as f64);
+        &x.ge(&n).ifelse(&n, &one) * &f
+    });
+    let xs: Vec<f64> = (0..=20).map(|x| x as f64).collect();
+    let want: Vec<f64> = (0..=20)
+        .map(|n| (1..=n).map(|k| k as f64).product())
+        .collect();
+
+    for (name, variant) in variants() {
+        let c = config(false, variant);
+        let mut outs = vec![0.0; xs.len()];
+
+        let mut app = Compiler::with_config(c.clone()).compile_params(
+            &[],
+            std::slice::from_ref(&f),
+            std::slice::from_ref(&x),
+        )?;
+        let (selects, ifelses) = count(&app)?;
+        assert_eq!(selects + ifelses, 19, "{name}");
+        match name {
+            "dag" => assert_eq!(ifelses, 0),
+            "opt3" | "simd512-opt3" => assert!(selects >= 8, "{name}: {selects}"),
+            _ => assert_eq!(selects, 0, "{name}"),
+        }
+
+        let mut v = app.save_json()?;
+        v["program"]["config"]["ty"] = "bytecode".into();
+        let mut bytes = Vec::new();
+        app.save(&mut bytes)?;
+        app.prepare_simd();
+        for app in [app.seal()?, Application::load(&mut &bytes[..], &c)?.seal()?] {
+            app.evaluate_matrix(&xs, &mut outs, xs.len());
+            assert_eq!(outs, want, "{name}");
+            for (x, w) in xs.iter().zip(&want) {
+                let mut out = [0.0];
+                app.evaluate(&[*x], &mut out);
+                assert_eq!(out[0], *w, "{name}");
+            }
+        }
+
+        let app = Application::load_json(&v, &c, 0)?;
+        app.evaluate_matrix(&xs, &mut outs, xs.len());
+        assert_eq!(outs, want, "{name} bytecode");
+    }
+    Ok(())
+}
+
+/// Random programs of selects (nested, their conditions and values shared): the bridge and `dag`
+/// give the bits of `opt_level` 2, real and complex, in registers and compressed.
+#[test]
+fn random_selects() -> Result<()> {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut selects = 0;
+    for round in 0..40 {
+        let xs = ["x", "y", "z", "t"].map(var);
+        let mut e: Vec<Expr> = xs.to_vec();
+        for _ in 0..6 + below(12) {
+            let mut pick = || e[e.len() - 1 - below(e.len().min(9))].clone();
+            let (a, b, t, f) = (pick(), pick(), pick(), pick());
+            e.push(match below(7) {
+                0 => &a + &b,
+                1 => &a - &b,
+                2 => &a * &Expr::from(0.5),
+                3 => Expr::binary("heaviside", &a, &b),
+                4 => a.min(&b),
+                5 => a.ge(&b).ifelse(&t, &f),
+                _ => a.lt(&b).ifelse(&t, &f),
+            });
+        }
+        let outs = [
+            e[e.len() - 1].clone(),
+            e[e.len() - 2].clone(),
+            &e[7] + &e[8],
+        ];
+        let n = 21;
+        // -3 to 3 in halves: ties and zeros
+        let mut real = |_| below(13) as f64 / 2.0 - 3.0;
+        for complex in [false, true] {
+            for fast_complex in [false, true] {
+                if fast_complex && !complex {
+                    continue;
+                }
+                let width = if complex { 2 } else { 1 };
+                let row: Vec<f64> = (0..4 * n * width).map(&mut real).collect();
+                let run = |variant: fn(&mut Config)| -> Result<(Vec<u64>, usize)> {
+                    let mut c = config(complex, variant);
+                    c.set_fast_complex(fast_complex);
+                    let mut app = Compiler::with_config(c).compile_params(&[], &outs, &xs)?;
+                    let selects = count(&app)?.0;
+                    app.prepare_simd();
+                    let app = app.seal()?;
+                    let mut bits = Vec::new();
+                    if complex {
+                        let zs: Vec<Complex<f64>> =
+                            row.chunks(2).map(|c| Complex::new(c[0], c[1])).collect();
+                        let mut o = vec![Complex::new(0.0, 0.0); 3 * n];
+                        app.evaluate_matrix(&zs, &mut o, n);
+                        for z in zs.chunks(4) {
+                            let mut one = [Complex::new(0.0, 0.0); 3];
+                            app.evaluate(z, &mut one);
+                            o.extend(one);
+                        }
+                        bits.extend(o.iter().flat_map(|z| [z.re.to_bits(), z.im.to_bits()]));
+                    } else {
+                        let mut o = vec![0.0; 3 * n];
+                        app.evaluate_matrix(&row, &mut o, n);
+                        for z in row.chunks(4) {
+                            let mut one = [0.0; 3];
+                            app.evaluate(z, &mut one);
+                            o.extend(one);
+                        }
+                        bits.extend(o.iter().map(|x| x.to_bits()));
+                    }
+                    Ok((bits, selects))
+                };
+                let want = run(|_| {})?.0;
+                // without CSE other operations are fused (a complex product's zero signs differ
+                // with FCMA): its own reference
+                let want_no_cse = run(|c| c.set_cse(false))?.0;
+                let others: [(&str, fn(&mut Config)); 6] = [
+                    ("opt3", |c| c.set_opt_level(3)),
+                    ("dag", |c| c.set_dag(true)),
+                    ("compress", |c| {
+                        c.set_compress(true);
+                        c.set_opt_level(3)
+                    }),
+                    ("no cse", |c| {
+                        c.set_cse(false);
+                        c.set_opt_level(3)
+                    }),
+                    ("simd512", |c| {
+                        c.enable_simd512(true);
+                        c.set_opt_level(3)
+                    }),
+                    ("simd512 dag", |c| {
+                        c.enable_simd512(true);
+                        c.set_dag(true)
+                    }),
+                ];
+                for (name, variant) in others {
+                    let (got, s) = run(variant)?;
+                    selects += s;
+                    let want = if name == "no cse" {
+                        &want_no_cse
+                    } else {
+                        &want
+                    };
+                    assert_eq!(
+                        &got, want,
+                        "round {round} {name} complex={complex} fast_complex={fast_complex}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(selects > 1000, "{selects}");
     Ok(())
 }
