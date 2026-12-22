@@ -1,18 +1,14 @@
-# Version 2.31.2 (unreleased)
+# Version 2.31.2
 
-* `Select`: a new MIR instruction, the conditional select with its condition in a register, compiled to
-  one or two instructions on x86-64 and aarch64 (`vblendvpd`, `vpternlogq`, `bsl`/`bit`/`bif`). In the expression tree a select is
-  a node of three children, so its condition is computed next to it instead of going through the stack,
-  at every `opt_level`; `promote` and `dag` work on programs with selects.
+* Conditional selects take their condition in a register instead of a stack slot (a new MIR instruction,
+  `Select`), at every `opt_level` and with `promote` and `dag`.
 * Common-subexpression elimination shares selects and the expressions containing them.
-* In compress mode, selects of the same shape share a funclet.
-* `min` and `max` of real numbers are single instructions on x86-64, and follow one rule on every target:
-  `min(a, b) = a < b ? a : b`, `max(a, b) = a > b ? a : b`. **Changed results**: `max` with a NaN on x86-64
-  (the second operand now, as elsewhere) and the sign of zero for two zeros (the second operand's).
+* `min` and `max` are MIR instructions with one rule on every target: `min(a, b) = a < b ? a : b`,
+  `max(a, b) = a > b ? a : b`. This changes `max` with a NaN on x86-64 and the sign of zero for two zeros.
 * `heaviside` of a NaN is 0 on every target (1 on x86-64 before).
-* Programs with a `Select`, `min` or `max` are saved as `.sjb` version 6 and JSON format 3, which older
-  versions of symjit refuse to load; all others are still version 5 and format 2.
-* Fixed: a corrupt `.sjb` file could panic the loader (a stack slot read but never written).
+* Programs with a select, `min` or `max` are saved as `.sjb` version 6 (JSON format 3), which older versions
+  of symjit cannot load; the others are unchanged.
+* Fixed: a corrupt `.sjb` file could panic the loader.
 * Fixed: `andnot` had its operands swapped in the aarch64 generators (no front end uses it).
 
 # Version 2.31.1
