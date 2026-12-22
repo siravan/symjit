@@ -139,7 +139,14 @@ fn compile_special() -> Result<Application> {
 /// the fields every file has: the format, its version, symjit's version, the program's counts
 fn check_header(v: &Value, app: &Application, complexified: bool) {
     assert_eq!(v["format"], "symjit-application");
-    assert_eq!(v["format_version"], 2);
+    // 3 for a program with a `Select` (2.31.2), 2 without
+    let code = v["mir"]["code"].as_array().unwrap();
+    let version = if code.iter().any(|q| q.get("Select").is_some()) {
+        3
+    } else {
+        2
+    };
+    assert_eq!(v["format_version"], version);
     assert_eq!(v["symjit_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["producer"], Application::PRODUCER);
     assert!(v["calls"].is_object());

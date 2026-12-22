@@ -358,9 +358,14 @@ fn count(app: &Application) -> Result<(usize, usize)> {
     Ok((n("Select"), n("IfElse")))
 }
 
-/// `examples/factorial.py`: a product of 19 selects (n = 2 to 20), whose masks the front end computes
-/// all at once and keeps in stack slots. The bridge (`opt_level` 3) gives some of them registers, and
-/// `dag` all: it computes each next to its select. The results are factorials, exactly.
+/// how many times the MIR `app` saves names a stack slot
+fn stack_accesses(app: &Application) -> Result<usize> {
+    let v = app.save_json()?;
+    Ok(v["mir"]["code"].to_string().matches("\"Stack\"").count())
+}
+
+/// `examples/factorial.py`: a product of 19 selects (n = 2 to 20). Each mask is computed next to its
+/// select, in a register, at every `opt_level`. The results are factorials, exactly.
 #[test]
 fn factorial() -> Result<()> {
     let x = var("x");
@@ -383,13 +388,8 @@ fn factorial() -> Result<()> {
             std::slice::from_ref(&f),
             std::slice::from_ref(&x),
         )?;
-        let (selects, ifelses) = count(&app)?;
-        assert_eq!(selects + ifelses, 19, "{name}");
-        match name {
-            "dag" => assert_eq!(ifelses, 0),
-            "opt3" | "simd512-opt3" => assert!(selects >= 8, "{name}: {selects}"),
-            _ => assert_eq!(selects, 0, "{name}"),
-        }
+        assert_eq!(count(&app)?, (19, 0), "{name}");
+        assert_eq!(stack_accesses(&app)?, 0, "{name}");
 
         let mut v = app.save_json()?;
         v["program"]["config"]["ty"] = "bytecode".into();
@@ -413,120 +413,316 @@ fn factorial() -> Result<()> {
     Ok(())
 }
 
-/// Random programs of selects (nested, their conditions and values shared): the bridge and `dag`
-/// give the bits of `opt_level` 2, real and complex, in registers and compressed.
+/// An operation of `Random`: its operands are earlier values
+#[derive(Clone, Copy)]
+enum Op {
+    Add,
+    Sub,
+    Half,
+    Heaviside,
+    Min,
+    Max,
+    Sign,
+    Ge,
+    Lt,
+}
+
+const OPS: [Op; 9] = [
+    Op::Add,
+    Op::Sub,
+    Op::Half,
+    Op::Heaviside,
+    Op::Min,
+    Op::Max,
+    Op::Sign,
+    Op::Ge,
+    Op::Lt,
+];
+
+type C = Complex<f64>;
+
+impl Op {
+    fn expr(self, a: &Expr, b: &Expr, t: &Expr, f: &Expr) -> Expr {
+        match self {
+            Op::Add => a + b,
+            Op::Sub => a - b,
+            Op::Half => a * &Expr::from(0.5),
+            Op::Heaviside => Expr::binary("heaviside", a, b),
+            Op::Min => a.min(b),
+            Op::Max => a.max(b),
+            Op::Sign => a.sign(),
+            Op::Ge => a.ge(b).ifelse(t, f),
+            Op::Lt => a.lt(b).ifelse(t, f),
+        }
+    }
+
+    /// the value, computed here: exact for the inputs of the test
+    fn eval(self, a: C, b: C, t: C, f: C) -> C {
+        let real = |x: f64| C::new(x, 0.0);
+        let pick = |c: bool, t: C, f: C| if c { t } else { f };
+        match self {
+            Op::Add => a + b,
+            Op::Sub => a - b,
+            Op::Half => C::new(a.re * 0.5, a.im * 0.5),
+            Op::Heaviside if a == real(0.0) => b,
+            Op::Heaviside => pick(a.re >= 0.0, real(1.0), real(0.0)),
+            Op::Min => pick(a.re < b.re, a, b),
+            Op::Max => pick(a.re > b.re, a, b),
+            Op::Sign if a.re == 0.0 => real(0.0),
+            Op::Sign => real(a.re.signum()),
+            Op::Ge => pick(a.re >= b.re, t, f),
+            Op::Lt => pick(a.re < b.re, t, f),
+        }
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// the values of `outs` at the rows of `zs`, by the SIMD kernel and then row by row
+fn evaluate(c: &Config, outs: &[Expr], xs: &[Expr], zs: &[C]) -> Result<Vec<C>> {
+    let app = Compiler::with_config(c.clone()).compile_params(&[], outs, xs)?;
+    run(app, c, outs.len(), xs.len(), zs)
+}
+
+/// `evaluate` for a compiled program of `k` outputs and `m` inputs
+fn run(mut app: Application, c: &Config, k: usize, m: usize, zs: &[C]) -> Result<Vec<C>> {
+    app.prepare_simd();
+    let app = app.seal()?;
+    let n = zs.len() / m;
+    if c.is_complex() {
+        let mut o = vec![C::new(f64::NAN, f64::NAN); 2 * k * n];
+        app.evaluate_matrix(zs, &mut o[..k * n], n);
+        for i in 0..n {
+            app.evaluate(&zs[m * i..m * i + m], &mut o[k * (n + i)..k * (n + i + 1)]);
+        }
+        Ok(o)
+    } else {
+        let row: Vec<f64> = zs.iter().map(|z| z.re).collect();
+        let mut o = vec![f64::NAN; 2 * k * n];
+        app.evaluate_matrix(&row, &mut o[..k * n], n);
+        for i in 0..n {
+            app.evaluate(&row[m * i..m * i + m], &mut o[k * (n + i)..k * (n + i + 1)]);
+        }
+        Ok(o.iter().map(|x| C::new(*x, 0.0)).collect())
+    }
+}
+
+/// `app`'s program as symjit before 2.31.2 wrote it: every `Select` an `IfElse` whose condition is
+/// saved to a stack slot of its own
+fn with_if_else(app: &Application) -> Result<(Value, usize)> {
+    let mut v = app.save_json()?;
+    let mut slot = v["program"]["builder"]["count_stack"].as_u64().unwrap();
+    slot += slot % 2; // complex slots are pairs
+    let mut code = Vec::new();
+    let mut n = 0;
+    for q in v["mir"]["code"].as_array().unwrap() {
+        if let Some(s) = q.get("Select") {
+            let loc = json!({ "Stack": slot });
+            code.push(json!({"Save": {"src": s["cond"], "loc": loc}}));
+            code.push(
+                json!({"IfElse": {"dst": s["dst"], "true_val": s["true_val"],
+                "false_val": s["false_val"], "cond": loc}}),
+            );
+            slot += 2;
+            n += 1;
+        } else {
+            code.push(q.clone());
+        }
+    }
+    v["mir"]["code"] = code.into();
+    v["program"]["builder"]["count_stack"] = slot.into();
+    Ok((v, n))
+}
+
+fn all_variants() -> Vec<Variant> {
+    let mut v = variants();
+    let more: [Variant; 5] = [
+        ("compress", |c| {
+            c.set_compress(true);
+            c.set_opt_level(3)
+        }),
+        ("compress opt2", |c| c.set_compress(true)),
+        ("no cse", |c| c.set_cse(false)),
+        ("no cse opt3", |c| {
+            c.set_cse(false);
+            c.set_opt_level(3)
+        }),
+        ("simd512 dag", |c| {
+            c.enable_simd512(true);
+            c.set_dag(true)
+        }),
+    ];
+    v.extend(more);
+    v
+}
+
+/// Random programs of selects (nested, their conditions and values shared) against `Op::eval`,
+/// real and complex, with every register pass, in registers and compressed; and the same programs
+/// with the `IfElse` of older files. (The sign of a zero
+/// is not compared: fused operations and complex products may change it.)
 #[test]
 fn random_selects() -> Result<()> {
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut below = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
-    let mut selects = 0;
-    for round in 0..40 {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut if_elses = 0;
+    for round in 0..30 {
         let xs = ["x", "y", "z", "t"].map(var);
         let mut e: Vec<Expr> = xs.to_vec();
-        for _ in 0..6 + below(12) {
-            let mut pick = || e[e.len() - 1 - below(e.len().min(9))].clone();
-            let (a, b, t, f) = (pick(), pick(), pick(), pick());
-            e.push(match below(7) {
-                0 => &a + &b,
-                1 => &a - &b,
-                2 => &a * &Expr::from(0.5),
-                3 => Expr::binary("heaviside", &a, &b),
-                4 => a.min(&b),
-                5 => a.ge(&b).ifelse(&t, &f),
-                _ => a.lt(&b).ifelse(&t, &f),
-            });
+        let mut steps: Vec<(Op, [usize; 4])> = Vec::new();
+        for _ in 0..6 + rng.below(12) {
+            let n = e.len();
+            let a = [(); 4].map(|_| n - 1 - rng.below(n.min(9)));
+            let op = OPS[rng.below(OPS.len())];
+            e.push(op.expr(&e[a[0]], &e[a[1]], &e[a[2]], &e[a[3]]));
+            steps.push((op, a));
         }
-        let outs = [
-            e[e.len() - 1].clone(),
-            e[e.len() - 2].clone(),
-            &e[7] + &e[8],
-        ];
+        let last = e.len() - 1;
+        let outs = [e[last].clone(), e[last - 1].clone(), &e[7] + &e[8]];
         let n = 21;
-        // -3 to 3 in halves: ties and zeros
-        let mut real = |_| below(13) as f64 / 2.0 - 3.0;
-        for complex in [false, true] {
-            for fast_complex in [false, true] {
-                if fast_complex && !complex {
-                    continue;
+        for (complex, fast_complex) in [(false, false), (true, false), (true, true)] {
+            // a complex sign is z / |z|: not exact
+            if complex && steps.iter().any(|(op, _)| matches!(op, Op::Sign)) {
+                continue;
+            }
+            // -3 to 3 in halves: ties and zeros
+            let mut real = || rng.below(13) as f64 / 2.0 - 3.0;
+            let zs: Vec<C> = (0..4 * n)
+                .map(|_| C::new(real(), if complex { real() } else { 0.0 }))
+                .collect();
+            let mut want = Vec::new();
+            for row in zs.chunks(4) {
+                let mut v = row.to_vec();
+                for (op, a) in &steps {
+                    v.push(op.eval(v[a[0]], v[a[1]], v[a[2]], v[a[3]]));
                 }
-                let width = if complex { 2 } else { 1 };
-                let row: Vec<f64> = (0..4 * n * width).map(&mut real).collect();
-                let run = |variant: fn(&mut Config)| -> Result<(Vec<u64>, usize)> {
-                    let mut c = config(complex, variant);
-                    c.set_fast_complex(fast_complex);
-                    let mut app = Compiler::with_config(c).compile_params(&[], &outs, &xs)?;
-                    let selects = count(&app)?.0;
-                    app.prepare_simd();
-                    let app = app.seal()?;
-                    let mut bits = Vec::new();
-                    if complex {
-                        let zs: Vec<Complex<f64>> =
-                            row.chunks(2).map(|c| Complex::new(c[0], c[1])).collect();
-                        let mut o = vec![Complex::new(0.0, 0.0); 3 * n];
-                        app.evaluate_matrix(&zs, &mut o, n);
-                        for z in zs.chunks(4) {
-                            let mut one = [Complex::new(0.0, 0.0); 3];
-                            app.evaluate(z, &mut one);
-                            o.extend(one);
-                        }
-                        bits.extend(o.iter().flat_map(|z| [z.re.to_bits(), z.im.to_bits()]));
-                    } else {
-                        let mut o = vec![0.0; 3 * n];
-                        app.evaluate_matrix(&row, &mut o, n);
-                        for z in row.chunks(4) {
-                            let mut one = [0.0; 3];
-                            app.evaluate(z, &mut one);
-                            o.extend(one);
-                        }
-                        bits.extend(o.iter().map(|x| x.to_bits()));
+                want.extend([v[last], v[last - 1], v[7] + v[8]]);
+            }
+            for (name, variant) in all_variants() {
+                let mut c = config(complex, variant);
+                c.set_fast_complex(fast_complex);
+                let app = Compiler::with_config(c.clone()).compile_params(&[], &outs, &xs)?;
+                let (v, n) = with_if_else(&app)?;
+                let old = Application::load_json(&v, &c, 0)?;
+                if_elses += n;
+                assert_eq!(count(&app)?, (n, 0));
+                for (app, what) in [(app, "Select"), (old, "IfElse")] {
+                    // a funclet's stack is its own: no slots to add
+                    if what == "IfElse" && c.compress() {
+                        continue;
                     }
-                    Ok((bits, selects))
-                };
-                let want = run(|_| {})?.0;
-                // without CSE other operations are fused (a complex product's zero signs differ
-                // with FCMA): its own reference
-                let want_no_cse = run(|c| c.set_cse(false))?.0;
-                let others: [(&str, fn(&mut Config)); 6] = [
-                    ("opt3", |c| c.set_opt_level(3)),
-                    ("dag", |c| c.set_dag(true)),
-                    ("compress", |c| {
-                        c.set_compress(true);
-                        c.set_opt_level(3)
-                    }),
-                    ("no cse", |c| {
-                        c.set_cse(false);
-                        c.set_opt_level(3)
-                    }),
-                    ("simd512", |c| {
-                        c.enable_simd512(true);
-                        c.set_opt_level(3)
-                    }),
-                    ("simd512 dag", |c| {
-                        c.enable_simd512(true);
-                        c.set_dag(true)
-                    }),
-                ];
-                for (name, variant) in others {
-                    let (got, s) = run(variant)?;
-                    selects += s;
-                    let want = if name == "no cse" {
-                        &want_no_cse
-                    } else {
-                        &want
-                    };
-                    assert_eq!(
-                        &got, want,
-                        "round {round} {name} complex={complex} fast_complex={fast_complex}"
-                    );
+                    for (i, g) in run(app, &c, 3, 4, &zs)?.iter().enumerate() {
+                        let w = want[i % want.len()];
+                        assert_eq!(
+                            *g, w,
+                            "round {round} {name} {what} {complex} {fast_complex} {i}"
+                        );
+                    }
                 }
             }
         }
     }
-    assert!(selects > 1000, "{selects}");
+    assert!(if_elses > 1000, "{if_elses}");
+    Ok(())
+}
+
+/// Full ternary trees of selects, whose three children need the same number of registers: far more
+/// than there are (two more at each level), so `Block::trim` must split them.
+#[test]
+fn more_registers_than_there_are() -> Result<()> {
+    fn tree(xs: &[Expr], z: &[C], depth: usize, k: &mut usize) -> (Expr, C) {
+        *k += 1;
+        if depth == 0 {
+            let i = (*k * 7 + *k / 5) % xs.len();
+            let j = (*k * 3 + 1) % xs.len();
+            return (Op::Sub.expr(&xs[i], &xs[j], &xs[0], &xs[0]), z[i] - z[j]);
+        }
+        let (a, va) = tree(xs, z, depth - 1, k);
+        let (t, vt) = tree(xs, z, depth - 1, k);
+        let (f, vf) = tree(xs, z, depth - 1, k);
+        let op = if *k % 2 == 0 { Op::Ge } else { Op::Lt };
+        let b = z[*k % xs.len()];
+        (
+            op.expr(&a, &xs[*k % xs.len()], &t, &f),
+            op.eval(va, b, vt, vf),
+        )
+    }
+
+    let xs = ["x", "y", "z", "t"].map(var);
+    let z = [1.5, -2.0, 0.5, 3.0].map(|x| C::new(x, 0.0));
+    let zs: Vec<C> = z.repeat(9);
+    let (e, want) = tree(&xs, &z, 7, &mut 0);
+    for (complex, fast_complex) in [(false, false), (true, false), (true, true)] {
+        for (name, variant) in all_variants() {
+            let mut c = config(complex, variant);
+            c.set_fast_complex(fast_complex);
+            for g in evaluate(&c, std::slice::from_ref(&e), &xs, &zs)? {
+                assert_eq!(g, want, "{name} {complex} {fast_complex}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `sign`, `heaviside`, complex `min`/`max` read an operand more than once: it is computed once
+/// (`Block::share`), so the code grows linearly with the nesting, not exponentially.
+#[test]
+fn nested_operands_do_not_multiply() -> Result<()> {
+    let (x, y) = (var("x"), var("y"));
+    for complex in [false, true] {
+        for cse in [false, true] {
+            for op in [Op::Sign, Op::Heaviside, Op::Min, Op::Max] {
+                let size = |depth: usize| -> Result<usize> {
+                    let mut c = config(complex, |_| {});
+                    c.set_cse(cse);
+                    let e = (0..depth).fold(x.clone(), |e, i| {
+                        let a = &(&e * &y) - &Expr::from(i as f64);
+                        &op.expr(&a, &x, &x, &x) + &x
+                    });
+                    let xs = [x.clone(), y.clone()];
+                    let app = Compiler::with_config(c).compile_params(&[], &[e], &xs)?;
+                    Ok(app.save_json()?["mir"]["code"].as_array().unwrap().len())
+                };
+                let (a, b, d) = (size(50)?, size(100)?, size(200)?);
+                assert!(
+                    d - b < 3 * (b - a),
+                    "complex={complex} cse={cse}: {a} {b} {d}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Equal selects are one common subexpression, conditions included; selects of the same shape are
+/// one funclet in compress mode.
+#[test]
+fn shared_selects() -> Result<()> {
+    let xs = ["x", "y", "z", "t"].map(var);
+    let [x, y, z, t] = &xs;
+    let s = || x.lt(y).ifelse(&(x * z), &(y + t));
+    let outs = [&s() * x, &s() - y, &s() + z];
+    let other = [&s() * x, &x.lt(z).ifelse(&(x * z), &(y + t)) - y];
+    let compile = |outs: &[Expr], cse: bool, compress: bool| {
+        let mut c = config(false, |_| {});
+        c.set_cse(cse);
+        c.set_compress(compress);
+        Compiler::with_config(c).compile_params(&[], outs, &xs)
+    };
+    assert_eq!(count(&compile(&outs, true, false)?)?, (1, 0));
+    assert_eq!(count(&compile(&outs, false, false)?)?, (3, 0));
+    // another condition: another select
+    assert_eq!(count(&compile(&other, true, false)?)?, (2, 0));
+
+    let same = [(x, y), (y, z), (z, t), (t, x)].map(|(a, b)| a.lt(b).ifelse(&(a * b), &(a + b)));
+    assert_eq!(count(&compile(&same, true, false)?)?, (4, 0));
+    assert_eq!(count(&compile(&same, true, true)?)?, (1, 0));
     Ok(())
 }

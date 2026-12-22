@@ -220,9 +220,11 @@ impl Builder {
     /// (0 at 0) for a complex z. The comparisons are `lt` (NaN gives false; `gt` would give true).
     pub fn create_sign(&mut self, arg: Node) -> Result<Node> {
         let zero = self.create_const(0.0)?;
+        let arg = self.block().share(arg);
 
         if self.config.is_complex() {
             let abs = self.create_unary(Operation::new("abs"), arg.clone())?;
+            let abs = self.block().share(abs);
             let cond = self.create_binary(Operation::new("eq"), abs.clone(), zero)?;
             let unit = self.create_binary(Operation::Divide, arg.clone(), abs)?;
             return self.create_ifelse(cond, arg, unit);
@@ -354,15 +356,7 @@ impl Builder {
                     let zero = self.create_const(0.0)?;
                     let one = self.create_const(1.0)?;
 
-                    // read twice: a tree is computed once, so that nested ones do not grow
-                    let x = match left {
-                        Node::Var { .. } | Node::Const { .. } => left,
-                        _ => {
-                            let tmp = self.block().create_tmp();
-                            self.block().add_assign(tmp.clone(), left);
-                            tmp
-                        }
-                    };
+                    let x = self.block().share(left); // read twice
 
                     // x == 0 ? right : (0 <= x) & 1.0; `leq`, not `geq`: false for a NaN on every
                     // target

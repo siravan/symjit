@@ -9,7 +9,7 @@ use super::mir::Mir;
 use super::node::Node;
 use super::operation::Operation;
 use super::statement::Statement;
-use super::symbol::{Loc, Symbol, SymbolTable};
+use super::symbol::{Symbol, SymbolTable};
 use super::topology::Topology;
 
 //****************************************************//
@@ -20,6 +20,7 @@ pub struct Block {
     pub sym_table: SymbolTable,
     pub num_tmp: usize,
     pub calls: HashMap<(String, u64), Node>,
+    pub shared: HashMap<u64, Node>, // the temporaries of `share`, by the hash of their value
     pub config: Config,
     pub topology: Topology,
 }
@@ -42,6 +43,7 @@ impl Block {
             sym_table,
             num_tmp: 0,
             calls: HashMap::new(),
+            shared: HashMap::new(),
             config,
             topology,
         }
@@ -76,6 +78,7 @@ impl Block {
         // calls.clear() is to fix a bug, where two similar calls in the different
         // branches of an if-then-else block were merged.
         self.calls.clear();
+        self.shared.clear();
     }
 
     pub fn add_branch(&mut self, label: &str) {
@@ -83,6 +86,7 @@ impl Block {
             label: label.to_string(),
         });
         self.calls.clear();
+        self.shared.clear();
     }
 
     pub fn add_branch_if(&mut self, cond: Node, label: &str, is_else: bool) {
@@ -92,6 +96,7 @@ impl Block {
             is_else,
         });
         self.calls.clear();
+        self.shared.clear();
     }
 
     pub fn add_assign(&mut self, lhs: Node, rhs: Node) {
@@ -252,7 +257,7 @@ impl Block {
     }
 
     pub fn create_binary(&mut self, op: Operation, left: Node, right: Node) -> Node {
-        Node::create_binary(op, left, right, 1, None)
+        Node::create_binary(op, left, right, 1)
     }
 
     pub fn create_powi(&mut self, arg: Node, power: i32) -> Node {
@@ -264,9 +269,31 @@ impl Block {
     }
 
     pub fn create_ifelse(&mut self, cond: Node, left: Node, right: Node) -> Node {
+        Node::create_ifelse(cond, left, right)
+    }
+
+    /// `node` for an expression that reads it more than once (`Builder::create_sign`, ...): itself
+    /// if it is a leaf, else a temporary it is assigned to. Copying the tree instead would double
+    /// it at every level of a nested expression, before `eliminate` can share anything. Equal
+    /// values get the same temporary (until a label or a branch, as `calls`), so that `eliminate`
+    /// still finds the equal expressions made from them.
+    pub fn share(&mut self, node: Node) -> Node {
+        if matches!(node, Node::Void | Node::Const { .. } | Node::Var { .. }) {
+            return node;
+        }
+
+        let h = node.hashof();
+
+        if self.config.cse()
+            && let Some(tmp) = self.shared.get(&h)
+        {
+            return tmp.clone();
+        }
+
         let tmp = self.create_tmp();
-        self.add_assign(tmp.clone(), cond);
-        Node::create_ifelse(&tmp, left, right)
+        self.add_assign(tmp.clone(), node);
+        self.shared.insert(h, tmp.clone());
+        tmp
     }
 
     //******************* Tree Processing ***************************/
@@ -291,9 +318,11 @@ impl Block {
                 left,
                 right,
                 power,
-                cond,
                 ..
-            } => self.trim_binary(op, *left, *right, power, cond),
+            } => self.trim_binary(op, *left, *right, power),
+            Node::Ternary {
+                cond, left, right, ..
+            } => self.trim_ternary(*cond, *left, *right),
         }
     }
 
@@ -323,14 +352,29 @@ impl Block {
         lhs
     }
 
-    fn trim_binary(
-        &mut self,
-        op: Operation,
-        left: Node,
-        right: Node,
-        power: i32,
-        cond: Option<Loc>,
-    ) -> Node {
+    /// Each child needs at most `count_scratch` registers after its own trim; while the three
+    /// together need more, the largest one is computed first, into a temporary.
+    fn trim_ternary(&mut self, cond: Node, left: Node, right: Node) -> Node {
+        let mut c = [self.trim(cond), self.trim(left), self.trim(right)];
+        let count_scratch = self.config.count_scratch();
+
+        while Node::calc_ershov_ternary([&c[0], &c[1], &c[2]]) > count_scratch {
+            let k = Node::ternary_order([&c[0], &c[1], &c[2]])[0];
+
+            if c[k].ershov_number() == 1 {
+                break; // three leaves
+            }
+
+            let tmp = self.create_tmp();
+            let node = std::mem::replace(&mut c[k], tmp.clone());
+            self.stmts.push(Statement::assign(tmp, node));
+        }
+
+        let [cond, left, right] = c;
+        Node::create_ifelse(cond, left, right)
+    }
+
+    fn trim_binary(&mut self, op: Operation, left: Node, right: Node, power: i32) -> Node {
         let left = self.trim(left);
         let right = self.trim(right);
 
@@ -345,9 +389,9 @@ impl Block {
             let r = self.create_tmp();
             self.stmts.push(Statement::assign(l.clone(), left));
             self.stmts.push(Statement::assign(r.clone(), right));
-            Node::create_binary(op, l, r, power, cond)
+            Node::create_binary(op, l, r, power)
         } else {
-            Node::create_binary(op, left, right, power, cond)
+            Node::create_binary(op, left, right, power)
         }
     }
 
@@ -555,6 +599,16 @@ impl Block {
             };
         }
 
+        if let Node::Ternary {
+            cond, left, right, ..
+        } = node
+        {
+            for n in [cond, left, right] {
+                self.find_cse(hs, cs, n);
+            }
+            return;
+        }
+
         if let Some(n) = node.first() {
             self.find_cse(hs, cs, n)
         };
@@ -574,30 +628,8 @@ impl Block {
             return node;
         }
 
-        match node {
-            Node::Void => Node::Void,
-            Node::Const { val, idx } => Node::Const { val, idx },
-            Node::Var { sym } => Node::Var { sym },
-            Node::Unary {
-                op, arg, power, h, ..
-            } => self.common_subexpr(cs, ls, h).unwrap_or_else(|| {
-                let arg = self.rewrite_cse(cs, ls, *arg);
-                Node::create_unary(op, arg, power)
-            }),
-            Node::Binary {
-                op,
-                left,
-                right,
-                power,
-                cond,
-                h,
-                ..
-            } => self.common_subexpr(cs, ls, h).unwrap_or_else(|| {
-                let left = self.rewrite_cse(cs, ls, *left);
-                let right = self.rewrite_cse(cs, ls, *right);
-                Node::create_binary(op, left, right, power, cond)
-            }),
-        }
+        self.common_subexpr(cs, ls, node.hashof())
+            .unwrap_or_else(|| self.rewrite_children(cs, ls, node))
     }
 
     fn common_subexpr(
@@ -624,8 +656,8 @@ impl Block {
         None
     }
 
-    /// rewrite_cse applied to the children of `node`, but not to `node` itself (the
-    /// right-hand side of a common subexpression, which would otherwise match itself).
+    /// rewrite_cse applied to the children of `node`, but not to `node` itself (one that is no
+    /// common subexpression, or the right-hand side of one, which would otherwise match itself).
     fn rewrite_children(
         &mut self,
         cs: &HashMap<u64, (Node, Node)>,
@@ -642,12 +674,19 @@ impl Block {
                 left,
                 right,
                 power,
-                cond,
                 ..
             } => {
                 let left = self.rewrite_cse(cs, ls, *left);
                 let right = self.rewrite_cse(cs, ls, *right);
-                Node::create_binary(op, left, right, power, cond)
+                Node::create_binary(op, left, right, power)
+            }
+            Node::Ternary {
+                cond, left, right, ..
+            } => {
+                let cond = self.rewrite_cse(cs, ls, *cond);
+                let left = self.rewrite_cse(cs, ls, *left);
+                let right = self.rewrite_cse(cs, ls, *right);
+                Node::create_ifelse(cond, left, right)
             }
             node => node,
         }
