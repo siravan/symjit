@@ -14,7 +14,8 @@ const REG_RET: u8 = REG_SPECIAL;
 const REG_TEMP: u8 = REG_SPECIAL | 0x01;
 const REG_LEFT: u8 = REG_SPECIAL | 0x02;
 const REG_RIGHT: u8 = REG_SPECIAL | 0x03;
-// `Reg::Raw(r)`, r < 32 (libraries before it refuse a MIR with one: "undefined Reg type")
+// `Reg::Raw(r)`, r < 32: only in the code the kernels compile (the bridge pass of a compressed
+// program); never saved (`Builder::saved`), and refused on load (`Mir::validate`)
 const REG_RAW: u8 = REG_SPECIAL | 0x20;
 
 const LOC_MEM: u8 = 0x40;
@@ -48,7 +49,7 @@ const LABEL: u8 = 12;
 const IFELSE: u8 = 13;
 const LOAD_ARGS: u8 = 14;
 const SAVE_ARGS: u8 = 15;
-// `SaveArgs` with `first` > 0 (`promote` in compress mode): the flags byte, then `first`
+// `SaveArgs` with `first` > 0: the flags byte, then `first`; as `REG_RAW`, never saved
 const SAVE_ARGS_FROM: u8 = 16;
 
 const FUSED_MUL_ADD: u8 = 32;

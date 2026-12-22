@@ -72,9 +72,6 @@ struct Bounds {
     consts: usize,
     gens: u8,
     pair: usize,
-    // `Reg::Raw`: this target's register arguments (`Config::register_args`), so that a MIR
-    // lowered for a target passing more (AArch64's, loaded on x86-64) is refused
-    raws: u8,
 }
 
 impl Mir {
@@ -98,11 +95,6 @@ impl Mir {
             // (`Mir::check_gens`)
             gens: config.loadable_gens(config.is_complex() && !self.code.is_complexified),
             pair: if config.is_complex() { 2 } else { 1 },
-            raws: match (config.is_complex(), self.code.is_complexified) {
-                (false, _) => config.register_args(false),
-                (true, false) => config.register_args(true),
-                (true, true) => 2 * config.register_args(true),
-            },
         };
 
         // labels are defined once, and not with a name the generators use for their own
@@ -180,10 +172,8 @@ impl Mir {
                     b.gens
                 )),
                 Reg::Static(_) => Err(anyhow!("a static register")),
-                Reg::Raw(n) if *n >= b.raws => Err(anyhow!(
-                    "register Raw({n}): this target passes {} arguments in registers",
-                    b.raws
-                )),
+                // made by the bridge pass of a compressed program (`Builder::saved`), never saved
+                Reg::Raw(_) => Err(anyhow!("a raw register")),
                 _ => Ok(()),
             }
         };
@@ -287,8 +277,8 @@ impl Mir {
                 if *num_args as usize > SLICE_CAP {
                     return Err(anyhow!("{} arguments", num_args));
                 }
-                if *first > *num_args || *first > b.raws {
-                    return Err(anyhow!("arguments saved from {} of {}", first, num_args));
+                if *first > 0 {
+                    return Err(anyhow!("a lowered SaveArgs (from {})", first));
                 }
             }
             Instruction::IfElse {

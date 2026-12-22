@@ -209,11 +209,13 @@ per-host baseline (run by hand, not in the test suite).
    (machine register i in every generator's `ϕ`; complexified, a complex `Raw(i)` is the pair `Raw(2i)`,
    `Raw(2i+1)`) into the slots or their registers, for the arguments every kernel takes in registers
    (`Config::register_args`: x86-64 16 real, 8 complex; AArch64/RISC-V 32 and 16), and a `SaveArgs` with
-   `first` for the rest (`Generator::save_args_from`; serialized as `SAVE_ARGS_FROM`). A `Gen` that is
-   some kernel's `Raw(i)` (`BridgeAllocator::raw_alias`) stays live until argument i is read, also when a
-   saved MIR is bridged again on load; a `Raw` beyond the loading target's count is refused
-   (`Mir::validate`: a MIR lowered on AArch64 does not load on x86-64). The complexified scalar kernels
-   take complex arguments as pairs (x86-64 8, AArch64 16), like the SIMD kernels.
+   `first` for the rest (`Generator::save_args_from`). A `Gen` that is some kernel's `Raw(i)`
+   (`BridgeAllocator::raw_alias`) stays live until argument i is read. The lowered MIR is never saved:
+   `save` writes the MIR from before the bridge pass (`Builder::saved`, with its stack; uncompacted, so
+   loading compacts it again), and a loaded application lowers it for its own target; `Mir::validate`
+   refuses `Raw` and `first` (their bytes, `REG_RAW` and `SAVE_ARGS_FROM`, exist for the in-memory code
+   only). The complexified scalar kernels take complex arguments as pairs (x86-64 8, AArch64 16), like
+   the SIMD kernels.
 7. **Stable math** (`stable_math`, `complexify.rs` `stable_*`): range-safe complex division, `1/z`, `abs` and
    `sqrt`, and negative integer powers, inlined in the complexified MIR with power-of-two scaling (exact, so
    in the normal range the bits equal the default code's). `stable_divide` puts the scaled numerator in

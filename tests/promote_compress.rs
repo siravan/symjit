@@ -1,16 +1,19 @@
 //! `promote` in compress mode: the bridge allocates the main body and each funclet on its own,
 //! and lowers a funclet's `SaveArgs` to moves from its arguments' machine registers (`Reg::Raw`)
-//! into its slots or their registers (`BridgeAllocator::lowering`). Symbolica's one-loop
-//! evaluator (funclets of up to 32 arguments as a real program, 30 as a complex one: beyond the
-//! register arguments, `Config::register_args`), as a real program (its outputs are 0 for real
-//! inputs, but a broken kernel gives NaN) and as a complex one (complexified and fast complex),
-//! with and without SIMD kernels and `ultra`: the compressed kernels must be compiled (not left
-//! to the bytecode, which cannot run compressed programs) and agree with the uncompressed ones.
+//! into its slots or their registers (`BridgeAllocator::lowering`), in the MIR the kernels run,
+//! not in the one saved (`Builder::saved`), which a loaded application lowers again. Symbolica's
+//! one-loop evaluator (funclets of up to 32 arguments as a real program, 30 as a complex one:
+//! beyond the lowered arguments, `Config::register_args`), as a real program (its outputs are 0
+//! for real inputs, but a broken kernel gives NaN) and as a complex one (complexified and fast
+//! complex), with and without SIMD kernels and `ultra`: the compressed kernels must be compiled
+//! (not left to the bytecode, which cannot run compressed programs) and agree with the
+//! uncompressed ones, also saved and loaded.
 mod common;
 use common::base_config;
 
 use anyhow::Result;
 use num_complex::Complex;
+use symjit::backend::{Mir, MirInstruction, Reg};
 use symjit::{Application, Compiler, Config, Storage};
 
 fn application(config: Config) -> Result<Application> {
@@ -77,6 +80,25 @@ fn agree(got: &[Complex<f64>], want: &[Complex<f64>], opts: &str) {
     }
 }
 
+/// the `Reg::Raw` reads of `mir`, and the `first` of its `SaveArgs` from a first argument
+fn lowered(mir: &Mir) -> (usize, Vec<u8>) {
+    let mut raws = 0;
+    let mut from = Vec::new();
+    for q in mir.code.iter() {
+        match q {
+            MirInstruction::Mov {
+                s1: Reg::Raw(_), ..
+            }
+            | MirInstruction::Save {
+                src: Reg::Raw(_), ..
+            } => raws += 1,
+            MirInstruction::SaveArgs { first, .. } if first > 0 => from.push(first),
+            _ => {}
+        }
+    }
+    (raws, from)
+}
+
 #[test]
 fn promoted_compressed_kernels_agree() -> Result<()> {
     for (complex, fast_complex) in [(false, false), (true, false), (true, true)] {
@@ -109,15 +131,23 @@ fn promoted_compressed_kernels_agree() -> Result<()> {
                         assert!(app.measure("ker-simd-size") > 0, "{opts}: no SIMD kernel");
                     }
 
-                    // the funclets' `SaveArgs` lowered: their arguments read from `Raw` registers
-                    let text = app.to_json()?;
-                    assert!(text.contains("\"Raw\""), "{opts}: no Raw registers");
+                    // the funclets' `SaveArgs` lowered in the MIR the kernels run: arguments read
+                    // from `Raw` registers, the rest saved by a `SaveArgs` from the first of them
+                    let (raws, from) = lowered(&app.bytecode.mir);
+                    assert!(raws > 0, "{opts}: no Raw registers");
+                    let n = config(true).register_args(complex);
+                    assert!(from.iter().all(|&k| k == n), "{opts}: {from:?}");
 
-                    // funclets of 30 arguments or more, or this test misses the limits
+                    // the saved MIR is from before the bridge pass: nothing lowered; funclets of
+                    // 30 arguments or more (or this test misses the limits)
                     let json: serde_json::Value = serde_json::from_str(&app.to_json()?)?;
-                    let widest = json["mir"]["code"]
-                        .as_array()
-                        .unwrap()
+                    let code = json["mir"]["code"].as_array().unwrap();
+                    let text = serde_json::to_string(code)?;
+                    assert!(
+                        !text.contains("Raw") && !text.contains("first"),
+                        "{opts}: lowered MIR saved"
+                    );
+                    let widest = code
                         .iter()
                         .filter_map(|q| q["SaveArgs"]["num_args"].as_u64())
                         .max()
@@ -126,32 +156,27 @@ fn promoted_compressed_kernels_agree() -> Result<()> {
                         widest >= 30,
                         "{opts}: the widest funclet has {widest} arguments"
                     );
-
-                    // the arguments beyond the lowered ones: a `SaveArgs` from the first of them
-                    let lowered = config(true).register_args(complex) as u64;
-                    let from = json["mir"]["code"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter_map(|q| q["SaveArgs"]["first"].as_u64())
-                        .collect::<Vec<_>>();
-                    if widest > lowered {
-                        assert!(!from.is_empty(), "{opts}: no SaveArgs from {lowered}");
+                    if widest > n as u64 {
+                        assert!(!from.is_empty(), "{opts}: no SaveArgs from {n}");
                     }
-                    assert!(from.iter().all(|&k| k == lowered), "{opts}: {from:?}");
 
                     agree(&evaluate(&app, complex), &want, &opts);
 
-                    // saved and loaded: the same MIR, `Raw` registers and `SaveArgs` from
+                    // saved and loaded: lowered again, as when compiling
                     let mut bytes = Vec::new();
                     app.save(&mut bytes)?;
                     let mut loaded = Application::load(&mut &bytes[..], &config(true))?;
                     loaded.prepare_simd();
-                    agree(
-                        &evaluate(&loaded, complex),
-                        &want,
-                        &format!("{opts}, loaded"),
+                    let again = format!("{opts}, loaded");
+                    agree(&evaluate(&loaded, complex), &want, &again);
+                    assert_eq!(
+                        lowered(&loaded.bytecode.mir),
+                        lowered(&app.bytecode.mir),
+                        "{again}"
                     );
+                    for k in ["ker-scalar-size", "ker-simd-size", "stack-size"] {
+                        assert_eq!(loaded.measure(k), app.measure(k), "{again}: {k}");
+                    }
                 }
             }
         }
@@ -159,24 +184,22 @@ fn promoted_compressed_kernels_agree() -> Result<()> {
     Ok(())
 }
 
-/// A MIR lowered for a target that passes more arguments in registers (AArch64's 32 real ones,
-/// loaded on x86-64 with 16) is refused on load: its funclets would read arguments the caller
-/// left in their slots from registers.
+/// A MIR with `Reg::Raw` (made by the bridge pass of a compressed program, never saved) is
+/// refused on load.
 #[test]
-fn raw_beyond_this_target_refused() -> Result<()> {
+fn raw_registers_refused_on_load() -> Result<()> {
     let mut config = base_config();
     config.set_compress(true);
     config.set_promote(true);
     let app = application(config.clone())?;
     let text = app.to_json()?;
-    assert!(text.contains("{\"Raw\":1}"));
-    let n = config.register_args(false);
-    let bad = text.replacen("{\"Raw\":1}", &format!("{{\"Raw\":{n}}}"), 1);
-    // AArch64 and RISC-V pass 32: `Raw(32)` cannot even be encoded
+    let read = "\"s1\":{\"Gen\":1}";
+    assert!(text.contains(read), "no read of %1");
+    let bad = text.replacen(read, "\"s1\":{\"Raw\":1}", 1);
     let err = format!(
         "{:#}",
         Application::from_json(&bad, &config).err().expect("loaded")
     );
-    assert!(err.contains("Raw") || err.contains("ρ"), "{err}");
+    assert!(err.contains("raw register"), "{err}");
     Ok(())
 }

@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use wide::{f64x2, f64x4, f64x8};
@@ -1028,13 +1029,28 @@ impl Application {
             }
             "json" => {
                 // the MIR before complexification; a real application has only one
-                let mir = self.original.as_ref().unwrap_or(&self.bytecode.mir);
-                self.save_mir_json(name, mir)
+                if let Some(k) = &self.prog.builder.saved {
+                    self.save_mir_json(name, &k.mir)
+                } else {
+                    let mir = self.original.as_ref().unwrap_or(&self.bytecode.mir);
+                    self.save_mir_json(name, mir)
+                }
             }
             "json-complex" => {
                 // the MIR of real operations the native code runs: complexified for a complex
-                // application, the only MIR of a real one
-                self.save_mir_json(name, &self.bytecode.mir)
+                // application, the only MIR of a real one; in compress mode with `promote`, before
+                // the bridge pass (`Builder::saved`: its lowered `SaveArgs` are never saved)
+                if let Some(k) = &self.prog.builder.saved {
+                    match self.complexified_if(&k.mir, true) {
+                        Ok(mir) => self.save_mir_json(name, &mir),
+                        Err(e) => {
+                            eprintln!("{what}: {e}");
+                            false
+                        }
+                    }
+                } else {
+                    self.save_mir_json(name, &self.bytecode.mir)
+                }
             }
             "scalar-f32" | "simd-f32" => {
                 let kernel = if what == "simd-f32" {
@@ -1541,11 +1557,26 @@ impl Application {
             | ((machine(&self.compiled_simd) as usize) << 2)
     }
 
-    /// the MIR `save` writes: before complexification, unless `complexify` was called
-    fn saved_mir(&self) -> &Mir {
-        match &self.original {
+    /// the MIR `save` writes: before complexification, unless `complexify` was called; in
+    /// compress mode with `promote`, the MIR before the bridge pass (`Builder::saved`)
+    fn saved_mir(&self) -> Result<Cow<'_, Mir>> {
+        if let Some(k) = &self.prog.builder.saved {
+            return self.complexified_if(&k.mir, self.save_complexified);
+        }
+        Ok(Cow::Borrowed(match &self.original {
             Some(mir) if !self.save_complexified => mir,
             _ => &self.bytecode.mir,
+        }))
+    }
+
+    /// `mir`, a complex application's before complexification, complexified if `complexify`
+    fn complexified_if<'a>(&self, mir: &'a Mir, complexify: bool) -> Result<Cow<'a, Mir>> {
+        if complexify && self.config.is_complex() {
+            Ok(Cow::Owned(
+                Complexifier::new(&self.reals, self.config.clone()).complexify(mir)?,
+            ))
+        } else {
+            Ok(Cow::Borrowed(mir))
         }
     }
 
@@ -1795,7 +1826,7 @@ impl Storage for Application {
 
         self.prog.save(&mut body)?;
         body.write_all(&self.prepared_mask().to_le_bytes())?;
-        self.saved_mir().save(&mut body)?;
+        self.saved_mir()?.save(&mut body)?;
         save_reals(&mut body, &self.reals)?;
 
         let calls = Self::call_table(&self.prog);
@@ -1819,7 +1850,7 @@ impl Storage for Application {
         mir::json::application_to_json(
             &self.prog,
             self.prepared_mask(),
-            self.saved_mir(),
+            &*self.saved_mir()?,
             &self.reals,
             Self::PRODUCER,
             &Self::call_table(&self.prog),
