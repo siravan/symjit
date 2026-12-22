@@ -52,6 +52,8 @@ const SAVE_ARGS: u8 = 15;
 // `SaveArgs` with `first` > 0: the flags byte, then `first`; as `REG_RAW`, never saved
 const SAVE_ARGS_FROM: u8 = 16;
 
+const SELECT: u8 = 17;
+
 const FUSED_MUL_ADD: u8 = 32;
 const FUSED_MUL_SUB: u8 = 33;
 const FUSED_NEG_MUL_ADD: u8 = 34;
@@ -265,6 +267,18 @@ impl MirWriter {
                 self.reg(*true_val);
                 self.reg(*false_val);
                 self.loc(*cond);
+            }
+            Instruction::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => {
+                self.append_byte(SELECT);
+                self.reg(*dst);
+                self.reg(*cond);
+                self.reg(*true_val);
+                self.reg(*false_val);
             }
             Instruction::Call {
                 label, num_args, ..
@@ -873,6 +887,18 @@ impl MirIterator {
                     true_val,
                     false_val,
                     cond,
+                })
+            }
+            SELECT => {
+                let dst = self.reg()?;
+                let cond = self.reg()?;
+                let true_val = self.reg()?;
+                let false_val = self.reg()?;
+                Ok(Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
                 })
             }
             FUSED_MUL_ADD => {

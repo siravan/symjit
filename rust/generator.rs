@@ -227,4 +227,17 @@ pub trait Generator {
     fn load_used_registers(&mut self, used: &[Reg]);
 
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32);
+
+    /// `true_val` where the bits of `cond` are set and `false_val` where they are not. `cond` is a
+    /// comparison's mask (all ones or all zeros in each lane). `dst` may be any of the operands;
+    /// none of the registers is `Reg::Temp`, which this default, `f ^ ((t ^ f) & cond)`, uses.
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        if true_val == false_val {
+            self.fmov(dst, true_val);
+        } else {
+            self.xor(Reg::Temp, true_val, false_val);
+            self.and(Reg::Temp, Reg::Temp, cond);
+            self.xor(dst, Reg::Temp, false_val);
+        }
+    }
 }

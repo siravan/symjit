@@ -454,6 +454,17 @@ impl BridgeAllocator {
                     u = Self::rhs(u, false_val);
                     self.load(cond, ip, true);
                 }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, cond);
+                    u = Self::rhs(u, true_val);
+                    u = Self::rhs(u, false_val);
+                }
                 Instruction::Branch { label } => {
                     u = if label == ".ret" {
                         0
@@ -528,6 +539,7 @@ impl BridgeAllocator {
             | Instruction::Load { dst, .. }
             | Instruction::Mov { dst, .. }
             | Instruction::Fused { dst, .. }
+            | Instruction::Select { dst, .. }
             | Instruction::IfElse { dst, .. }
             | Instruction::LoadMath { dst, .. }
             | Instruction::LoadConstMath { dst, .. } => w(dst),

@@ -341,7 +341,7 @@ fn from_json_refusals() -> Result<()> {
     };
     for (what, text) in [
         ("format", edit(&|v| v["format"] = "symjit-mir".into())),
-        ("version", edit(&|v| v["format_version"] = 3.into())),
+        ("version", edit(&|v| v["format_version"] = 4.into())),
         (
             "constant",
             edit(&|v| v["program"]["builder"]["consts"] = vec!["1.5"].into()),

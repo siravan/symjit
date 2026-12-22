@@ -295,6 +295,16 @@ impl Mir {
                 }
                 loc(cond, false, 1)?;
             }
+            Instruction::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => {
+                for r in [dst, cond, true_val, false_val] {
+                    reg(r)?;
+                }
+            }
             Instruction::Branch { label: l } => label(l)?,
             Instruction::BranchIf { cond, label: l, .. } => {
                 reg(cond)?;

@@ -80,6 +80,12 @@ fn uses(q: &Instruction) -> (Mask, Mask) {
             false_val,
             ..
         } => (bit(true_val) | bit(false_val), bit(dst)),
+        Instruction::Select {
+            dst,
+            cond,
+            true_val,
+            false_val,
+        } => (bit(cond) | bit(true_val) | bit(false_val), bit(dst)),
         Instruction::LoadMath { dst, s1, .. } | Instruction::LoadConstMath { dst, s1, .. } => {
             (bit(s1), bit(dst))
         }
@@ -163,6 +169,17 @@ fn substitute(q: &Instruction, from: Reg, to: Reg) -> Option<Instruction> {
             false_val: f(false_val),
             cond: *cond,
         },
+        Instruction::Select {
+            dst,
+            cond,
+            true_val,
+            false_val,
+        } => Instruction::Select {
+            dst: *dst,
+            cond: f(cond),
+            true_val: f(true_val),
+            false_val: f(false_val),
+        },
         Instruction::LoadMath { op, dst, s1, loc } => Instruction::LoadMath {
             op: *op,
             dst: *dst,
@@ -187,6 +204,7 @@ fn pure_dst(q: &Instruction) -> Option<Reg> {
         | Instruction::Mov { dst, .. }
         | Instruction::Load { dst, .. }
         | Instruction::LoadConst { dst, .. }
+        | Instruction::Select { dst, .. }
         | Instruction::LoadMath { dst, .. }
         | Instruction::LoadConstMath { dst, .. } => Some(*dst),
         _ => None,
@@ -201,6 +219,7 @@ fn with_dst(q: &Instruction, d: Reg) -> Instruction {
         | Instruction::Mov { dst, .. }
         | Instruction::Load { dst, .. }
         | Instruction::LoadConst { dst, .. }
+        | Instruction::Select { dst, .. }
         | Instruction::LoadMath { dst, .. }
         | Instruction::LoadConstMath { dst, .. } => *dst = d,
         _ => unreachable!(),

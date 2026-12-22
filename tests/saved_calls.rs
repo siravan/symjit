@@ -127,7 +127,7 @@ fn a_user_function_cannot_replace_a_builtin_after_saving() -> Result<()> {
 #[test]
 fn a_newer_version_is_refused() -> Result<()> {
     let mut bytes = saved("f", sliced())?;
-    bytes[8..16].copy_from_slice(&6usize.to_le_bytes());
+    bytes[8..16].copy_from_slice(&(Application::SJB_VERSION + 1).to_le_bytes());
     let e = load_error(&bytes, Some(sliced()));
     assert!(e.contains("newer symjit"), "{e}");
     Ok(())

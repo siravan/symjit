@@ -179,6 +179,14 @@ pub enum Instruction {
         false_val: Reg,
         cond: Loc,
     },
+    /// `IfElse` with its condition, a comparison's mask, in a register. A file with one is `.sjb`
+    /// version 6, JSON format 3 (`Mir::has_select`).
+    Select {
+        dst: Reg,
+        cond: Reg,
+        true_val: Reg,
+        false_val: Reg,
+    },
     Label {
         label: String,
     },
@@ -279,6 +287,16 @@ impl fmt::Debug for Instruction {
                 "{:?} := {:?} ? {:?} : {:?}",
                 dst, cond, true_val, false_val
             ),
+            Self::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => write!(
+                f,
+                "{:?} := {:?} ? {:?} : {:?}",
+                dst, cond, true_val, false_val
+            ),
             Self::Label { label } => write!(f, "{:?}:", label),
             Self::Branch { label } => write!(f, "goto {:?}", label),
             Self::BranchIf {
@@ -341,6 +359,7 @@ impl Instruction {
             Instruction::SaveArgs { complex: true, .. } => "save_arg_complex".into(),
             Instruction::Fused { op, .. } => format!("fused op {:?}", op),
             Instruction::IfElse { .. } => "if_else".into(),
+            Self::Select { .. } => "select".into(),
             Self::Label { .. } => "label".into(),
             Self::Branch { .. } => "branch".into(),
             Self::BranchIf { .. } => "branch_if".into(),
@@ -451,11 +470,22 @@ impl Mir {
             Instruction::IfElse {
                 dst: Reg::Gen(r), ..
             } => 1 << r,
+            Instruction::Select {
+                dst: Reg::Gen(r), ..
+            } => 1 << r,
             Instruction::BranchIf {
                 cond: Reg::Gen(r), ..
             } => 1 << r,
             _ => 0,
         }
+    }
+
+    /// Whether the MIR has a `Select`, which symjit before 2.31.2 cannot read: its files have a
+    /// newer version (`Application::SJB_VERSION`, `mir::json::FORMAT_VERSION`)
+    pub fn has_select(&self) -> bool {
+        self.code
+            .iter()
+            .any(|q| matches!(q, Instruction::Select { .. }))
     }
 
     /// Whether the MIR has an exponent-field operation (`Pow2i`, `GetExp`, `GetMant`), which
@@ -992,6 +1022,15 @@ impl Mir {
         });
     }
 
+    pub fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        self.push(Instruction::Select {
+            dst,
+            cond,
+            true_val,
+            false_val,
+        });
+    }
+
     pub fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         self.push(Instruction::Bi {
             op: BinOp::Plus,
@@ -1416,6 +1455,7 @@ impl Mir {
             | Instruction::Load { dst, .. }
             | Instruction::LoadConst { dst, .. }
             | Instruction::Fused { dst, .. }
+            | Instruction::Select { dst, .. }
             | Instruction::IfElse { dst, .. } => vec![*dst],
             Instruction::LoadMath { dst, .. } | Instruction::LoadConstMath { dst, .. } => {
                 vec![*dst, t]
@@ -1613,6 +1653,12 @@ impl Mir {
                         panic!("IfElse condition should be stored in the stack");
                     }
                 }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => ir.select(*dst, *cond, *true_val, *false_val),
                 Instruction::Label { label } => {
                     match label.as_str() {
                         "@complex_root" => in_root = true,
@@ -1775,6 +1821,12 @@ impl Instruction {
                 false_val,
                 ..
             } => vec![*dst, *true_val, *false_val],
+            Instruction::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => vec![*dst, *cond, *true_val, *false_val],
             _ => Vec::new(),
         }
     }

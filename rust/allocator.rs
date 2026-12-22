@@ -249,6 +249,21 @@ impl GreedyAllocator {
                         cond,
                     });
                 }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    let (dst, cond, true_val, false_val) =
+                        self.ternary_op(ip, dst, cond, true_val, false_val);
+                    self.push(Instruction::Select {
+                        dst,
+                        cond,
+                        true_val,
+                        false_val,
+                    });
+                }
                 Instruction::Branch { .. } => {
                     if let Instruction::Branch { label } = ins.clone() {
                         self.push(Instruction::Branch { label });
@@ -545,6 +560,23 @@ impl GreedyAllocator {
                         cond,
                     });
                     self.locs.insert(cond);
+                }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    let cond = self.deallocate(cond);
+                    let true_val = self.deallocate(true_val);
+                    let false_val = self.deallocate(false_val);
+                    let (dst, _) = self.allocate(ip, dst);
+                    self.push(Instruction::Select {
+                        dst,
+                        cond,
+                        true_val,
+                        false_val,
+                    });
                 }
                 Instruction::Branch { label } => {
                     self.push(Instruction::Branch { label });

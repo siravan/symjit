@@ -1115,6 +1115,17 @@ impl Generator for Complexifier {
 
     fn fuse_load_math(&mut self) {}
 
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        self.ensure_complex(true_val);
+        self.ensure_complex(false_val);
+
+        // the imaginary part first: both read re(cond), which re(dst) may be
+        self.mir.select(im(dst), re(cond), im(true_val), im(false_val));
+        self.mir.select(re(dst), re(cond), re(true_val), re(false_val));
+
+        self.set_reg_complex(dst);
+    }
+
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         let loc = Loc::Stack(idx);
 

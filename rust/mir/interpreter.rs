@@ -411,6 +411,19 @@ impl Mir {
                         },
                     )
                 }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    let v = if Self::get(regs, *cond).is_zero() {
+                        *false_val
+                    } else {
+                        *true_val
+                    };
+                    Self::set(regs, *dst, Self::get(regs, v))
+                }
                 Instruction::Label { .. } => {}
                 Instruction::Branch { label } if label == ".ret" => ip = returns.pop().unwrap(),
                 Instruction::Branch { label } => ip = *self.labels.get(label).unwrap() - 1,
