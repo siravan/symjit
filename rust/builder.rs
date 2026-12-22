@@ -466,10 +466,11 @@ impl Builder {
             stack = stack.max(crate::dag::allocate(&self.config, Pool::Portable, mir)?);
         }
 
-        if (fresh || lowers) && self.config.compact() {
-            if let Ok(compacted) = Compactor::new(self.config.clone()).compact(mir) {
-                stack = compacted;
-            }
+        if (fresh || lowers)
+            && self.config.compact()
+            && let Ok(compacted) = Compactor::new(self.config.clone()).compact(mir)
+        {
+            stack = compacted;
         }
 
         mir.count_stack = Some(stack);

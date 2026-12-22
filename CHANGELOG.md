@@ -1,12 +1,18 @@
+# Version 2.31.1
+
+* `promote` works in compress mode; for this, the complexified scalar kernels pass complex funclet
+  arguments as register pairs, like the SIMD kernels.
+* `ultra` is used by every x86-64 kernel and the NEON SIMD kernel, and ignored by the AArch64 scalar
+  and fast-complex kernels.
+* aarch64: funclet calls from the main body are bare `bl`s.
+* An application's MIRs are held in one place (a `MirLibrary`).
+
 # Version 2.31.0
 
 * `promote` and `dag` options added.
-* A register verifier is implemented to test the correctness of the generated kernels. It also
-  notes operations on constants only (constant tracking: what constant folding would remove).
+* A register verifier is implemented to test the correctness of the generated kernels.
 * Exponent-field operations (`UniOp::Pow2i`, `GetExp`, `GetMant`) added to facilitate implementing
   inlined SIMD math operations.
-* Compiling and loading MIR in one place (`Builder::prepare_kernel_mirs`).
-* Cleanup with `cargo clippy` (Rust 1.99): mainly collapsing nested `if`/`if let`.
 
 # Version 2.30.0
 

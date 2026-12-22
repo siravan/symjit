@@ -1,7 +1,7 @@
 //! `promote` in compress mode: the bridge allocates the main body and each funclet on its own,
 //! and lowers a funclet's `SaveArgs` to moves from its arguments' machine registers (`Reg::Raw`)
 //! into its slots or their registers (`BridgeAllocator::lowering`), in the MIR the kernels run,
-//! not in the one saved (`Builder::saved`), which a loaded application lowers again. Symbolica's
+//! not in the one saved (`MirKind::Saved`), which a loaded application lowers again. Symbolica's
 //! one-loop evaluator (funclets of up to 32 arguments as a real program, 30 as a complex one:
 //! beyond the lowered arguments, `Config::register_args`), as a real program (its outputs are 0
 //! for real inputs, but a broken kernel gives NaN) and as a complex one (complexified and fast
