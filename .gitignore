@@ -16,3 +16,6 @@ CLAUDE.local.md
 # build output of the Python package
 *.egg-info/
 python/symjit/_lib*
+
+# build output (python -m build, cibuildwheel)
+/dist/
