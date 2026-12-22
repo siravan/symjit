@@ -466,11 +466,8 @@ impl Builder {
             stack = stack.max(crate::dag::allocate(&self.config, Pool::Portable, mir)?);
         }
 
-        if (fresh || lowers)
-            && self.config.compact()
-            && let Ok(compacted) = Compactor::new(self.config.clone()).compact(mir)
-        {
-            stack = compacted;
+        if (fresh || lowers) && self.config.compact() {
+            stack = Compactor::new(self.config.clone()).compact(mir)?;
         }
 
         mir.count_stack = Some(stack);
@@ -497,9 +494,7 @@ impl Builder {
         let need = crate::dag::allocate(&self.config, pool, &mut m)?;
         let stack = self.stack_of(mir).max(need);
         m.count_stack = Some(if self.config.compact() {
-            Compactor::new(self.config.clone())
-                .compact(&mut m)
-                .unwrap_or(stack)
+            Compactor::new(self.config.clone()).compact(&mut m)?
         } else {
             stack
         });
