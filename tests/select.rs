@@ -726,3 +726,48 @@ fn shared_selects() -> Result<()> {
     assert_eq!(count(&compile(&same, true, true)?)?, (1, 0));
     Ok(())
 }
+
+/// pacrunner's `_hypot` (glibc's algorithm, its branches as selects) as one tree, every value read
+/// several times: without sharing through selects it was 2272 instructions with 290 selects (2.31.1).
+#[test]
+fn hypot_of_selects_is_shared() -> Result<()> {
+    let k = |x: f64| Expr::from(x);
+    let (a, b) = (var("x"), var("y"));
+    let (ax, ay) = (a.abs(), b.abs());
+    let hi = ax.lt(&ay).ifelse(&ay, &ax);
+    let lo = ax.lt(&ay).ifelse(&ax, &ay);
+    let small = lo
+        .lt(&k(2f64.powi(-500)))
+        .ifelse(&k(2f64.powi(600)), &k(1.0));
+    let m = hi
+        .gt(&k(2f64.powi(511)))
+        .ifelse(&k(2f64.powi(-600)), &small);
+    let (x, y) = (&hi * &m, &lo * &m);
+    let h = (&(&x * &x) + &(&y * &y)).sqrt();
+    let (d1, d2) = (&h - &y, &h - &x);
+    let t1 = &(&x * &(&(&k(2.0) * &d1) - &x)) + &(&(&d1 - &(&k(2.0) * &(&x - &y))) * &d1);
+    let t2 = &(&(&k(2.0) * &d2) * &(&x - &(&k(2.0) * &y)))
+        + &(&(&(&(&k(4.0) * &d2) - &y) * &y) + &(&d2 * &d2));
+    let q = &h - &(&h.le(&(&k(2.0) * &y)).ifelse(&t1, &t2) / &(&k(2.0) * &h));
+    let e = (&lo * &k(2f64.powi(54)))
+        .le(&hi)
+        .ifelse(&(&hi + &lo), &(&q / &m));
+
+    let c = config(false, |_| {});
+    let app = Compiler::with_config(c).compile_params(&[], &[e], &[a, b])?;
+    assert_eq!(count(&app)?, (6, 0));
+    let n = app.save_json()?["mir"]["code"].as_array().unwrap().len();
+    assert!(n < 120, "{n}");
+    let app = app.seal()?;
+    for (x, y, h) in [
+        (3.0, -4.0, 5.0),
+        (-5e300, 12e300, 13e300),
+        (0.0, -2.5, 2.5),
+        (1e200, 1.0, 1e200),
+    ] {
+        let mut out = [0.0];
+        app.evaluate(&[x, y], &mut out);
+        assert!((out[0] - h).abs() <= h * 1e-15, "{x} {y}: {}", out[0]);
+    }
+    Ok(())
+}

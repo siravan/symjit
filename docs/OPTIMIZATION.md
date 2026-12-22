@@ -5,7 +5,7 @@ The Rust backend supports different optimization and parallelization methods, wh
 * `use_simd` (default `True`): generates SIMD instructions if possible. It currently supports AVX instructions on x86-64 processors (256-bit f64x4) and NEON instructions on aarch64 (128-bit f64x2). Therefore, SIMD code should improve performance up to 2-4x for certain tasks.
 * `enable_simd512` (default `False`): allows using AVX512 (f64x8) SIMD type when available. 
 * `use_threads` (default `True`): use multi-threading to speed up parallel processing of array operations using [Rayon rust crate](https://docs.rs/rayon/latest/rayon/).
-* `cse` (default `True`): It performs common-subexpression elimination, i.e., factoring common expressions and sub-expressions.
+* `cse` (default `True`): It performs common-subexpression elimination, i.e., factoring common expressions and sub-expressions. This includes conditional selects (`Piecewise`, `join`), but not expressions inside the branches of an if/else block. Expressions of fewer than five nodes are recomputed.
 * `fastmath` (default `True`): It rewrites the code to combine multiplication and addition/substraction into various fused-multiply-add instructions.
 * `fast_complex` (default `True`): It uses f64x2 SIMD instructions for complex operations in the scalar mode.
 * `parallel_mul` (default `True`): It tries f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
