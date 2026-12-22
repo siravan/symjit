@@ -18,10 +18,13 @@ use super::symbol::Loc;
 use super::utils::{Compiled, CompiledFunc, Reg};
 
 mod interpreter;
+mod library;
 mod validate;
 mod peephole;
 
 pub mod json;
+
+pub use library::{MirKind, MirLibrary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -354,6 +357,11 @@ pub struct Mir {
     pub consts: Vec<f64>,
     pub labels: HashMap<String, usize>,
     pub config: Config,
+    /// The stack slots the MIR needs, set by the passes that decide it (the compactor, the bridge
+    /// and `dag` allocators: `Builder::prepare_kernel_mirs`); `None`: the program's
+    /// (`Builder::stack_size`, `Builder::stack_of`). Not saved: a file holds the stack of the MIR
+    /// it holds as the builder's (`Builder::count_stack`).
+    pub count_stack: Option<usize>,
 }
 
 /// An empty MIR with the built-in configuration: not `Config::default()`, which reads
@@ -365,6 +373,7 @@ impl Default for Mir {
             consts: Vec::new(),
             labels: HashMap::new(),
             config: Config::builtin(),
+            count_stack: None,
         }
     }
 }
@@ -395,6 +404,7 @@ impl Mir {
             consts: Vec::new(),
             labels: HashMap::new(),
             config,
+            count_stack: None,
         }
     }
 
@@ -1858,13 +1868,13 @@ pub struct CompiledMir {
 }
 
 impl CompiledMir {
-    pub fn new(mir: Mir, mem: Vec<f64>, stack: Vec<f64>) -> CompiledMir {
+    pub fn new(mir: impl Into<Rc<Mir>>, mem: Vec<f64>, stack: Vec<f64>) -> CompiledMir {
         // `Ret`, `Temp` and every register the binary MIR can encode (`Gen(0)` to `Gen(63)`):
         // hand-made MIR (pacrunner's AVX-512 kernels) uses more than symjit's allocator
         let regs = vec![0.0; 66];
 
         CompiledMir {
-            mir: Rc::new(mir),
+            mir: mir.into(),
             mem,
             stack,
             regs,

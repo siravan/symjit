@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::rc::Rc;
 use wide::{f64x2, f64x4, f64x8};
 
 use crate::mir;
@@ -12,7 +13,6 @@ use super::amd::{
 };
 use super::applet::Applet;
 use super::arm::{ArmComplexGenerator, ArmGenerator, ArmSimdGenerator};
-use super::builder::KernelMir;
 use super::code::Func;
 use super::complexify::Complexifier;
 use super::config::{Config, Generated};
@@ -20,7 +20,7 @@ use super::downgrade::{downgrade_f32, Kernel};
 use super::generator::{Generator, GeneratorType};
 use super::machine::MachineCode;
 use super::matrix::{combine_matrixes, Matrix};
-use super::mir::{CompiledMir, Mir};
+use super::mir::{CompiledMir, Mir, MirKind, MirLibrary};
 use super::model::Program;
 use super::riscv64::RiscV;
 use super::symbol::Loc;
@@ -71,19 +71,14 @@ pub struct Application {
     pub bytecode: CompiledMir,
     pub can_fast: bool,
     pub reals: HashSet<Loc>,
-    /// The MIR before complexification (complex applications only).
-    pub original: Option<Mir>,
     pub first_param: usize,
     pub first_diff: usize,
     pub count_diffs: usize,
-    /// Set by `complexify`: `save` writes the complexified MIR instead of `original`.
+    /// Set by `complexify`: `save` writes the complexified MIR instead of `MirKind::Original`.
     pub save_complexified: bool,
-    /// `promote`: the wide MIR (`Builder::wide`), complexified as `bytecode.mir` is: the AVX-512
-    /// kernel's on x86-64, every kernel's on AArch64 and RISC-V
-    pub wide: Option<KernelMir>,
-    /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR
-    /// (`Builder::prepare_kernel_mirs`), bridged with all its generator's registers; `compiled` is made from it
-    pub fast_complex: Option<KernelMir>,
+    /// The application's MIRs (`MirKind`): the shared MIR (`bytecode.mir`), and the copies some
+    /// kernels or `save` take instead
+    pub mirs: MirLibrary,
 }
 
 impl Application {
@@ -98,11 +93,19 @@ impl Application {
 
         let mut mir = Mir::new(prog.config().clone());
         prog.builder.compile_mir(&mut mir)?;
-        prog.builder.optimize_mir(&mut mir)?;
-        Self::with_mir(prog, reals, mir)
+        let mirs = prog.builder.optimize_mir(&mut mir)?;
+        Self::with_mir(prog, reals, mir, mirs)
     }
 
-    pub fn with_mir(mut prog: Program, reals: HashSet<Loc>, mut mir: Mir) -> Result<Application> {
+    /// The application of `mir`, the shared MIR, and `mirs`, the kernels' copies
+    /// (`Builder::prepare_kernel_mirs`): a complex application's MIRs are complexified (but
+    /// `MirKind::FastComplex`), and its MIR before complexification kept (`MirKind::Original`).
+    pub fn with_mir(
+        mut prog: Program,
+        reals: HashSet<Loc>,
+        mut mir: Mir,
+        mut mirs: MirLibrary,
+    ) -> Result<Application> {
         let first_state = 0;
         let first_param = 0;
         let first_obs = first_state + prog.count_states;
@@ -116,15 +119,9 @@ impl Application {
         let params = vec![0.0; count_params + 1];
 
         let config = prog.config().clone();
-        let mut original: Option<Mir> = None;
-        let mut wide = prog.builder.wide.take();
-        let mut fast_complex = prog.builder.fast_complex.take();
-        // on AArch64 and RISC-V the scalar kernel too is compiled from the wide MIR
-        let scalar_wide = config.uses_wide_mir(Generated::Scalar);
         let compiled: Option<MachineCode<f64>>;
 
         if config.is_complex() {
-            original = Some(mir.clone());
             let complexified = Complexifier::new(&reals, config.clone()).complexify(&mir)?;
 
             // stable_math appends its constants (`mir.consts` starts as a copy of these)
@@ -132,53 +129,37 @@ impl Application {
                 prog.builder.consts = complexified.consts.clone();
             }
 
-            if let Some(k) = wide.as_mut() {
-                k.mir = Complexifier::new(&reals, config.clone()).complexify(&k.mir)?;
+            if let Some(wide) = mirs.remove(MirKind::Wide) {
+                let wide = Complexifier::new(&reals, config.clone()).complexify(&wide)?;
+                mirs.insert(MirKind::Wide, wide);
             }
 
             if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
                 // registers only a SIMD generator can encode (hand-made MIR): the bytecode
                 // runs the scalar calls
                 compiled = None;
-                fast_complex = None;
+                mirs.remove(MirKind::FastComplex);
             } else if config.fast_complex() {
                 // `promote`: from its own MIR, bridged with all its generator's registers; if that
                 // fails, from the common MIR
-                compiled = match fast_complex
-                    .as_ref()
-                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
+                compiled = match mirs
+                    .get(MirKind::FastComplex)
+                    .and_then(|m| Self::compile_ty(&config, m, &mut prog).ok().flatten())
                 {
                     Some(c) => Some(c),
                     None => {
-                        fast_complex = None;
+                        mirs.remove(MirKind::FastComplex);
                         Self::compile_ty(&config, &mir, &mut prog)?
                     }
                 };
             } else {
-                compiled = match wide
-                    .as_ref()
-                    .filter(|_| scalar_wide)
-                    .and_then(|k| Self::compile_own(&config, k, &mut prog))
-                {
-                    Some(c) => Some(c),
-                    None if complexified.check_gens(&config, Generated::Scalar).is_err() => None,
-                    None => Self::compile_ty(&config, &complexified, &mut prog)?,
-                };
+                compiled = Self::compile_scalar(&config, &mirs, &complexified, &mut prog)?;
             }
 
+            mirs.insert(MirKind::Original, mir);
             mir = complexified;
         } else {
-            compiled = match wide
-                .as_ref()
-                .filter(|_| scalar_wide)
-                .and_then(|k| Self::compile_own(&config, k, &mut prog))
-            {
-                Some(c) => Some(c),
-                // registers only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's
-                // AVX-512 kernels): the bytecode runs the scalar calls
-                None if mir.check_gens(&config, Generated::Scalar).is_err() => None,
-                None => Self::compile_ty(&config, &mir, &mut prog)?,
-            };
+            compiled = Self::compile_scalar(&config, &mirs, &mir, &mut prog)?;
         }
 
         let use_simd = config.use_simd() && prog.count_loops == 0;
@@ -190,7 +171,9 @@ impl Application {
             && count_obs == 1
             && count_diffs == 0;
 
-        // bytecode takes the ownership of mir
+        // the interpreter shares the shared MIR
+        let mir = Rc::new(mir);
+        mirs.insert(MirKind::Shared, mir.clone());
         let bytecode = Self::compile_bytecode(mir, &mut prog)?;
 
         let verify = config.verify();
@@ -214,10 +197,8 @@ impl Application {
             count_diffs,
             config,
             reals,
-            original,
             save_complexified: false,
-            wide,
-            fast_complex,
+            mirs,
         };
         if verify {
             app.check_verified()?;
@@ -294,14 +275,28 @@ impl Application {
         ))
     }
 
-    /// The scalar kernel from a MIR of its own (`Builder::wide`, `Builder::fast_complex`), in that
-    /// MIR's stack; None if it cannot be compiled
-    fn compile_own(config: &Config, k: &KernelMir, prog: &mut Program) -> Option<MachineCode<f64>> {
-        let count_stack = prog.builder.count_stack;
-        prog.builder.count_stack = k.count_stack;
-        let c = Self::compile_ty(config, &k.mir, prog);
-        prog.builder.count_stack = count_stack;
-        c.ok().flatten()
+    /// The scalar kernel (but the fast-complex one): from the wide MIR on AArch64 and RISC-V
+    /// (`Config::uses_wide_mir`), else, or if that fails, from `mir`; none if `mir` has registers
+    /// only a SIMD generator can encode (hand-made MIR, e.g. pacrunner's AVX-512 kernels): the
+    /// bytecode runs the scalar calls
+    fn compile_scalar(
+        config: &Config,
+        mirs: &MirLibrary,
+        mir: &Mir,
+        prog: &mut Program,
+    ) -> Result<Option<MachineCode<f64>>> {
+        if config.uses_wide_mir(Generated::Scalar) {
+            let wide = mirs
+                .get(MirKind::Wide)
+                .and_then(|m| Self::compile_ty(config, m, prog).ok().flatten());
+            if wide.is_some() {
+                return Ok(wide);
+            }
+        }
+        if mir.check_gens(config, Generated::Scalar).is_err() {
+            return Ok(None);
+        }
+        Self::compile_ty(config, mir, prog)
     }
 
     fn compile_ty(
@@ -357,7 +352,7 @@ impl Application {
         lanes: usize,
     ) -> Result<MachineCode<f64>> {
         let stack_limit = prog.config().stack_limit();
-        if prog.builder.stack_size() >= stack_limit * std::mem::size_of::<f64>() {
+        if prog.builder.stack_of(mir) >= stack_limit * std::mem::size_of::<f64>() {
             return Err(anyhow!(
                 "Cannot compile due to reaching the stack limit (= {}). Consider increasing the increasing the limit using `Config.set_stack_limit`.",
                 stack_limit
@@ -425,9 +420,9 @@ impl Application {
         Ok(code)
     }
 
-    fn compile_bytecode(mir: Mir, prog: &mut Program) -> Result<CompiledMir> {
+    fn compile_bytecode(mir: Rc<Mir>, prog: &mut Program) -> Result<CompiledMir> {
         let mem: Vec<f64> = vec![0.0; prog.mem_size()];
-        let stack: Vec<f64> = vec![0.0; prog.builder.stack_size()];
+        let stack: Vec<f64> = vec![0.0; prog.builder.stack_of(&mir)];
 
         Ok(CompiledMir::new(mir, mem, stack))
     }
@@ -468,7 +463,7 @@ impl Application {
     }
 
     fn compile_avx_simd(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
-        let stack_size = prog.builder.stack_size();
+        let stack_size = prog.builder.stack_of(mir);
         let stack_limit = prog.config().stack_limit();
         let is_complex = prog.config().is_complex();
 
@@ -542,7 +537,7 @@ impl Application {
     }
 
     fn compile_arm_simd(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
-        let stack_size = prog.builder.stack_size();
+        let stack_size = prog.builder.stack_of(mir);
         let stack_limit = prog.config().stack_limit();
 
         if prog.config().use_simd() {
@@ -673,14 +668,11 @@ impl Application {
                 // from the wide MIR (with its stack: the AVX-512 kernel, a NEON one); if it
                 // cannot be built (e.g. its stack is over the limit, or the AVX2 kernel is
                 // chosen), from the common MIR
-                if let Some(k) = &self.wide {
-                    let count_stack = self.prog.builder.count_stack;
-                    self.prog.builder.count_stack = k.count_stack;
-                    self.compiled_simd = compile(&k.mir, &mut self.prog).ok();
-                    self.prog.builder.count_stack = count_stack;
+                if let Some(wide) = self.mirs.get(MirKind::Wide) {
+                    self.compiled_simd = compile(wide, &mut self.prog).ok();
                 }
                 if self.compiled_simd.is_none() {
-                    self.compiled_simd = compile(&self.bytecode.mir, &mut self.prog).ok();
+                    self.compiled_simd = compile(self.mirs.shared(), &mut self.prog).ok();
                 }
             }
         };
@@ -691,21 +683,21 @@ impl Application {
         if self.compiled_fast.is_none() && self.can_fast {
             if self.config.is_amd64() {
                 self.compiled_fast = Self::compile_amd_fast(
-                    &self.bytecode.mir,
+                    self.mirs.shared(),
                     &mut self.prog,
                     self.first_obs as u32,
                 )
                 .ok();
             } else if self.config.is_arm64() {
                 self.compiled_fast = Self::compile_arm_fast(
-                    &self.bytecode.mir,
+                    self.mirs.shared(),
                     &mut self.prog,
                     self.first_obs as u32,
                 )
                 .ok();
             } else if self.config.is_riscv64() {
                 self.compiled_fast = Self::compile_riscv_fast(
-                    &self.bytecode.mir,
+                    self.mirs.shared(),
                     &mut self.prog,
                     self.first_obs as u32,
                 )
@@ -925,25 +917,24 @@ impl Application {
         Self::write_mir_json(name, &self.prog, self.prepared_mask(), mir, &self.reals, None)
     }
 
-    /// The wide MIR (`Builder::wide`: `promote` or `dag` with the registers of the AVX-512 kernel on
+    /// The wide MIR (`MirKind::Wide`: `promote` or `dag` with the registers of the AVX-512 kernel on
     /// x86-64, of every kernel but the fast one on AArch64 and RISC-V) as a "symjit-application"
     /// file: `builder.count_stack` is the wide MIR's own stack, `pool` is "wide", `mir.complexified`
     /// is set for a complex application (the wide MIR is complexified as the kernels take it). For
     /// readers outside symjit (e.g. fragments spliced into a kernel for a machine with 30 registers);
     /// `from_json` refuses it.
     fn save_wide_json(&self, name: &str) -> bool {
-        let Some(k) = &self.wide else {
+        let Some(wide) = self.mirs.get(MirKind::Wide) else {
             eprintln!(
                 "json-wide: the application has no wide MIR (it needs `promote` or `dag`, and \
                  AVX-512 (`enable_simd512`) on x86-64, or AArch64 or RISC-V)"
             );
             return false;
         };
-        let mut prog = self.prog.clone();
-        prog.builder.count_stack = k.count_stack;
-        Self::write_mir_json(name, &prog, self.prepared_mask(), &k.mir, &self.reals, Some("wide"))
+        Self::write_mir_json(name, &self.prog, self.prepared_mask(), wide, &self.reals, Some("wide"))
     }
 
+    /// `mir` as a "symjit-application" file, with its own stack (`Builder::stack_of`)
     fn write_mir_json(
         name: &str,
         prog: &Program,
@@ -961,6 +952,7 @@ impl Application {
             &Self::call_table(prog),
         )
         .and_then(|mut value| {
+            value["program"]["builder"]["count_stack"] = prog.builder.stack_of(mir).into();
             if let Some(pool) = pool {
                 value["pool"] = pool.into();
             }
@@ -1009,9 +1001,9 @@ impl Application {
                 self.bytecode.dump(name);
                 true
             }
-            "bytecode-wide" => match &self.wide {
+            "bytecode-wide" => match self.mirs.get(MirKind::Wide) {
                 // the wide MIR (`save_wide_json`) as `bytecode` lists the MIR
-                Some(k) => std::fs::write(name, format!("#! bytecode (wide)\n{:?}", k.mir)).is_ok(),
+                Some(wide) => std::fs::write(name, format!("#! bytecode (wide)\n{:?}", wide)).is_ok(),
                 None => {
                     eprintln!("bytecode-wide: the application has no wide MIR");
                     false
@@ -1029,19 +1021,18 @@ impl Application {
             }
             "json" => {
                 // the MIR before complexification; a real application has only one
-                if let Some(k) = &self.prog.builder.saved {
-                    self.save_mir_json(name, &k.mir)
-                } else {
-                    let mir = self.original.as_ref().unwrap_or(&self.bytecode.mir);
-                    self.save_mir_json(name, mir)
-                }
+                let mir = [MirKind::Saved, MirKind::Original, MirKind::Shared]
+                    .into_iter()
+                    .find_map(|kind| self.mirs.get(kind))
+                    .unwrap();
+                self.save_mir_json(name, mir)
             }
             "json-complex" => {
                 // the MIR of real operations the native code runs: complexified for a complex
                 // application, the only MIR of a real one; in compress mode with `promote`, before
-                // the bridge pass (`Builder::saved`: its lowered `SaveArgs` are never saved)
-                if let Some(k) = &self.prog.builder.saved {
-                    match self.complexified_if(&k.mir, true) {
+                // the bridge pass (`MirKind::Saved`: its lowered `SaveArgs` are never saved)
+                if let Some(saved) = self.mirs.get(MirKind::Saved) {
+                    match self.complexified_if(saved, true) {
                         Ok(mir) => self.save_mir_json(name, &mir),
                         Err(e) => {
                             eprintln!("{what}: {e}");
@@ -1049,7 +1040,7 @@ impl Application {
                         }
                     }
                 } else {
-                    self.save_mir_json(name, &self.bytecode.mir)
+                    self.save_mir_json(name, self.mirs.shared())
                 }
             }
             "scalar-f32" | "simd-f32" => {
@@ -1268,10 +1259,7 @@ impl Application {
 
         // their f32 forms need other constants and shifts (23-bit mantissas), which the rewrite
         // cannot see on every architecture (ARM and RISC-V build the constants in registers)
-        let exponent_ops = self.bytecode.mir.has_exponent_ops()
-            || self.original.as_ref().is_some_and(|m| m.has_exponent_ops())
-            || self.wide.as_ref().is_some_and(|k| k.mir.has_exponent_ops())
-            || self.fast_complex.as_ref().is_some_and(|k| k.mir.has_exponent_ops());
+        let exponent_ops = self.mirs.iter().any(|(_, mir)| mir.has_exponent_ops());
         if exponent_ops {
             return Err(anyhow!(
                 "no f32 kernels with the exponent-field operations (pow2i, getexp, getmant)"
@@ -1341,7 +1329,7 @@ impl Application {
             }
             "mir-size" => self.bytecode.mir.code.ip,
             "mir-bytes" => self.bytecode.mir.code.buf.len(),
-            "stack-size" => self.prog.builder.stack_size(),
+            "stack-size" => self.prog.builder.stack_of(self.mirs.shared()),
             #[cfg(feature = "async")]
             "async" => 1,
             #[cfg(not(feature = "async"))]
@@ -1558,14 +1546,14 @@ impl Application {
     }
 
     /// the MIR `save` writes: before complexification, unless `complexify` was called; in
-    /// compress mode with `promote`, the MIR before the bridge pass (`Builder::saved`)
+    /// compress mode with `promote`, the MIR before the bridge pass (`MirKind::Saved`)
     fn saved_mir(&self) -> Result<Cow<'_, Mir>> {
-        if let Some(k) = &self.prog.builder.saved {
-            return self.complexified_if(&k.mir, self.save_complexified);
+        if let Some(saved) = self.mirs.get(MirKind::Saved) {
+            return self.complexified_if(saved, self.save_complexified);
         }
-        Ok(Cow::Borrowed(match &self.original {
+        Ok(Cow::Borrowed(match self.mirs.get(MirKind::Original) {
             Some(mir) if !self.save_complexified => mir,
-            _ => &self.bytecode.mir,
+            _ => self.mirs.shared(),
         }))
     }
 
@@ -1595,9 +1583,9 @@ impl Application {
         // the kernels' MIRs, as compiling makes them (`Builder::prepare_kernel_mirs`)
         let mut mir = mir;
         let mut prog = prog;
-        prog.builder.prepare_kernel_mirs(&mut mir, false)?;
+        let mirs = prog.builder.prepare_kernel_mirs(&mut mir, false)?;
 
-        let mut app = Application::with_mir(prog, reals, mir)?;
+        let mut app = Application::with_mir(prog, reals, mir, mirs)?;
 
         if mask & 2 != 0 {
             app.prepare_fast();

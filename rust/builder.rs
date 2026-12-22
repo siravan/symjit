@@ -11,7 +11,7 @@ use super::compactor::Compactor;
 use super::config::Config;
 use super::generator::Generator;
 use super::mir::json::{const_bits, parse_bits};
-use super::mir::Mir;
+use super::mir::{Mir, MirKind, MirLibrary};
 use super::node::Node;
 use super::operation::Operation;
 use super::symbol::SymbolTable;
@@ -24,35 +24,10 @@ pub struct Builder {
     pub ft: HashSet<String>, // function table (the name of functions),
     pub count_loops: usize,
     pub config: Config,
+    /// The stack of the MIR `save` writes (`prepare_kernel_mirs`; read from a saved file), and of
+    /// every MIR without its own (`Mir::count_stack`); `None`: the symbols' (`stack_size`).
     pub count_stack: Option<usize>,
     pub salt: Option<String>,
-    /// `promote`: the wide MIR (`Config::wants_wide_mir`), for the kernels with more registers than
-    /// the portable MIR is sized for (`optimize_mir`), taken by `Application::with_mir`. Not saved:
-    /// a loaded application makes it again.
-    pub wide: Option<KernelMir>,
-    /// `promote`, `fast_complex`: the MIR for the fast-complex scalar kernel alone, as `wide`
-    pub fast_complex: Option<KernelMir>,
-    /// `promote` in compress mode: the MIR before the bridge pass, and its stack, which `save`
-    /// writes. The bridge lowers the funclets' `SaveArgs` with this target's register arguments
-    /// (`Reg::Raw`, `Config::register_args`): a loaded application lowers them for its own.
-    pub saved: Option<KernelMir>,
-}
-
-/// A MIR one kernel's generator compiles (a bridge pass with its registers), and its stack.
-#[derive(Clone)]
-pub struct KernelMir {
-    pub mir: Mir,
-    pub count_stack: Option<usize>,
-}
-
-impl std::fmt::Debug for KernelMir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "KernelMir({} instructions)",
-            self.mir.code.iter().count()
-        )
-    }
 }
 
 impl Default for Builder {
@@ -68,9 +43,6 @@ impl Default for Builder {
             config,
             count_stack: None,
             salt: None,
-            wide: None,
-            fast_complex: None,
-            saved: None,
         }
     }
 }
@@ -87,9 +59,6 @@ impl Builder {
             config,
             count_stack: None,
             salt: None,
-            wide: None,
-            fast_complex: None,
-            saved: None,
         }
     }
 
@@ -106,6 +75,11 @@ impl Builder {
             Some(size) => size,
             None => self.primary_block.sym_table.num_stack,
         }
+    }
+
+    /// the stack of `mir`: its own (`Mir::count_stack`), or the program's
+    pub fn stack_of(&self, mir: &Mir) -> usize {
+        mir.count_stack.unwrap_or_else(|| self.stack_size())
     }
 
     pub fn block(&mut self) -> &mut Block {
@@ -427,7 +401,9 @@ impl Builder {
         self.block().compile_subroutines(mir)
     }
 
-    pub fn optimize_mir(&mut self, mir: &mut Mir) -> Result<()> {
+    /// The optimizations of `mir`, the shared MIR, and the kernels' MIRs
+    /// (`prepare_kernel_mirs`): the library `Application::with_mir` takes, with `mir`.
+    pub fn optimize_mir(&mut self, mir: &mut Mir) -> Result<MirLibrary> {
         let opt_level = self.config.opt_level();
 
         if opt_level >= 1
@@ -447,15 +423,10 @@ impl Builder {
                 .optimize(mir)?;
         }
 
-        self.prepare_kernel_mirs(mir, true)?;
+        let mirs = self.prepare_kernel_mirs(mir, true)?;
         mir.add_consts(&self.consts);
         mir.populate_labels();
-        if let Some(k) = self.saved.as_mut() {
-            k.mir.add_consts(&self.consts);
-            k.mir.populate_labels();
-        }
-
-        Ok(())
+        Ok(mirs)
     }
 
     /// The MIRs the kernels are compiled from, made alike when compiling (`optimize_mir`, after
@@ -464,64 +435,76 @@ impl Builder {
     ///   - `promote`: `mir`, the MIR every kernel shares and the one saved, gets the portable
     ///     registers (`Pool::Portable`; on loaded MIR, which went through it already, it finds
     ///     little or nothing more to do: it is there for MIR assembled outside symjit). In
-    ///     compress mode the MIR saved is a copy from before it (`saved`): the pass lowers the
-    ///     funclets' `SaveArgs` with this target's register arguments;
+    ///     compress mode the MIR saved is a copy from before it (`MirKind::Saved`): the pass
+    ///     lowers the funclets' `SaveArgs` with this target's register arguments (`Reg::Raw`,
+    ///     `Config::register_args`), and a loaded application lowers them for its own;
     ///   - `compact` (`fresh`, or in compress mode with `promote`: a loaded MIR was compacted
     ///     before it was saved, unless it is `saved`): its stack slots are reused;
-    ///   - the kernels with more registers get their own copies of that MIR (the wide MIR, the
-    ///     fast-complex MIR), allocated for their pools.
+    ///   - the kernels with more registers get their own copies of that MIR (`MirKind::Wide`,
+    ///     `MirKind::FastComplex`), allocated for their pools.
     ///
-    /// The copies start from the shared MIR, as the only MIR a loaded application has, so that
-    /// a loaded application compiles the kernels it had (`tests/kernel_mirs.rs`).
-    pub fn prepare_kernel_mirs(&mut self, mir: &mut Mir, fresh: bool) -> Result<()> {
-        // compress mode: the MIR saved is the one before the bridge (`saved`), not compacted
+    /// Each MIR gets its stack (`Mir::count_stack`), and `count_stack` becomes the stack of the
+    /// MIR `save` writes. The copies start from the shared MIR, as the only MIR a loaded
+    /// application has, so that a loaded application compiles the kernels it had
+    /// (`tests/kernel_mirs.rs`). Returns the copies: the library `Application::with_mir` takes.
+    pub fn prepare_kernel_mirs(&mut self, mir: &mut Mir, fresh: bool) -> Result<MirLibrary> {
+        let mut mirs = MirLibrary::new();
+        let mut stack = self.stack_of(mir);
+
+        // compress mode: the MIR saved is the one before the bridge, not compacted
         let lowers = self.config.promote() && self.config.compress();
-        self.saved = lowers.then(|| KernelMir {
-            mir: mir.clone(),
-            count_stack: Some(self.stack_size()),
-        });
+        if lowers {
+            let mut saved = mir.clone();
+            saved.count_stack = Some(stack);
+            saved.add_consts(&self.consts);
+            saved.populate_labels();
+            mirs.insert(MirKind::Saved, saved);
+        }
+        let saved_stack = stack;
 
         if self.config.promote() {
-            let need = crate::dag::allocate(&self.config, Pool::Portable, mir)?;
-            if need > self.stack_size() {
-                self.count_stack = Some(need);
-            }
+            stack = stack.max(crate::dag::allocate(&self.config, Pool::Portable, mir)?);
         }
 
         if (fresh || lowers) && self.config.compact() {
-            self.count_stack = Compactor::new(self.config.clone()).compact(mir).ok();
+            if let Ok(compacted) = Compactor::new(self.config.clone()).compact(mir) {
+                stack = compacted;
+            }
         }
 
-        self.wide = None;
+        mir.count_stack = Some(stack);
+        self.count_stack = Some(if lowers { saved_stack } else { stack });
+
         if self.config.wants_wide_mir() {
-            self.wide = Some(self.kernel_mir(mir, Pool::Wide)?);
+            mirs.insert(MirKind::Wide, self.kernel_mir(mir, Pool::Wide)?);
         }
 
-        self.fast_complex = None;
         if self.config.wants_fast_complex_mir() {
-            self.fast_complex = Some(self.kernel_mir(mir, Pool::FastComplex)?);
+            mirs.insert(
+                MirKind::FastComplex,
+                self.kernel_mir(mir, Pool::FastComplex)?,
+            );
         }
 
-        Ok(())
+        Ok(mirs)
     }
 
     /// A kernel's own MIR: a copy of the shared `mir` with the registers of `pool`
     /// (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
-    fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<KernelMir> {
+    fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<Mir> {
         let mut m = mir.clone();
         let need = crate::dag::allocate(&self.config, pool, &mut m)?;
-        let count_stack = if self.config.compact() {
-            Compactor::new(self.config.clone()).compact(&mut m).ok()
+        let stack = self.stack_of(mir).max(need);
+        m.count_stack = Some(if self.config.compact() {
+            Compactor::new(self.config.clone())
+                .compact(&mut m)
+                .unwrap_or(stack)
         } else {
-            // explicit, so that `dump(.., "json-wide")` records the stack the kernel has
-            Some(self.stack_size().max(need))
-        };
+            stack
+        });
         m.add_consts(&self.consts);
         m.populate_labels();
-        Ok(KernelMir {
-            mir: m,
-            count_stack,
-        })
+        Ok(m)
     }
 
     fn save_registers(mir: &Mir, ir: &mut impl Generator) {
@@ -542,7 +525,7 @@ impl Builder {
         count_obs: usize,
         count_params: usize,
     ) -> Result<()> {
-        let cap = self.stack_size();
+        let cap = self.stack_of(mir);
         ir.prologue_indirect(cap, count_states, count_obs, count_params);
 
         Self::save_registers(mir, ir);
@@ -570,7 +553,7 @@ impl Builder {
         idx_ret: i32,
     ) -> Result<()> {
         self.block().eliminate();
-        let cap = self.stack_size();
+        let cap = self.stack_of(mir);
         ir.prologue_fast(cap, count_states, count_obs);
 
         Self::save_registers(mir, ir);
@@ -613,15 +596,8 @@ impl Storage for Builder {
         stream.write_all(&Self::MAGIC.to_le_bytes())?;
         stream.write_all(&self.count_loops.to_le_bytes())?;
 
-        // the stack of the MIR saved (`saved`, compress mode with `promote`)
-        let stack_size = match self.saved.as_ref().and_then(|k| k.count_stack) {
-            Some(size) => size,
-            None => match self.count_stack {
-                Some(size) => size,
-                None => self.block_shared().sym_table.num_stack,
-            },
-        };
-        stream.write_all(&stack_size.to_le_bytes())?;
+        // the stack of the MIR saved (`count_stack`)
+        stream.write_all(&self.stack_size().to_le_bytes())?;
 
         stream.write_all(&self.consts.len().to_le_bytes())?;
 
@@ -685,11 +661,7 @@ impl Storage for Builder {
 
         Ok(serde_json::to_value(JsonBuilder {
             count_loops: self.count_loops,
-            count_stack: self
-                .saved
-                .as_ref()
-                .and_then(|k| k.count_stack)
-                .unwrap_or(self.stack_size()),
+            count_stack: self.stack_size(),
             consts: self.consts.iter().map(|x| const_bits(*x)).collect(),
             ft,
         })?)

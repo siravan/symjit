@@ -173,6 +173,13 @@ per-host baseline (run by hand, not in the test suite).
    programs of any size as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
    MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
    more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).
+   An application holds its MIRs in `Application::mirs`, a `MirLibrary` (`mir/library.rs`) of one MIR
+   per `MirKind` (`Shared`, which `bytecode` shares; `Original`, a complex program's before
+   complexification; `Saved`, `Wide`, `FastComplex`); the builder makes the copies and hands them over
+   (`Builder::optimize_mir`, `prepare_kernel_mirs` return them). Each MIR carries its stack
+   (`Mir::count_stack`, not serialized; `None` is the program's, `Builder::stack_size`; the generators
+   take `Builder::stack_of(mir)`); `Builder::count_stack` is the stack of the MIR `save` writes, which
+   is what a file holds.
    `mir/interpreter.rs` is the bytecode interpreter. Complex numbers:
    `complexify.rs` lowers complex MIR to real MIR, while "fast complex" uses packed-`f64x2` generators
    (`amd/complex.rs`, `arm/complex.rs`).
@@ -211,7 +218,7 @@ per-host baseline (run by hand, not in the test suite).
    (`Config::register_args`: x86-64 16 real, 8 complex; AArch64/RISC-V 32 and 16), and a `SaveArgs` with
    `first` for the rest (`Generator::save_args_from`). A `Gen` that is some kernel's `Raw(i)`
    (`BridgeAllocator::raw_alias`) stays live until argument i is read. The lowered MIR is never saved:
-   `save` writes the MIR from before the bridge pass (`Builder::saved`, with its stack; uncompacted, so
+   `save` writes the MIR from before the bridge pass (`MirKind::Saved`, with its stack; uncompacted, so
    loading compacts it again), and a loaded application lowers it for its own target; `Mir::validate`
    refuses `Raw` and `first` (their bytes, `REG_RAW` and `SAVE_ARGS_FROM`, exist for the in-memory code
    only). The complexified scalar kernels take complex arguments as pairs (x86-64 8, AArch64 16), like

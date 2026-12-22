@@ -1094,7 +1094,7 @@ impl Config {
     /// AVX-512 kernel 32; complex 8 in pairs, the AVX-512 kernel 16, the fast-complex kernel 16
     /// packed; AArch64 and RISC-V: real 32, complex 16 in pairs, AArch64's fast-complex kernel 32
     /// packed); each saves the others it takes in registers itself. The lowered MIR is never
-    /// saved (`Builder::saved`), so the counts may differ by target.
+    /// saved (`MirKind::Saved`), so the counts may differ by target.
     pub fn register_args(&self, complex: bool) -> u8 {
         match (self.is_amd64(), complex) {
             (true, false) => 16,

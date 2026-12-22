@@ -172,7 +172,7 @@ impl Mir {
                     b.gens
                 )),
                 Reg::Static(_) => Err(anyhow!("a static register")),
-                // made by the bridge pass of a compressed program (`Builder::saved`), never saved
+                // made by the bridge pass of a compressed program (`MirKind::Saved`), never saved
                 Reg::Raw(_) => Err(anyhow!("a raw register")),
                 _ => Ok(()),
             }
