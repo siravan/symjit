@@ -91,7 +91,8 @@ interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` 
 `test_api.py` (the public API against independent references: `Func` calling conventions, `compile_ode`/
 `compile_jac` with `solve_ivp`, CellML models in `examples/cellml`, save/load, `callable_quad`/`callable_filter`,
 `defuns`, `Sum`/`Product`, `coroutines`, Symbolica evaluators; its `expectedFailure` tests state open bugs),
-`test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_verify.py`
+`test_identities.py` (identities between transcendental functions, those of `examples/identities.py`, at random points for ~300
+combinations of options), `test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_verify.py`
 (`symjit.verify` and `verify=True`), `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
 `<validation passed>`; an example needing a missing `symbolica`/`matplotlib`/`scipy` is skipped),
@@ -298,7 +299,7 @@ per-host baseline (run by hand, not in the test suite).
    The fragments are written from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs`
    the writer): after changing it run `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
    `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, `points_complex.txt`, the tests' points). Tests:
-   `rust/libm/tests.rs`, `tests/inline_math.rs`, `python/tests/test_inline_math.py`.
+   `rust/libm/tests.rs`, `tests/inline_math.rs`, `python/tests/test_inline_math.py`, `python/tests/test_identities.py`.
 
 ## Things that bite
 

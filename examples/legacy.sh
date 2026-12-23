@@ -25,10 +25,10 @@ function call_complex() {
 }
 
 function call_param() {
-    if python "$SCRIPT_DIR/$1" $2 | grep -q "<validation passed>"; then
-        echo "$1 (real) passed"
+    if python "$SCRIPT_DIR/$1" "${@:2}" | grep -q "<validation passed>"; then
+        echo "$* passed"
     else
-        echo "$1 (real) failed"
+        echo "$* failed"
         return 1
     fi
 }
@@ -49,6 +49,13 @@ call_real "power.py"
 call_complex "power.py"
 call_real "sum.py"
 call_complex "sum.py"
+
+call_real "identities.py"
+call_complex "identities.py"
+call_param "identities.py" --inline_math
+call_param "identities.py" --dtype=complex128 --inline_math
+call_param "identities.py" --dtype=complex128 --no-simd --no-fast_complex
+call_param "identities.py" --dtype=complex128 --inline_math_all
 
 call_real "nquad.py"
 call_real "exponential.py"

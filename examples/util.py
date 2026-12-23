@@ -88,6 +88,13 @@ def process_argv():
         dest="inline_math",
         default=False,
     )
+    parser.add_argument(
+        "--inline_math_all",
+        help="Compute the math functions in every kernel",
+        action=argparse.BooleanOptionalAction,
+        dest="inline_math_all",
+        default=False,
+    )
     parser.add_argument("--dtype", help="data type", default="float64")
     parser.add_argument(
         "--opt_level",

@@ -6,6 +6,7 @@
   with real arguments take the faster real functions. It needs AVX and FMA, or ARM64.
 * `inline_math_all` option added (off by default, mainly for testing): the same in every kernel and the
   bytecode interpreter.
+* New example `examples/identities.py` (in `legacy.sh`): identities between transcendental functions.
 * The functions are stored as MIR (`rust/libm/`), the same for every target.
 * `dag` makes better use of NEON's fused operations.
 * The register verifier checks that a leaf funclet calls nothing.
