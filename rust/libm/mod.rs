@@ -242,7 +242,8 @@ impl Consts {
 /// (`cplx_sin_re`, less than half the work), and a test before the one above:
 ///
 /// ```text
-/// if |re z| < limit and im z = 0 goto @libm_re_<k>     (if all lanes are; else on, whatever the kernel)
+/// if |re z| < limit and im z = 0 goto @libm_re_<k>     (if all lanes are; else on, whatever the kernel;
+///                                                       with `inline_math_all` as the other test)
 /// ...
 /// @libm_re_<k>:   call @libm_cplx_sin_re; goto @libm_out_<k>
 /// ```
@@ -277,7 +278,10 @@ pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
         };
         let frag = fragment(name).unwrap();
         let label = |part: &str| format!("{PREFIX}{part}_{k}");
-        let (inside, real, after) = (label("in"), label("re"), label("out"));
+        // `inline_math_all`: a block of rows with real and complex arguments is left to the scalar kernel,
+        // which takes for each row the function that the other kernels take for it alone: the same bits
+        let real = if config.inline_math_all() { "real" } else { "re" };
+        let (inside, real, after) = (label("in"), label(real), label("out"));
         let (a, b, l) = (Reg::Gen(0), Reg::Gen(1), Reg::Gen(2));
         let bi = |op, dst, s1, s2| Instruction::Bi { op, dst, s1, s2 };
         // dst = |x| < limit, false for a NaN

@@ -63,7 +63,8 @@ class InlineMath(unittest.TestCase):
             np.testing.assert_allclose(np.array(f(X)), [np.sin(X), np.cos(X)], rtol=1e-15)
 
     def test_complex(self):
-        """the SIMD kernel of a complex function; single points still come from the C functions"""
+        """the kernels of a complex function; single points come from the C functions, unless
+        `inline_math_all`"""
         X, Y = inputs()
         Z, W = (X - 2) + 1j * Y, Y / 2 - 0.4j * X
         eqs = [sp.exp(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y), sp.coth(x),
@@ -77,16 +78,24 @@ class InlineMath(unittest.TestCase):
                     f = compile_func([x, y], eqs, dtype="complex128", verify=True, **{math: True}, **kw)
                     np.testing.assert_allclose(np.array(f(Z, W)), want, rtol=1e-12, atol=1e-13)
                     g = compile_func([x, y], eqs, dtype="complex128", **kw)
-                    np.testing.assert_array_equal(np.array(f(Z[0], W[0])), np.array(g(Z[0], W[0])))
+                    one, library = np.array(f(Z[0], W[0])), np.array(g(Z[0], W[0]))
+                    if math == "inline_math":
+                        np.testing.assert_array_equal(one, library)
+                    else:
+                        np.testing.assert_allclose(one, library, rtol=1e-12, atol=1e-13)
 
     def test_complex_logarithm(self):
         X, Y = inputs()
         Z = np.concatenate([X * np.exp(1j * Y), np.exp(1j * Y), -X + 0j])
-        f = compile_func([x], [sp.log(x)], dtype="complex128", inline_math=True, verify=True)
-        got, want = np.array(f(Z)).ravel(), np.log(Z)
-        np.testing.assert_allclose(got.imag, want.imag, rtol=1e-15)
-        # (numpy's own error next to |z| = 1 is of the size of 1e-16)
-        np.testing.assert_allclose(got.real, want.real, rtol=1e-15, atol=3e-16)
+        want = np.log(Z)
+        for math in ("inline_math", "inline_math_all"):
+            with self.subTest(math=math):
+                f = compile_func([x], [sp.log(x)], dtype="complex128", verify=True, **{math: True})
+                points = np.array([f(z) for z in Z[::50]]).ravel()
+                for got, exact in [(np.array(f(Z)).ravel(), want), (points, want[::50])]:
+                    np.testing.assert_allclose(got.imag, exact.imag, rtol=1e-15)
+                    # (numpy's own error next to |z| = 1 is of the size of 1e-16)
+                    np.testing.assert_allclose(got.real, exact.real, rtol=1e-15, atol=3e-16)
 
     @unittest.skipIf(symbolica is None, "needs symbolica")
     def test_symbolica(self):

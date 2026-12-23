@@ -136,7 +136,17 @@ impl Application {
 
             prog.builder.inline_math(&complexified, &mut mirs)?;
 
-            if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
+            // `inline_math_all`: the functions are real MIR, so the scalar kernel is, too
+            let math = if config.fast_complex() && mirs.contains(MirKind::MathShared) {
+                Self::compile_scalar(&config, &mirs, &complexified, &mut prog)?
+            } else {
+                None
+            };
+
+            if math.is_some() {
+                compiled = math;
+                mirs.remove(MirKind::FastComplex);
+            } else if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
                 // registers only a SIMD generator can encode (hand-made MIR): the bytecode
                 // runs the scalar calls
                 compiled = None;
@@ -439,6 +449,12 @@ impl Application {
         Ok(CompiledMir::new(mir, mem, stack))
     }
 
+    /// Whether the scalar kernel of `mir` is the fast-complex one (a complex value per register): not of a
+    /// complexified MIR, which has real operations (`inline_math_all`)
+    fn is_fast_complex(config: &Config, mir: &Mir) -> bool {
+        config.is_complex() && config.fast_complex() && !mir.code.is_complexified
+    }
+
     fn compile_sse(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<AmdSSEGenerator>(
@@ -453,7 +469,7 @@ impl Application {
 
     fn compile_avx(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
-        if prog.config().is_complex() && prog.config().fast_complex() {
+        if Self::is_fast_complex(prog.config(), mir) {
             Self::compile::<AmdComplexGenerator>(
                 mir,
                 prog,
@@ -527,7 +543,7 @@ impl Application {
 
     fn compile_arm(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
-        if prog.config().is_complex() && prog.config().fast_complex() {
+        if Self::is_fast_complex(prog.config(), mir) {
             Self::compile::<ArmComplexGenerator>(
                 mir,
                 prog,

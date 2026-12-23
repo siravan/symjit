@@ -286,12 +286,14 @@ per-host baseline (run by hand, not in the test suite).
    `MathShared` (scalar, fast, interpreter) and `MathWide` (scalar on AArch64/RISC-V). `Shared`, `Wide` and what `save` and `dump` write never
    change. Their added constants are in `Mir::consts` only (`Builder::consts_of`). `sin` and `cos` hold below `limit` (2^30): a test at the
    call sends other arguments to the C function, and mixed SIMD lanes to the scalar kernel (`simd_branch`: all lanes to the C
-   function). Complex programs: the SIMD kernel only, also with `inline_math_all`; the test is on both parts,
+   function). Complex programs: the test is on both parts,
    and before it one for real arguments (`im = 0` in all lanes: front ends such as FastSecDec mark no parameter as real), which
    call `cplx_<name>_re.json`, the real function with a zero of the right sign. That branch, to a label `@libm_re_<k>`, never stops a SIMD
-   kernel when the lanes differ (`libm::any_lanes`, for the generators' `branch_if`). Only with FMA
-   (`Config::may_inline_math`: not `amd-sse`); user functions shadow the library's. With `inline_math_all` every kernel of a real program and the interpreter (whose fused operations are fused, `utils::fma`) have the same
-   bits. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack:
+   kernel when the lanes differ (`libm::any_lanes`, for the generators' `branch_if`); with `inline_math_all` its label is `@libm_real_<k>` and it does, so that each
+   row has the function it has alone. `inline_math_all` compiles the scalar kernel from the complexified MIR, also with `fast_complex`. Only with FMA
+   (`Config::may_inline_math`: not `amd-sse`); user functions shadow the library's. With `inline_math_all` every kernel and the interpreter (whose fused operations are fused, `utils::fma`) have the same
+   bits; in complex programs only the functions do, because the interpreter does not fuse complex products and quotients and NEON fuses
+   them differently. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack:
    a fragment must call nothing, neither a funclet nor (as in any funclet) a C function; the verifier checks it.
    The fragments are written from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs`
    the writer): after changing it run `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,

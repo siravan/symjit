@@ -28,7 +28,8 @@ pub enum MirKind {
     /// funclets (`crate::libm::inline`). This and the next two exist only if the program calls one,
     /// and are not saved.
     MathSimd,
-    /// `inline_math_all`: the same of `Shared`, for the scalar and fast kernels and the interpreter
+    /// `inline_math_all`: the same of `Shared`, for the scalar and fast kernels and the interpreter (in a
+    /// complex application, instead of the fast-complex kernel)
     MathShared,
     /// `inline_math_all`: the same of `Wide`, for the scalar kernel that takes it
     MathWide,

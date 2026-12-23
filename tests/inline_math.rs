@@ -383,7 +383,7 @@ fn user_functions() -> Result<()> {
 }
 
 /// No effect where the functions cannot be inlined: code without fused multiply-adds, programs that
-/// call none; in complex programs, only the SIMD kernel
+/// call none
 #[test]
 fn no_effect() -> Result<()> {
     let has = |app: &Application| {
@@ -397,11 +397,8 @@ fn no_effect() -> Result<()> {
     let mut c = config("native");
     c.set_inline_math_all(true);
     assert_eq!(has(&compile(&c)?), inlines());
-    // a complex program: the SIMD kernel only
     c.set_complex(true);
-    let app = compile(&c)?;
-    assert_eq!(has(&app), inlines() && c.use_simd());
-    assert!(!app.mirs.contains(MirKind::MathShared) && !app.mirs.contains(MirKind::MathWide));
+    assert_eq!(has(&compile(&c)?), inlines());
     #[cfg(target_arch = "x86_64")]
     {
         let mut c = config("amd-sse");
@@ -578,6 +575,80 @@ fn complex_programs() -> Result<()> {
             &got,
             &format!("{name} loaded"),
         );
+    }
+    Ok(())
+}
+
+/// `inline_math_all` in complex programs: the functions have the same bits in the scalar and SIMD kernels
+/// and the interpreter, also for blocks of rows with real and complex arguments, and arguments that go to
+/// the C functions. The products around them do not: the interpreter does not fuse them, and the NEON
+/// kernel fuses the other half; on x86-64 whole programs agree between the kernels.
+#[test]
+fn complex_functions_have_the_same_bits() -> Result<()> {
+    if !inlines() {
+        return Ok(());
+    }
+    let width = 2 * complex_model().1.len();
+    let mut args = complex_rows(195);
+    for row in 64..128 {
+        if row >= 96 || row % 3 > 0 {
+            (args[4 * row + 1], args[4 * row + 3]) = (0.0, -0.0);
+        }
+    }
+    (args[4 * 130], args[4 * 140 + 1], args[4 * 150]) = (800.0, 1e10, f64::NAN);
+    let rows = |mut app: Application, simd: bool| -> Result<Vec<f64>> {
+        let mut outs = vec![0.0; 195 * width];
+        if app.config.is_bytecode() {
+            app.evaluate_matrix(&args, &mut outs, 195);
+        } else if simd {
+            app.prepare_simd();
+            let has = app.config.use_simd() && !cfg!(target_arch = "riscv64");
+            assert_eq!(app.compiled_simd.is_some(), has);
+            app.seal()?.evaluate_matrix(&args, &mut outs, 195);
+        } else {
+            let app = app.seal()?;
+            for (x, y) in args.chunks(4).zip(outs.chunks_mut(width)) {
+                app.evaluate(x, y);
+            }
+        }
+        Ok(outs)
+    };
+    let functions = |outs: &[f64]| -> Vec<f64> {
+        let first = |row: &[f64]| row[..2 * COMPLEX_NAMES.len()].to_vec();
+        outs.chunks(width).flat_map(first).collect()
+    };
+    let mut c = complex_config("bytecode");
+    c.set_inline_math_all(true);
+    let want = functions(&rows(compile_complex(&c)?, false)?);
+    for (name, variant) in VARIANTS {
+        for fast_complex in [false, true] {
+            let mut c = complex_config("native");
+            variant(&mut c);
+            c.set_fast_complex(fast_complex);
+            let library = rows(compile_complex(&c)?, false)?;
+            c.set_inline_math_all(true);
+            let tag = format!("{name} fast_complex={fast_complex}");
+            let app = compile_complex(&c)?;
+            assert!(app.mirs.contains(MirKind::MathShared) && app.compiled.is_some());
+            let got = rows(app, false)?;
+            assert_bits(&functions(&got), &want, &format!("{tag} single"));
+            assert_ne!(got[..width], library[..width], "{tag}");
+            assert_close(&got[..64 * width], &library[..64 * width], &tag);
+            if name != "simd_branch" {
+                // (which computes a mixed block with one function for all lanes)
+                let all = rows(compile_complex(&c)?, true)?;
+                assert_bits(&functions(&all), &want, &format!("{tag} matrix"));
+                assert_close(&all[..64 * width], &got[..64 * width], &tag);
+                if !c.is_arm64() {
+                    assert_bits(&all, &got, &format!("{tag} matrix, all"));
+                }
+            }
+            let mut bytes = Vec::new();
+            compile_complex(&c)?.save(&mut bytes)?;
+            let loaded = Application::load(&mut &bytes[..], &c)?;
+            assert_eq!(loaded.config.fast_complex(), c.fast_complex()); // (RISC-V has none)
+            assert_bits(&rows(loaded, false)?, &got, &format!("{tag} loaded"));
+        }
     }
     Ok(())
 }
@@ -766,15 +837,24 @@ fn symbolica_names() -> Result<()> {
     Ok(())
 }
 
-/// Complex kernels compile and pass the register verifier on the architectures with SIMD kernels
+/// Complex kernels compile and pass the register verifier
 #[cfg(feature = "disasm")]
 #[test]
 fn complex_verified_for_every_architecture() -> Result<()> {
     use symjit::DisassemblerOptions;
-    for ty in ["amd-avx;avx512=true", "arm"] {
+    for ty in ["amd-avx;avx512=true", "arm", "riscv"] {
         for (name, variant) in VARIANTS {
             let mut c = complex_config(ty);
             variant(&mut c);
+            c.set_inline_math_all(true);
+            c.set_fast_complex(true);
+            let mut app = compile_complex(&c).map_err(|e| e.context(format!("{ty} {name}")))?;
+            let listing = app.disassemble("scalar", &DisassemblerOptions::new())?;
+            assert!(listing.contains("libm_cplx_csch_re"), "{ty} {name} scalar");
+            if ty == "riscv" {
+                continue;
+            }
+            c.set_inline_math_all(false);
             c.set_inline_math(true);
             let mut app = compile_complex(&c).map_err(|e| e.context(format!("{ty} {name}")))?;
             let listing = app.disassemble("simd", &DisassemblerOptions::new())?;
