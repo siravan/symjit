@@ -66,6 +66,8 @@ def compile_func(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -113,6 +115,11 @@ def compile_func(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+        kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
+        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+    inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
+        points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed; ignored by the scalar and fast-complex kernels of ARM64 (independent of `opt_level`).
@@ -159,6 +166,8 @@ def compile_func(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -213,6 +222,8 @@ def compile_ode(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -247,6 +258,11 @@ def compile_ode(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+        kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
+        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+    inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
+        points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed; ignored by the scalar and fast-complex kernels of ARM64 (independent of `opt_level`).
@@ -297,6 +313,8 @@ def compile_ode(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -336,6 +354,8 @@ def compile_jac(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -368,6 +388,11 @@ def compile_jac(
             for small straight-line programs; others get the default one. Implies `promote`.
         verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
             and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
+        inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+            kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
+            scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+        inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
+            points). Implies `inline_math`.
         parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
         stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
         ultra (default `False`): pass the first arguments of subroutine calls packed; ignored by the scalar and fast-complex kernels of ARM64 (independent of `opt_level`).
@@ -404,6 +429,8 @@ def compile_jac(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -455,6 +482,8 @@ def compile_json(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
     stable_math: bool=False,
@@ -487,6 +516,8 @@ def compile_json(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             huge=huge,
             parallel_mul=parallel_mul,
             stable_math=stable_math,
@@ -529,6 +560,8 @@ def compile_evaluator(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     direct: bool=False,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -568,6 +601,11 @@ def compile_evaluator(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+        kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
+        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+    inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
+        points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed; ignored by the scalar and fast-complex kernels of ARM64 (independent of `opt_level`).
@@ -622,6 +660,8 @@ def compile_evaluator(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -652,6 +692,8 @@ def compile_evaluator(
             promote=promote,
             dag=dag,
             verify=verify,
+            inline_math=inline_math,
+            inline_math_all=inline_math_all,
             direct=direct,
             huge=huge,
             parallel_mul=parallel_mul,
@@ -695,6 +737,8 @@ def compile_composer(
     promote: bool=False,
     dag: bool=False,
     verify: bool=False,
+    inline_math: bool=False,
+    inline_math_all: bool=False,
     direct: bool=True,
     huge: bool=False,
     parallel_mul: bool=True,
@@ -734,6 +778,11 @@ def compile_composer(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+        kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
+        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+    inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
+        points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
     stable_math (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
     ultra (default `False`): pass the first arguments of subroutine calls packed; ignored by the scalar and fast-complex kernels of ARM64 (independent of `opt_level`).
@@ -787,6 +836,8 @@ def compile_composer(
         promote=promote,
         dag=dag,
         verify=verify,
+        inline_math=inline_math,
+        inline_math_all=inline_math_all,
         direct=direct,
         huge=huge,
         parallel_mul=parallel_mul,

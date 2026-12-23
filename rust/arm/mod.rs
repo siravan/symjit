@@ -4,6 +4,7 @@ mod macros;
 use super::assembler::Assembler;
 use super::code::Func;
 use super::config::Config;
+use super::mir::is_leaf_funclet;
 use super::symbol::Loc;
 use super::utils::{Reg, EXPONENT, POW2I_MAGIC, TWO52, TWO52_1023};
 
@@ -196,9 +197,8 @@ fn allocate_stack(a: &mut Assembler, size: u32, _with_arena: bool) {
 }
 
 fn call_funclet(a: &mut Assembler, label: &str) {
-    // `@complex_root` (and the helpers like it planned for 2.32's inlined math functions) is a leaf
-    // that leaves x(LR2) alone: the caller keeps its link register there instead of on the stack
-    if label == "@complex_root" {
+    // a leaf leaves x(LR2) alone: the caller keeps its link register there instead of on the stack
+    if is_leaf_funclet(label) {
         emit(a, arm! {mov x(LR2), x(LR)});
         a.jump(label, 0, |offset, _| arm! {bl label(offset)});
         emit(a, arm! {mov x(LR), x(LR2)});
@@ -217,9 +217,7 @@ fn call_funclet(a: &mut Assembler, label: &str) {
 }
 
 /// A funclet call from the main body: the prologue saved the link register, and the epilogue
-/// restores it from there. Helpers like `@complex_root` keep `call_funclet`'s x(LR2) handoff
-/// (`@complex_root` is not the only one: 2.32's inlined math functions will add more; list them
-/// here and in `call_funclet`).
+/// restores it from there. `@complex_root` keeps `call_funclet`'s x(LR2) handoff.
 fn call_funclet_from_body(a: &mut Assembler, label: &str) {
     if label == "@complex_root" {
         return call_funclet(a, label);

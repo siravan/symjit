@@ -98,7 +98,7 @@ impl Mir {
         };
 
         // labels are defined once, and not with a name the generators use for their own
-        // (`GENERATOR_LABELS`, the constant pool's)
+        // (`GENERATOR_LABELS`, the constant pool's, the inlined math functions')
         let mut defined: std::collections::HashSet<String> = std::collections::HashSet::new();
         for ins in self.code.iter() {
             if let Instruction::Label { label } = ins {
@@ -110,7 +110,8 @@ impl Mir {
                 // defines it for the real generators, which do not
                 let own = !(config.is_complex() && !self.code.is_complexified)
                     && (label == "@complex_root" || label == "@jump_over_complex_root");
-                if !own && (pool || GENERATOR_LABELS.contains(&label.as_str())) {
+                let math = label.starts_with(crate::libm::PREFIX);
+                if !own && (pool || math || GENERATOR_LABELS.contains(&label.as_str())) {
                     return Err(anyhow!("label {} is reserved", label));
                 }
                 if !defined.insert(label.clone()) {

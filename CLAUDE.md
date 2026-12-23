@@ -110,7 +110,7 @@ directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_
 bit field in `RustyCompiler.__init__` (`engine.py`) that must match the constants at the top of
 `rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit;
 new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved from `.sjb` version 5 and as
-`opt_ext` in the JSON/TOML options: so far `promote` `0x1`, `dag` `0x2`, `avx512` `0x4`, `verify` `0x8`). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
+`opt_ext` in the JSON/TOML options: so far `promote` `0x1`, `dag` `0x2`, `avx512` `0x4`, `verify` `0x8`, `inline_math` `0x10`, `inline_math_all` `0x20`). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
 else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_avx`),
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
@@ -277,14 +277,21 @@ per-host baseline (run by hand, not in the test suite).
    `BinOp::Min`/`Max` are `a < b ? a : b` and `a > b ? a : b` bit for bit everywhere (not ARM's `fmin` or RISC-V's `fmin.d`),
    so they are not commutative. Tests: `tests/select.rs`.
 
-12. **Math library** (`rust/libm/`, for 2.32's inlined functions; no kernel uses it yet): `exp`, `ln`, `log10`, `sin`, `cos`,
-   `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to `Mem(1)`, straight-line, a `Gen` register for
-   each value; compiled in with `include_str!`), which `DagAllocator::fragment` gives a kernel's registers. They are written
-   from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs` the writer): after changing it run
-   `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
-   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, the test's points). The bits are the
-   same in every kernel and the interpreter, whose fused operations are fused (`utils::fma`) since then; `amd-sse` has no FMA and
-   cannot have them. `sin` and `cos` hold below `limit` (2^30).
+12. **Inlined math functions** (`rust/libm/`; options `inline_math`, `opt_ext` `0x10`, and `inline_math_all`, `0x20`; both off by
+   default): `exp`, `ln`, `log10`, `sin`, `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to
+   `Mem(1)`, straight-line, a `Gen` register for each value; compiled in with `include_str!`), which `DagAllocator::fragment` gives a
+   kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`), copies a finished MIR with `call sin` as `call @libm_sin`, a
+   funclet at its end; the copies are MIRs of their own: `MirKind::MathSimd` (the SIMD kernel's; the only one with `inline_math`),
+   `MathShared` (scalar, fast, interpreter) and `MathWide` (scalar on AArch64/RISC-V). `Shared`, `Wide` and what `save` and `dump` write never
+   change. Their added constants are in `Mir::consts` only (`Builder::consts_of`). `sin` and `cos` hold below `limit` (2^30): a test at the
+   call sends other arguments to the C function, and mixed SIMD lanes to the scalar kernel (`simd_branch`: all lanes to the C
+   function). Real programs only, and only with FMA (`Config::may_inline_math`: not `amd-sse`); user functions shadow the
+   library's. With `inline_math_all` every kernel and the interpreter (whose fused operations are fused, `utils::fma`) have the same
+   bits. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack.
+   The fragments are written from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs`
+   the writer): after changing it run `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
+   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, the test's points). Tests:
+   `rust/libm/tests.rs`, `tests/inline_math.rs`, `python/tests/test_inline_math.py`.
 
 ## Things that bite
 

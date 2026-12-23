@@ -279,6 +279,12 @@ impl DagAllocator {
         }
     }
 
+    /// What `fragment`'s code depends on: the registers, as a mask, and `spares_factors`
+    pub fn registers(&self) -> (u32, bool) {
+        let mask = self.pool.iter().fold(0, |m, r| m | (1 << r));
+        (mask, self.spares_factors)
+    }
+
     /// A fragment (straight-line real code, such as an inlined math function) as the body of a
     /// funclet. `code` reads its `args` arguments from `Mem(0..args)` and saves its `results`
     /// to `Mem(args..args + results)`; the funclet has both in `Ret` and `Temp` (at most two each).
@@ -288,7 +294,6 @@ impl DagAllocator {
     ///
     /// The fragments are real and have no calls, so they are taken whatever the program's
     /// configuration (`taken`).
-    #[cfg_attr(not(test), allow(dead_code))] // until the math library uses it (2.32, step 3)
     pub fn fragment(
         &self,
         code: &[Instruction],
@@ -712,7 +717,6 @@ impl<'a> Alloc<'a> {
     }
 
     /// The body of a funclet (`DagAllocator::fragment`), or None if it needs memory
-    #[cfg_attr(not(test), allow(dead_code))]
     fn fragment(
         &mut self,
         outs: &[(Loc, usize)],

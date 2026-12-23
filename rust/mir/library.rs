@@ -10,7 +10,7 @@ use super::Mir;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MirKind {
     /// The MIR every kernel without its own compiles, and the interpreter runs
-    /// (`Application::bytecode` shares it): complexified in a complex application.
+    /// (`Application::bytecode` shares it, or `MathShared`): complexified in a complex application.
     Shared,
     /// A complex application's MIR before complexification: the fast-complex kernels compile it
     /// (without `FastComplex`), and `save` writes it.
@@ -24,15 +24,26 @@ pub enum MirKind {
     /// `promote`, `fast_complex`: the fast-complex scalar kernel's own MIR
     /// (`Config::wants_fast_complex_mir`). Not complexified.
     FastComplex,
+    /// `inline_math`: the SIMD kernel's MIR (a copy of `Wide` or `Shared`) with the math functions as
+    /// funclets (`crate::libm::inline`). This and the next two exist only if the program calls one,
+    /// and are not saved.
+    MathSimd,
+    /// `inline_math_all`: the same of `Shared`, for the scalar and fast kernels and the interpreter
+    MathShared,
+    /// `inline_math_all`: the same of `Wide`, for the scalar kernel that takes it
+    MathWide,
 }
 
 impl MirKind {
-    pub const ALL: [MirKind; 5] = [
+    pub const ALL: [MirKind; 8] = [
         MirKind::Shared,
         MirKind::Original,
         MirKind::Saved,
         MirKind::Wide,
         MirKind::FastComplex,
+        MirKind::MathSimd,
+        MirKind::MathShared,
+        MirKind::MathWide,
     ];
 }
 
