@@ -134,8 +134,8 @@ The library uses no Python API (ctypes, `binding = "NoBinding"`), so one wheel p
 Python ≥ 3.10: `setup.py` overrides `bdist_wheel.get_tag` to tag it `py3-none-<platform>` (everything else
 is in `pyproject.toml`). `.github/workflows/wheels.yml` builds them with cibuildwheel (once, with CPython
 3.12; `[tool.cibuildwheel]` in `pyproject.toml`) for Linux x86-64/aarch64 (manylinux_2_28 image, then
-`auditwheel repair` sets the manylinux tag), Windows AMD64 and macOS arm64/x86_64 (macos-15, macos-15-intel), runs the Python suite
-against the installed wheel on 3.10–3.15 (macOS: 3.12 only, its runners are scarce), and on a published GitHub release uploads wheels and sdist to
+`auditwheel repair` sets the manylinux tag), Windows AMD64 and macOS arm64 (built and tested on our own runner, label `symjit-m4`, without cibuildwheel; no Intel Mac wheels since 2.31.2), runs the Python suite
+against the installed wheel on 3.10–3.15 (macOS: 3.12 only), and on a published GitHub release uploads wheels and sdist to
 PyPI (trusted publishing, environment `pypi`). The tests find the installed package when
 `SYMJIT_PYTHON_PATH` points away from `python/`. Don't rename wheels by hand: the tag inside
 (`*.dist-info/WHEEL`) must match the file name (`python -m wheel tags` refuses otherwise), and a Linux
