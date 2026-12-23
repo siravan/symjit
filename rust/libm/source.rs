@@ -451,6 +451,156 @@ pub fn log10<T: Ops>(x: T) -> T {
     log_special(x, w.add(e.add(y.sub(w).add(p))))
 }
 
+/// ln |x + iy| = ln(x^2 + y^2) / 2: with the larger part a = 2^k m, 1 <= m < 2, the sum of squares divided
+/// by 2^2k, minus 1 (or 2^j), in two parts, with every rounding error, so that it is right also where
+/// |x + iy| is next to 1 and its logarithm next to 0; then as `ln`. For parts below 2^1023 that are not
+/// subnormal, if not both; `k0` is added to k.
+fn ln_abs<T: Ops>(x: T, y: T, k0: T) -> T {
+    let l = |v| x.lit(v);
+    let (ax, ay) = (x.abs(), y.abs());
+    let (a, b) = (ax.max(ay), ax.min(ay));
+    let k = a.getexp();
+    let s = neg(k).pow2i();
+    let (a1, b1) = (a.mul(s), b.mul(s));
+    let (h, g) = (a1.mul(a1), b1.mul(b1));
+    let (he, ge) = (a1.fma(a1, neg(h)), b1.fma(b1, neg(g)));
+    let m = h.add(g); // in [1, 8)
+    let me = h.sub(m).add(g);
+    let p = he.add(ge);
+    let pe = he.sub(p).add(ge);
+    let j = m.getexp().add(l(SQRT_2).lt(m.getmant()).and(l(1.0)));
+    let q = neg(j).pow2i();
+    // f + me + p + pe = f1 + e, the first three divided by 2^j too
+    let f = m.mul(q).sub(l(1.0)); // exact
+    let (me, p) = (me.mul(q), p.mul(q));
+    let u = f.add(me);
+    let f1 = u.add(p);
+    let e = u.sub(f1).add(p).add(f.sub(u).add(me));
+    let e = pe.fma(q, e);
+    let k = k.add(k0).fma(l(2.0), j);
+    let (hfsq, t) = log_kernel(f1);
+    let r = hfsq.sub(k.fma(l(LN2_LO), t.add(e)));
+    let r = k.fma(l(LN2_HI), f1.sub(r)).mul(l(0.5));
+    T::select(a.lt(l(f64::from_bits(1))), l(f64::NEG_INFINITY), r)
+}
+
+/// atan2(y, x), with the signs of zeros, for parts below 2^1023: n pi/4 +- atan(t) with t in
+/// [-0.4143, 0.4143] and fdlibm's polynomial
+#[allow(clippy::excessive_precision)]
+fn atan2<T: Ops>(y: T, x: T) -> T {
+    let l = |v| x.lit(v);
+    let (ax, ay) = (x.abs(), y.abs());
+    let (a, b) = (ax.min(ay), ax.max(ay));
+    let mid = b.mul(l(SQRT_2 - 1.0)).lt(a);
+    let den = T::select(mid, a.add(b), b).max(l(f64::from_bits(1))); // (0 / 0 is 0 here)
+    let t = T::select(mid, a.sub(b), a).div(den);
+    let z = t.mul(t);
+    let p = horner(
+        z,
+        &[
+            1.62858201153657823623e-02,
+            -3.65315727442169155270e-02,
+            4.97687799461593236017e-02,
+            -5.83357013379057348645e-02,
+            6.66107313738753120669e-02,
+            -7.69187620504482999495e-02,
+            9.09088713343650656196e-02,
+            -1.11111104054623557880e-01,
+            1.42857142725034663711e-01,
+            -1.99999999998764832476e-01,
+            3.33333333333329318027e-01,
+        ],
+    );
+    let r = z.mul(p).fnma(t, t);
+    // the other octants: pi/2 - r for ay > ax, then pi - r for a negative x (or -0)
+    let (swap, left) = (ax.lt(ay), signed(l(1.0), x).lt(l(0.0)));
+    let n = mid.and(l(1.0));
+    let n = T::select(swap, l(2.0).sub(n), n);
+    let n = T::select(left, l(4.0).sub(n), n);
+    let r = r.xor(swap.xor(left).and(l(-0.0)));
+    let r = n.fma(l(PIO2[1] / 2.0), r);
+    signed(n.fma(l(PIO2[0] / 2.0), r), y)
+}
+
+pub fn cplx_ln<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    // subnormal numbers times 2^54
+    let sub = x.abs().max(y.abs()).lt(l(f64::MIN_POSITIVE));
+    let up = T::select(sub, l(18014398509481984.0), l(1.0));
+    let (x, y) = (x.mul(up), y.mul(up));
+    let im = atan2(y, x); // first: so fewer registers are in use at once
+    (ln_abs(x, y, sub.and(l(-54.0))), im)
+}
+
+pub fn cplx_log10<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = cplx_ln(x, y);
+    (re.mul(x.lit(LOG10_E)), im.mul(x.lit(LOG10_E)))
+}
+
+/***************** complex functions of real arguments *****************/
+
+// f(x + iy) for y = 0 or -0: the real function, and a zero with the sign that the complex function gives it
+// (that of y f'(x)). At less than half the cost, and with the smaller errors of the real function.
+
+/// `y` with its sign changed if `s` is negative
+fn flip<T: Ops>(y: T, s: T) -> T {
+    y.xor(s.and(s.lit(-0.0)))
+}
+
+pub fn cplx_exp_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (exp(x), y)
+}
+
+pub fn cplx_sin_re<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(x);
+    (s, flip(y, c))
+}
+
+pub fn cplx_cos_re<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(x);
+    (c, neg(flip(y, s)))
+}
+
+pub fn cplx_sinh_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (sinh(x), y)
+}
+
+pub fn cplx_cosh_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (cosh(x), flip(y, x))
+}
+
+pub fn cplx_tanh_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (tanh(x), y)
+}
+
+pub fn cplx_coth_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (coth(x), neg(y))
+}
+
+pub fn cplx_sech_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (sech(x), neg(flip(y, x)))
+}
+
+pub fn cplx_csch_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (csch(x), neg(y))
+}
+
+const PI_LN10: f64 = 1.3643763538418414;
+
+/// `y` for a positive x, +-pi for a negative one (or -0)
+fn arg_re<T: Ops>(x: T, y: T, pi: f64) -> T {
+    let left = signed(x.lit(1.0), x).lt(x.lit(0.0));
+    y.or(left.and(x.lit(pi)))
+}
+
+pub fn cplx_ln_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (ln(x.abs()), arg_re(x, y, std::f64::consts::PI))
+}
+
+pub fn cplx_log10_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (log10(x.abs()), arg_re(x, y, PI_LN10))
+}
+
 /**************************** sin and cos *****************************/
 
 /// Below it (in absolute value) sin and cos are accurate; the kernels call the C functions from

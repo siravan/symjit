@@ -184,7 +184,7 @@ impl Generator for ArmSimdGenerator {
         self.emit(arm! {umov x(2), v(ϕ(cond)).d[1]});
         self.emit(arm! {eor x(0), x(1), x(2)});
 
-        if !self.config.simd_branch() {
+        if !self.config.simd_branch() && !crate::libm::any_lanes(label) {
             // throw an exception if the lanes are not coincidental (x0 == 1)
             let l1 = self.a.create_label();
             self.jump(&l1, 0, |offset, _| arm! {tbz x(0), #0, label(offset)});

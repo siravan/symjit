@@ -52,6 +52,16 @@ COMPLEX = {
 }
 
 
+def ln_parts(x, y):
+    """log |x + iy|, exact also next to |x + iy| = 1, and the angle"""
+    a, b = max(abs(x), abs(y)), min(abs(x), abs(y))
+    return mp.log(a) + mp.log1p((b / a) ** 2) / 2, mp.atan2(y, x)
+
+
+COMPLEX["cplx_ln"] = ln_parts
+COMPLEX["cplx_log10"] = lambda x, y: tuple(v / mp.log(10) for v in ln_parts(x, y))
+
+
 def bits(x):
     return struct.pack(">d", x).hex()
 
@@ -130,9 +140,31 @@ def both(a, b, swap=False):
     return lambda r: (b(r), a(r))[:: 1 if swap else -1]
 
 
+def near_circle(bits):
+    """a point next to |x + iy| = 1, at a distance down to 2^-bits"""
+    def sample(r):
+        t, d = r.uniform(-math.pi, math.pi), log_uniform(-bits, -4)(r)
+        return math.cos(t) * (1 + d), math.sin(t) * (1 + d)
+    return sample
+
+
+WIDE = log_uniform(-1074, 1023)
+LN_RANGES = [
+    ("both < 4", both(uniform(-4, 4), uniform(-4, 4))),
+    ("near |z| = 1", near_circle(54)),
+    ("near 1, i", lambda r: (r.choice([-1.0, 1.0]), log_uniform(-60, -1)(r))[:: r.choice([-1, 1])]),
+    ("all", both(WIDE, WIDE)),
+    ("same size", lambda r: (lambda e: (math.ldexp(r.uniform(-1, 1), e), math.ldexp(r.uniform(-1, 1), e)))(r.randrange(-1060, 1023))),
+    ("tiny", both(log_uniform(-1074, -1000), log_uniform(-1074, -1000))),
+    ("tiny angle", both(uniform(-40, 40), SMALL)),
+]
+
+
 def complex_ranges(name):
     """(label, sample) for (the part of the hyperbolic functions, the angle); sin and cos have them
     the other way around"""
+    if name in ("cplx_ln", "cplx_log10"):
+        return LN_RANGES
     top = 708 if name == "cplx_exp" else 710
     swap = name in ("cplx_sin", "cplx_cos")
     either = lambda a, b: lambda r: r.uniform(a, b) * r.choice([-1, 1])

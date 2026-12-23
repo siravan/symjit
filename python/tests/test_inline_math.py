@@ -11,7 +11,12 @@ import sympy as sp
 sys.path.insert(0, os.environ.get("SYMJIT_PYTHON_PATH",
                                   os.path.join(os.path.dirname(__file__), "..")))
 
-from symjit import compile_func, compile_ode  # noqa: E402
+from symjit import compile_evaluator, compile_func, compile_ode  # noqa: E402
+
+try:
+    import symbolica
+except ImportError:
+    symbolica = None
 
 x, y = sp.symbols("x y")
 EQS = [sp.exp(x), sp.log(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y),
@@ -73,6 +78,43 @@ class InlineMath(unittest.TestCase):
                     np.testing.assert_allclose(np.array(f(Z, W)), want, rtol=1e-12, atol=1e-13)
                     g = compile_func([x, y], eqs, dtype="complex128", **kw)
                     np.testing.assert_array_equal(np.array(f(Z[0], W[0])), np.array(g(Z[0], W[0])))
+
+    def test_complex_logarithm(self):
+        X, Y = inputs()
+        Z = np.concatenate([X * np.exp(1j * Y), np.exp(1j * Y), -X + 0j])
+        f = compile_func([x], [sp.log(x)], dtype="complex128", inline_math=True, verify=True)
+        got, want = np.array(f(Z)).ravel(), np.log(Z)
+        np.testing.assert_allclose(got.imag, want.imag, rtol=1e-15)
+        # (numpy's own error next to |z| = 1 is of the size of 1e-16)
+        np.testing.assert_allclose(got.real, want.real, rtol=1e-15, atol=3e-16)
+
+    @unittest.skipIf(symbolica is None, "needs symbolica")
+    def test_symbolica(self):
+        """functions of a dot product, whose names have a namespace (`symbolica::csch`), in a complex
+        evaluator: of real vectors, of vectors not known to be real, of complex ones"""
+        v = [symbolica.E(f"v{i}") for i in range(6)]
+        dot = v[0] * v[1] + v[2] * v[3] + v[4] * v[5]
+        rng = np.random.default_rng(5)
+        real = rng.uniform(0.1, 1.5, (203, 6)).astype(complex)
+        mixed = real.copy()
+        mixed[::5, 0] += 0.25j
+        functions = {
+            "exp": np.exp, "log": np.log, "sin": np.sin, "cos": np.cos, "tan": np.tan, "sinh": np.sinh,
+            "cosh": np.cosh, "tanh": np.tanh, "coth": lambda z: 1 / np.tanh(z), "sech": lambda z: 1 / np.cosh(z),
+            "csch": lambda z: 1 / np.sinh(z),
+        }
+        for name, f in functions.items():
+            for marked in (False, True):
+                for direct in (False, True):
+                    with self.subTest(name=name, marked=marked, direct=direct):
+                        e = symbolica.E(f"{name}(d)").replace(symbolica.E("d"), dot).evaluator(v, jit_compile=False)
+                        if marked:
+                            e.set_real_params(list(range(6)))
+                        g = compile_evaluator(e, dtype="complex128", inline_math=True, verify=True, direct=direct)
+                        for X in [real] if marked else [real, mixed]:
+                            d = X[:, 0] * X[:, 1] + X[:, 2] * X[:, 3] + X[:, 4] * X[:, 5]
+                            got = np.array(g.evaluate_complex(X)).ravel()
+                            np.testing.assert_allclose(got, f(d), rtol=1e-13)
 
     def test_ode(self):
         t = sp.Symbol("t")

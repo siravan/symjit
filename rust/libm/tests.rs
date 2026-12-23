@@ -38,8 +38,11 @@ macro_rules! complex {
 /// below these the real functions of the parts are finite and accurate (`exp`: and not subnormal)
 const TRIG: f64 = source::TRIG_LIMIT;
 
+/// 2^1023: the sum of two parts below it is finite
+const LARGE: f64 = f64::from_bits(0x7fe0_0000_0000_0000);
+
 /// The complex functions, with the limits of the real and the imaginary part
-const COMPLEX: [C; 9] = complex![
+const COMPLEX: [C; 22] = complex![
     cplx_exp [708.0, TRIG],
     cplx_sin [TRIG, 710.0],
     cplx_cos [TRIG, 710.0],
@@ -48,7 +51,20 @@ const COMPLEX: [C; 9] = complex![
     cplx_tanh [710.0, TRIG],
     cplx_coth [710.0, TRIG],
     cplx_sech [710.0, TRIG],
-    cplx_csch [710.0, TRIG]
+    cplx_csch [710.0, TRIG],
+    cplx_ln [LARGE, LARGE],
+    cplx_log10 [LARGE, LARGE],
+    cplx_exp_re [708.0, TRIG],
+    cplx_sin_re [TRIG, 710.0],
+    cplx_cos_re [TRIG, 710.0],
+    cplx_sinh_re [710.0, TRIG],
+    cplx_cosh_re [710.0, TRIG],
+    cplx_tanh_re [710.0, TRIG],
+    cplx_coth_re [710.0, TRIG],
+    cplx_sech_re [710.0, TRIG],
+    cplx_csch_re [710.0, TRIG],
+    cplx_ln_re [LARGE, LARGE],
+    cplx_log10_re [LARGE, LARGE]
 ];
 
 fn limit(name: &str) -> Option<f64> {
@@ -255,9 +271,9 @@ fn allocated() {
     assert!(fragment("tan").is_none());
 }
 
-/// Arguments of a complex function below its limits: the parts over their whole range, tiny, next to
-/// the poles, on the axes
-fn complex_inputs(limits: [f64; 2]) -> Vec<(f64, f64)> {
+/// Arguments of the complex function `name` below its limits: the parts over their whole range, tiny, next
+/// to the poles, on the axes; real numbers for one of real arguments
+fn complex_inputs(name: &str, limits: [f64; 2]) -> Vec<(f64, f64)> {
     let below = |k: usize| {
         let mut v = inputs(Some(limits[k]));
         v.retain(|x| !x.is_nan());
@@ -273,6 +289,13 @@ fn complex_inputs(limits: [f64; 2]) -> Vec<(f64, f64)> {
         for b in [0.0, -0.0, 1e-170, 0.5, std::f64::consts::FRAC_PI_2, -30.0] {
             z.push((a, b));
             z.push((b, a));
+        }
+    }
+    if name.ends_with(REAL) {
+        for (x, y) in z.iter_mut() {
+            *y = 0f64.copysign(*y);
+            // (a part of the second list may be over the other one's limit)
+            *x = if x.abs() < limits[0] { *x } else { 1.0 };
         }
     }
     z
@@ -295,7 +318,7 @@ fn complex_allocated() {
             assert!(!code
                 .iter()
                 .any(|q| matches!(q, Instruction::Call { .. } | Instruction::Branch { .. })));
-            for (x, y) in complex_inputs(limits) {
+            for (x, y) in complex_inputs(name, limits) {
                 let (got, want) = (interpret(code, &frag.consts, [x, y], 2), f(x, y));
                 assert!(
                     same(got.0, want.0) && same(got.1, want.1),
@@ -303,6 +326,75 @@ fn complex_allocated() {
                 );
             }
         }
+    }
+}
+
+/// The fragments for real arguments: the real function's bits, and the imaginary part (a zero, with its
+/// sign; of a logarithm also +-pi) of the complex function
+#[test]
+fn real_arguments() {
+    for (name, f, _, limits) in COMPLEX.iter().filter(|c| c.0.ends_with(REAL)) {
+        let op = name.trim_end_matches(REAL);
+        let complex = COMPLEX.iter().find(|c| c.0 == op).unwrap();
+        assert_eq!(complex.3, *limits);
+        let real = FUNCTIONS
+            .iter()
+            .find(|c| format!("cplx_{}", c.0) == op)
+            .unwrap()
+            .1;
+        for (x, y) in complex_inputs(name, *limits) {
+            let (re, im) = f(x, y);
+            let log = matches!(op, "cplx_ln" | "cplx_log10");
+            let want = real(if log { x.abs() } else { x });
+            assert!(same(re, want), "{name}({x:e}): {re:e}, not {want:e}");
+            let want = (complex.1)(x, y);
+            assert!(
+                (re - want.0).abs() <= 1e-14 * want.0.abs()
+                    || same(re, want.0)
+                    || !want.0.is_finite(),
+                "{name}({x:e}, {y:e}): {re:e}, not {want:?}"
+            );
+            // (a pole: the complex functions divide by zero, or by the square of a tiny number)
+            if want.1.is_finite() {
+                let near = (im - want.1).abs() <= 1e-15 * want.1.abs();
+                assert!(
+                    near && im.is_sign_negative() == want.1.is_sign_negative(),
+                    "{name}({x:e}, {y:e}): {im:e} i, not {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Zeros, the branch cut and the ends of the range of the complex logarithm
+#[test]
+fn complex_logarithm() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_2, PI};
+    let inf = f64::INFINITY;
+    let tiny = 5e-324;
+    for (x, y, re, im) in [
+        (0.0, 0.0, -inf, 0.0),
+        (0.0, -0.0, -inf, -0.0),
+        (-0.0, 0.0, -inf, PI),
+        (-0.0, -0.0, -inf, -PI),
+        (1.0, 0.0, 0.0, 0.0),
+        (-1.0, 0.0, 0.0, PI),
+        (-1.0, -0.0, 0.0, -PI),
+        (0.0, 2.0, LN_2, FRAC_PI_2),
+        (0.0, -2.0, LN_2, -FRAC_PI_2),
+        (1.0, 1.0, LN_2 / 2.0, FRAC_PI_4),
+        (-1.0, 1.0, LN_2 / 2.0, 3.0 * FRAC_PI_4),
+        (tiny, 0.0, -744.4400719213812, 0.0),
+        (0.0, tiny, -744.4400719213812, FRAC_PI_2),
+        (1.0, 1e-160, 5e-321, 1e-160),
+        (2f64.powi(1022), tiny, 1022.0 * LN_2, 0.0),
+    ] {
+        let got = source::cplx_ln(x, y);
+        let near = |a: f64, b: f64| same(a, b) || (a - b).abs() <= 2.0 * f64::EPSILON * b.abs();
+        assert!(
+            near(got.0, re) && near(got.1, im) && got.1.is_sign_negative() == im.is_sign_negative(),
+            "ln({x:e}, {y:e}): {got:?}"
+        );
     }
 }
 
@@ -323,10 +415,20 @@ fn complex_kernels() {
         "cplx_coth" => z.coth(),
         "cplx_sech" => z.sech(),
         "cplx_csch" => z.csch(),
+        "cplx_ln" => z.ln(),
+        "cplx_log10" => z.log10(),
         _ => unreachable!(),
     };
     for (name, f, _, limits) in COMPLEX {
-        let mut z = complex_inputs(limits);
+        // The kernel takes a block of real arguments to the other fragment: those of `cplx_<name>_re` are
+        // all real, and of the others' only some
+        let op = name.trim_end_matches(REAL);
+        let f_re = COMPLEX
+            .iter()
+            .find(|c| c.0 == format!("{op}{REAL}"))
+            .unwrap()
+            .1;
+        let mut z = complex_inputs(name, limits);
         z.truncate(z.len() / 8 * 8); // whole blocks: the scalar kernel calls the C functions
         let args: Vec<f64> = z.iter().flat_map(|(x, y)| [*x, *y]).collect();
         for (opt, simd512, compress) in [
@@ -344,7 +446,7 @@ fn complex_kernels() {
             #[cfg(feature = "disasm")]
             c.set_verify(true);
             let mut app = super::super::compiler::Compiler::with_config(c)
-                .compile_params(&[], &[call(name, Expr::var("z"))], &[Expr::var("z")])
+                .compile_params(&[], &[call(op, Expr::var("z"))], &[Expr::var("z")])
                 .unwrap();
             assert!(app.mirs.contains(MirKind::MathSimd));
             app.prepare_simd();
@@ -354,9 +456,11 @@ fn complex_kernels() {
                 .unwrap()
                 .evaluate_matrix(&args, &mut got, z.len());
             for ((x, y), got) in z.iter().zip(got.chunks(2)) {
+                let is = |want: (f64, f64)| same(got[0], want.0) && same(got[1], want.1);
                 let want = f(*x, *y);
+                // (a real number: with `f_re` if the whole block is real)
                 assert!(
-                    same(got[0], want.0) && same(got[1], want.1),
+                    is(want) || (*y == 0.0 && is(f_re(*x, *y))),
                     "{name}({x:e}, {y:e}) opt{opt} simd512={simd512}: {got:?}, not {want:?}"
                 );
             }
@@ -659,7 +763,8 @@ fn complex_accuracy() {
             }
         }
     }
-    for (name, _, _, _) in COMPLEX {
+    // (those of real arguments: `real_arguments`)
+    for (name, _, _, _) in COMPLEX.iter().filter(|c| !c.0.ends_with(REAL)) {
         let (error, x, y, count) = worst[name];
         println!("{name:9} {error:.3} ulp at ({x:e}, {y:e}) ({count} points)");
         assert!(error <= bound(name), "{name}({x:e}, {y:e}): {error} ulp");
@@ -676,6 +781,7 @@ fn bound(name: &str) -> f64 {
         "cplx_exp" => 2.5,
         "cplx_sin" | "cplx_cos" | "cplx_sinh" | "cplx_cosh" => 3.0,
         "cplx_tanh" | "cplx_coth" | "cplx_sech" | "cplx_csch" => 6.0,
+        "cplx_ln" | "cplx_log10" => 3.0,
         _ => unreachable!(),
     }
 }

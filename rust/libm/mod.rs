@@ -62,7 +62,20 @@ files![
     "cplx_tanh",
     "cplx_coth",
     "cplx_sech",
-    "cplx_csch"
+    "cplx_csch",
+    "cplx_ln",
+    "cplx_log10",
+    "cplx_exp_re",
+    "cplx_sin_re",
+    "cplx_cos_re",
+    "cplx_sinh_re",
+    "cplx_cosh_re",
+    "cplx_tanh_re",
+    "cplx_coth_re",
+    "cplx_sech_re",
+    "cplx_csch_re",
+    "cplx_ln_re",
+    "cplx_log10_re"
 ];
 
 /// a fragment as its file has it
@@ -133,17 +146,37 @@ pub const PREFIX: &str = "@libm_";
 /// The library's function that a call of `op` is, if any: not a function of the user's (`Defuns`),
 /// which shadows the built-in one. In a real program `log` is the decimal logarithm (as in
 /// `VirtualTable`): the front ends where it is the natural one call `ln`. In a complex program every
-/// function is the complex one, as for `Mir::find_op`.
+/// function is the complex one, as for `Mir::find_op`, and `log` the natural logarithm.
 fn library_name(config: &Config, op: &str) -> Option<&'static str> {
     if config.user_func(op).is_some() {
         return None;
     }
     let name = match op {
+        "log" if config.is_complex() => "cplx_ln",
         _ if config.is_complex() => &format!("cplx_{op}"),
         "log" => "log10",
         op => op,
     };
-    FILES.iter().find(|(n, _)| *n == name).map(|(n, _)| *n)
+    let known = |n: &&str| *n == name && !n.ends_with(REAL);
+    FILES.iter().map(|(n, _)| *n).find(known)
+}
+
+/// The suffix of a complex function's fragment for real arguments (an imaginary part of 0 or -0), with
+/// the limits of the function's own fragment
+const REAL: &str = "_re";
+
+/// The fragment of the complex function `name` for real arguments
+fn real_fragment(name: &str) -> &'static str {
+    let is = |n: &&str| n.strip_suffix(REAL) == Some(name);
+    let names = FILES.iter().map(|(n, _)| *n);
+    names.into_iter().find(is).expect("every complex function has one")
+}
+
+/// Whether a SIMD kernel takes the conditional branch to `label` if all lanes have the condition and
+/// otherwise goes on, also without `simd_branch` (with which it does so for every label): it
+/// chooses between two ways to compute the same value
+pub fn any_lanes(label: &str) -> bool {
+    label.strip_prefix(PREFIX).is_some_and(|l| l.starts_with("re_"))
 }
 
 /// The function's body (`Fragment::body`) with the registers of `pool`, kept for the next kernel
@@ -203,6 +236,16 @@ impl Consts {
 ///
 /// A SIMD kernel whose lanes differ there leaves these rows to the scalar kernel, or with
 /// `simd_branch` calls the C function for all of them.
+///
+/// The arguments of a complex program are often real numbers, which symjit cannot know (parameters that
+/// nobody marked, values from memory). So a complex function has a second funclet for them
+/// (`cplx_sin_re`, less than half the work), and a test before the one above:
+///
+/// ```text
+/// if |re z| < limit and im z = 0 goto @libm_re_<k>     (if all lanes are; else on, whatever the kernel)
+/// ...
+/// @libm_re_<k>:   call @libm_cplx_sin_re; goto @libm_out_<k>
+/// ```
 pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
     let named = |q: &Instruction| match q {
         Instruction::Call { label, num_args: 1 } => {
@@ -228,43 +271,66 @@ pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
             out.code.push(&q);
             continue;
         };
-        let inlined = Instruction::Call {
+        let inlined = |name: &str| Instruction::Call {
             label: format!("{PREFIX}{name}"),
             num_args: 0,
         };
-        let limits = fragment(name).unwrap().limits;
-        if limits[0].is_some() {
-            let (inside, after) = (format!("{PREFIX}in_{k}"), format!("{PREFIX}out_{k}"));
-            let (a, b, l) = (Reg::Gen(0), Reg::Gen(1), Reg::Gen(2));
-            let bi = |op, dst, s1, s2| Instruction::Bi { op, dst, s1, s2 };
-            for ((x, limit), dst) in [Reg::Ret, Reg::Temp].into_iter().zip(limits).zip([a, b]) {
-                let Some(limit) = limit else { continue };
-                out.code.push(&Instruction::Uni {
+        let frag = fragment(name).unwrap();
+        let label = |part: &str| format!("{PREFIX}{part}_{k}");
+        let (inside, real, after) = (label("in"), label("re"), label("out"));
+        let (a, b, l) = (Reg::Gen(0), Reg::Gen(1), Reg::Gen(2));
+        let bi = |op, dst, s1, s2| Instruction::Bi { op, dst, s1, s2 };
+        // dst = |x| < limit, false for a NaN
+        let below = |consts: &mut Consts, dst, x, limit| {
+            let idx = consts.index(limit);
+            [
+                Instruction::Uni {
                     op: UniOp::Abs,
                     dst,
                     s1: x,
-                });
-                out.code.push(&Instruction::LoadConst {
-                    dst: l,
-                    idx: consts.index(limit),
-                });
-                // false for a NaN
-                out.code.push(&bi(BinOp::LittleThan, dst, dst, l));
+                },
+                Instruction::LoadConst { dst: l, idx },
+                bi(BinOp::LittleThan, dst, dst, l),
+            ]
+        };
+        let mut used = vec![name];
+        match frag.limits {
+            [None, _] => out.code.push(&inlined(name)),
+            [Some(limit), limit_im] => {
+                for q in below(&mut consts, a, Reg::Ret, limit) {
+                    out.code.push(&q);
+                }
+                if let Some(limit_im) = limit_im {
+                    let of_real = real_fragment(name);
+                    let idx = consts.index(0.0);
+                    out.code.push(&Instruction::LoadConst { dst: l, idx });
+                    out.code.push(&bi(BinOp::Equal, b, Reg::Temp, l));
+                    out.code.push(&bi(BinOp::And, b, a, b));
+                    out.branch_if(b, &real, true);
+                    for q in below(&mut consts, b, Reg::Temp, limit_im) {
+                        out.code.push(&q);
+                    }
+                    out.code.push(&bi(BinOp::And, a, a, b));
+                    out.branch_if(a, &inside, true);
+                    out.code.push(&q);
+                    out.branch(&after);
+                    out.set_label(&real);
+                    out.code.push(&inlined(of_real));
+                    used.push(of_real);
+                } else {
+                    out.branch_if(a, &inside, true);
+                    out.code.push(&q);
+                }
+                out.branch(&after);
+                out.set_label(&inside);
+                out.code.push(&inlined(name));
+                out.set_label(&after);
             }
-            if limits[1].is_some() {
-                out.code.push(&bi(BinOp::And, a, a, b));
-            }
-            out.branch_if(a, &inside, true);
-            out.code.push(&q);
-            out.branch(&after);
-            out.set_label(&inside);
-            out.code.push(&inlined);
-            out.set_label(&after);
-        } else {
-            out.code.push(&inlined);
         }
-        if !names.contains(&name) {
-            names.push(name);
+        for name in used {
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
     }
 

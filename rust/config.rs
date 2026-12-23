@@ -1247,9 +1247,9 @@ impl Config {
     /// `inline_math`: the SIMD kernel computes `exp`, `ln`, `log10`, `sin`, `cos` and the hyperbolic
     /// functions itself (`crate::libm`), on all lanes at once, instead of calling the C library once
     /// per lane. The other kernels call the C functions, whose results can differ by a few units in the
-    /// last place. In complex programs too (`exp`, `sin`, `cos` and the hyperbolic functions). With
-    /// fused multiply-adds only (not `amd-sse`); elsewhere the option has no effect. The MIR saved does
-    /// not change.
+    /// last place. In complex programs too, where real arguments take the real functions. With fused
+    /// multiply-adds only (not `amd-sse`); elsewhere the option has no effect. The MIR saved does not
+    /// change.
     pub fn inline_math(&self) -> bool {
         self.test_ext(INLINE_MATH | INLINE_MATH_ALL) && self.may_inline_math()
     }

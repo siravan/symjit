@@ -478,17 +478,17 @@ fn f32_kernels() -> Result<()> {
     Ok(())
 }
 
-const COMPLEX_NAMES: [&str; 9] = [
-    "exp", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch",
+const COMPLEX_NAMES: [&str; 11] = [
+    "exp", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch", "ln", "log10",
 ];
 
-/// Of two complex arguments: every function (`ln`, which is not inlined, too), nested calls, values that
-/// live across many calls, repeated shapes
+/// Of two complex arguments: every function, nested calls, values that live across many calls, repeated
+/// shapes
 fn complex_model() -> (Vec<Expr>, Vec<Expr>) {
     let (x, y) = (var("x"), var("y"));
     let mut outs: Vec<Expr> = COMPLEX_NAMES.iter().map(|n| call(n, &x)).collect();
     let xy = &(&x * &y) + &Expr::from(0.25);
-    let mut sum = &xy.clone() + &x.ln();
+    let mut sum = xy.clone();
     for (i, n) in COMPLEX_NAMES.iter().enumerate() {
         let arg = &(&y * &Expr::from(0.5 + 0.1 * i as f64)) + &x;
         sum = &(&sum + &(&call(n, &arg) * &xy)) - &x;
@@ -590,6 +590,7 @@ fn complex_arguments_out_of_range() -> Result<()> {
         return Ok(());
     }
     let special = [
+        1e308,
         709.0,
         -709.0,
         710.5,
@@ -648,6 +649,123 @@ fn complex_arguments_out_of_range() -> Result<()> {
     Ok(())
 }
 
+/// The functions of a dot product of real vectors in a complex program, `x`, `y`, `z` and `w` being
+/// parameters that nobody says are real
+fn dot_products() -> (Vec<Expr>, Vec<Expr>) {
+    let v: Vec<Expr> = ["x", "y", "z", "w"].iter().map(|n| var(n)).collect();
+    let dot = &(&v[0] * &v[1]) + &(&v[2] * &v[3]);
+    let outs = COMPLEX_NAMES.iter().map(|n| call(n, &dot)).collect();
+    (v, outs)
+}
+
+/// Real arguments (an imaginary part of 0 or -0 in every lane) take the functions of real arguments: the
+/// bits of a real program's, with a zero (or, for a negative logarithm, +-pi) as the imaginary part;
+/// a block of rows with one complex argument takes the complex functions, not the scalar kernel
+#[test]
+fn real_arguments_of_complex_programs() -> Result<()> {
+    if !inlines() || !complex_config("native").use_simd() || cfg!(target_arch = "riscv64") {
+        return Ok(());
+    }
+    let (vars, outs) = dot_products();
+    let (n, m) = (64, outs.len()); // whole blocks
+    let xs: Vec<f64> = (0..4 * n)
+        .map(|i| 1.9 * (i as f64 * 0.7391).sin())
+        .collect();
+    for (name, variant) in VARIANTS {
+        let run = |c: &Config, xs: &[f64], width: usize| -> Result<Vec<f64>> {
+            let mut app = Compiler::with_config(c.clone()).compile_params(&[], &outs, &vars)?;
+            app.prepare_simd();
+            assert!(app.compiled_simd.is_some());
+            let mut ys = vec![0.0; n * m * width];
+            app.seal()?.evaluate_matrix(xs, &mut ys, n);
+            Ok(ys)
+        };
+        let mut c = config("native");
+        c.set_fastmath(false);
+        variant(&mut c);
+        c.set_inline_math(true);
+        let real = run(&c, &xs, 1)?;
+        c.set_complex(true);
+        let mut z: Vec<f64> = xs.iter().flat_map(|x| [*x, 0.0]).collect();
+        let got = run(&c, &z, 2)?;
+        c.set_inline_math(false);
+        let library = run(&c, &z, 2)?;
+        for (i, r) in real.iter().enumerate() {
+            let (f, g, l) = (
+                COMPLEX_NAMES[i % m],
+                &got[2 * i..][..2],
+                &library[2 * i..][..2],
+            );
+            if matches!(f, "ln" | "log10") && r.is_nan() {
+                assert!(
+                    g[1].abs() > 1.0 && (g[1] - l[1]).abs() < 1e-15,
+                    "{name} {f}: {g:?}"
+                );
+            } else {
+                assert_eq!(g[0].to_bits(), r.to_bits(), "{name} {f}, value {i}");
+                assert_eq!(g[1], 0.0, "{name} {f}");
+                assert_eq!(
+                    g[1].is_sign_negative(),
+                    l[1].is_sign_negative(),
+                    "{name} {f}"
+                );
+            }
+            assert!(
+                (g[0] - l[0]).abs() <= 1e-13 * l[0].abs(),
+                "{name} {f}: {g:?} {l:?}"
+            );
+        }
+        // every eighth row complex: none of the blocks real, and none left to the scalar kernel
+        for row in (0..n).step_by(2) {
+            z[8 * row + 1] = 0.3;
+        }
+        let library = run(&c, &z, 2)?;
+        c.set_inline_math(true);
+        let got = run(&c, &z, 2)?;
+        assert_close(&got, &library, &format!("{name} mixed"));
+        let differ = (0..n).filter(|r| got[2 * m * r..][..2 * m] != library[2 * m * r..][..2 * m]);
+        assert!(differ.count() > n / 2, "{name}: the scalar kernel's rows");
+    }
+    Ok(())
+}
+
+/// The names of Symbolica's functions in its Python interface have a namespace; one of another namespace is
+/// not a built-in function
+#[test]
+fn symbolica_names() -> Result<()> {
+    let model = |f: &str| {
+        format!(
+            "([('mul', ('temp', 0), [('param', 0), ('param', 1)], 0), \
+             ('fun', ('out', 0), {f}, [], [('temp', 0)], False)], 1, [])"
+        )
+    };
+    for complex in [false, true] {
+        let mut c = config("native");
+        c.set_complex(complex);
+        for name in ["exp", "symbolica::exp", "symbolica::csch", "symbolica::tan"] {
+            let app = Compiler::with_config(c.clone())
+                .translate(model(name), 2)?
+                .seal()?;
+            let x = 0.75 * 0.5f64;
+            let want = match name {
+                "symbolica::csch" => 1.0 / x.sinh(),
+                "symbolica::tan" => x.tan(),
+                _ => x.exp(),
+            };
+            let mut y = [0.0; 2];
+            if complex {
+                app.evaluate(&[0.75, 0.0, 0.5, 0.0], &mut y);
+            } else {
+                app.evaluate(&[0.75, 0.5], &mut y[..1]);
+            }
+            assert!((y[0] - want).abs() < 1e-14 && y[1] == 0.0, "{name}: {y:?}");
+        }
+        let other = Compiler::with_config(c.clone()).translate(model("python::csch"), 2);
+        assert!(other.is_err());
+    }
+    Ok(())
+}
+
 /// Complex kernels compile and pass the register verifier on the architectures with SIMD kernels
 #[cfg(feature = "disasm")]
 #[test]
@@ -660,7 +778,14 @@ fn complex_verified_for_every_architecture() -> Result<()> {
             c.set_inline_math(true);
             let mut app = compile_complex(&c).map_err(|e| e.context(format!("{ty} {name}")))?;
             let listing = app.disassemble("simd", &DisassemblerOptions::new())?;
-            assert!(listing.contains("libm_cplx_exp"), "{ty} {name}\n{listing}");
+            for f in [
+                "libm_cplx_exp",
+                "libm_cplx_exp_re",
+                "libm_cplx_ln",
+                "libm_cplx_csch_re",
+            ] {
+                assert!(listing.contains(f), "{ty} {name}: {f}\n{listing}");
+            }
             assert!(!listing.contains(".byte"), "{ty} {name}");
         }
     }
