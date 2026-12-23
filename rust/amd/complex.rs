@@ -98,9 +98,23 @@ impl AmdComplexGenerator {
             self.amd.call_indirect(&format!("_func_{}_", op));
         }
 
-        self.load_stack(Reg::Ret, 4);
+        if self.config.is_kernel_func(op) {
+            // a kernel stores its result whole
+            self.load_stack(Reg::Ret, 4);
+        } else {
+            self.load_result();
+        }
 
         Ok(())
+    }
+
+    /// Loads the complex result a function (not a kernel) left in `Stack[4]`. The callee stores the
+    /// parts one by one, and a 16-byte load would wait for both stores to leave the store buffer: two
+    /// 8-byte loads. xmm1 is free after a call.
+    fn load_result(&mut self) {
+        self.amd.vmovsd_xmm_mem(0, STACK, 4 * REG_SIZE as i32);
+        self.amd.vmovsd_xmm_mem(1, STACK, 5 * REG_SIZE as i32);
+        self.amd.vunpckldd(0, 0, 1);
     }
 
     fn predefined_consts(&mut self) {
@@ -886,11 +900,7 @@ impl Generator for AmdComplexGenerator {
 
         self.amd.call_indirect(&label);
 
-        // two 8-byte loads: the callee stored the parts one by one, and a 16-byte load would wait
-        // for both stores to leave the store buffer
-        self.amd.vmovsd_xmm_mem(0, STACK, 32);
-        self.amd.vmovsd_xmm_mem(1, STACK, 40);
-        self.amd.vunpckldd(0, 0, 1);
+        self.load_result();
 
         Ok(())
     }
