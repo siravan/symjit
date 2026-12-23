@@ -189,7 +189,7 @@ fn real_kernels() -> Result<()> {
             let app = loaded(&replaced(&model, op, 2, None)?, &c, &tag)?;
 
             // op(x) is the reference's; op(x * x) + x * x is rounded once or twice (with
-            // `fastmath`, a fused multiply-add, which the interpreter rounds twice)
+            // `fastmath`, a fused multiply-add)
             let check = |what: &str, i: usize, got: [f64; 2]| {
                 let x = xs[i];
                 let xx = x * x;

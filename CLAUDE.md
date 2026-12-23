@@ -277,6 +277,15 @@ per-host baseline (run by hand, not in the test suite).
    `BinOp::Min`/`Max` are `a < b ? a : b` and `a > b ? a : b` bit for bit everywhere (not ARM's `fmin` or RISC-V's `fmin.d`),
    so they are not commutative. Tests: `tests/select.rs`.
 
+12. **Math library** (`rust/libm/`, for 2.32's inlined functions; no kernel uses it yet): `exp`, `ln`, `log10`, `sin`, `cos`,
+   `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to `Mem(1)`, straight-line, a `Gen` register for
+   each value; compiled in with `include_str!`), which `DagAllocator::fragment` gives a kernel's registers. They are written
+   from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs` the writer): after changing it run
+   `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
+   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, the test's points). The bits are the
+   same in every kernel and the interpreter, whose fused operations are fused (`utils::fma`) since then; `amd-sse` has no FMA and
+   cannot have them. `sin` and `cos` hold below `limit` (2^30).
+
 ## Things that bite
 
 - **Comparisons with a NaN**: on x86-64 `gt` and `geq` are true (`vcmpnle`, `vcmpnlt`), elsewhere false; `lt` and `leq`

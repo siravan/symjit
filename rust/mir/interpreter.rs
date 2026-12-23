@@ -10,7 +10,7 @@ use super::{ArithOp, BinOp, FusedOp, Instruction, Mir, UniOp};
 use super::super::code::Func;
 use super::super::config::SPILL_AREA;
 use super::super::symbol::Loc;
-use super::super::utils::{bool_to_f64, getexp, getmant, pow2i, Reg};
+use super::super::utils::{bool_to_f64, fma, getexp, getmant, pow2i, Reg};
 
 /// how deep recursive calls (`@self`, a function of `Defuns::add_self`) may nest in the
 /// interpreter: a deeper call is an error (native kernels have no check). About 600 bytes of
@@ -129,10 +129,10 @@ impl Mir {
         let c = Self::get(regs, c);
 
         let val = match op {
-            FusedOp::MulAdd => a * b + c,
-            FusedOp::MulSub => a * b - c,
-            FusedOp::NegMulAdd => -a * b + c,
-            FusedOp::NegMulSub => -a * b - c,
+            FusedOp::MulAdd => fma(a, b, c),
+            FusedOp::MulSub => fma(a, b, -c),
+            FusedOp::NegMulAdd => fma(-a, b, c),
+            FusedOp::NegMulSub => fma(-a, b, -c),
         };
 
         Self::set(regs, dst, val);

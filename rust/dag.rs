@@ -233,7 +233,7 @@ const FUSED: [FusedOp; 4] = [
     FusedOp::NegMulSub,
 ];
 
-fn arith(op: ArithOp) -> BinOp {
+pub fn arith(op: ArithOp) -> BinOp {
     match op {
         ArithOp::Plus => BinOp::Plus,
         ArithOp::Minus => BinOp::Minus,
@@ -537,13 +537,13 @@ fn uses(nodes: &[Node], sched: &[usize], roots: &[usize], at_once: &[bool]) -> V
     uses
 }
 
-/// A register's name: `Gen` below 64, and `Ret`, `Temp` (the scratch registers, only names in code
-/// without calls)
+/// A register's name: `Gen` below 254 (a fragment of the math library has a register for each
+/// value), and `Ret`, `Temp` (the scratch registers, only names in code without calls)
 fn gen_of(r: &Reg) -> Option<u8> {
     match r {
-        Reg::Gen(r) if *r < 64 => Some(*r),
-        Reg::Ret => Some(64),
-        Reg::Temp => Some(65),
+        Reg::Gen(r) if *r < 254 => Some(*r),
+        Reg::Ret => Some(254),
+        Reg::Temp => Some(255),
         _ => None,
     }
 }
