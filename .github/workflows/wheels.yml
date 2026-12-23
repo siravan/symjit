@@ -43,10 +43,9 @@ jobs:
           - { name: linux-x86_64,  os: ubuntu-24.04,     archs: x86_64 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm, archs: aarch64 }
           - { name: windows-amd64, os: windows-2022,     archs: AMD64 }
-          - { name: macos-x86_64,  os: macos-15-intel,   archs: x86_64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable   # macOS and Windows; Linux installs Rust in the image
+      - uses: dtolnay/rust-toolchain@stable   # Windows; Linux installs Rust in the image
       - uses: pypa/cibuildwheel@v3.2.1
         env:
           CIBW_ARCHS: ${{ matrix.archs }}
@@ -118,8 +117,7 @@ jobs:
 
   # the one wheel per platform, installed from wheelhouse only (no sdist fallback), on every Python
   # it claims to serve, with the whole Python suite (cibuildwheel only checks that the wheel runs).
-  # macOS runners are scarce (jobs are cancelled after waiting 15 minutes for one): one Python there
-  # (arm64: test-macos-arm64)
+  # macOS arm64: test-macos-arm64. No wheel for Intel Macs since 2.31.2 (pip builds the sdist there)
   python-versions:
     needs: wheels
     name: test ${{ matrix.target.name }} python ${{ matrix.python }}
@@ -132,8 +130,6 @@ jobs:
           - { name: linux-x86_64,  os: ubuntu-24.04 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
           - { name: windows-amd64, os: windows-2022 }
-        include:
-          - { python: "3.12", target: { name: macos-x86_64, os: macos-15-intel } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

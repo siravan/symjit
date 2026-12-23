@@ -6,6 +6,7 @@
 * `min` and `max` are MIR instructions with one rule on every target: `min(a, b) = a < b ? a : b`.
 * `.sjb` version is bumped to 6 and JSON format to 3.
 * Fixed: `andnot` had its operands swapped in the aarch64 generators (no front end uses it).
+* No more wheels for Intel Macs (macOS x86-64): `pip` builds symjit from source there, which needs Rust.
 
 # Version 2.31.1
 
