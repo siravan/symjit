@@ -9,6 +9,8 @@
 * The functions are stored as MIR (`rust/libm/`), the same for every target.
 * `dag` makes better use of NEON's fused operations.
 * The register verifier checks that a leaf funclet calls nothing.
+* x86-64: calls of complex functions from the `fast_complex` scalar kernel no longer stall when reading
+  the result (about 1.5 times as fast in programs with many calls).
 * Fixed: Symbolica 3's function names with a namespace (`symbolica::csch`) are accepted from its Python
   interface.
 

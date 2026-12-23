@@ -886,7 +886,11 @@ impl Generator for AmdComplexGenerator {
 
         self.amd.call_indirect(&label);
 
-        self.load_stack(Reg::Ret, 4);
+        // two 8-byte loads: the callee stored the parts one by one, and a 16-byte load would wait
+        // for both stores to leave the store buffer
+        self.amd.vmovsd_xmm_mem(0, STACK, 32);
+        self.amd.vmovsd_xmm_mem(1, STACK, 40);
+        self.amd.vunpckldd(0, 0, 1);
 
         Ok(())
     }
