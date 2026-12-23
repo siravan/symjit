@@ -352,3 +352,110 @@ fn a_clobbered_live_register_is_an_error() {
         );
     }
 }
+
+/// The first two instructions of an inlined math function (a leaf) replaced by a call of another, as
+/// a leaf (the return address in x15 or t6) or without saving the return address: the first funclet
+/// would return into itself.
+#[test]
+fn a_call_in_a_leaf_funclet_is_an_error() {
+    for ty in ["arm", "riscv"] {
+        let mut config = config_for(ty, false);
+        config.set_inline_math_all(true);
+        let mut t = Translator::new(config);
+        t.set_num_params(1);
+        let p0 = Slot::Param(0);
+        t.append_fun(&Slot::Out(0), "exp", &[p0], false).unwrap();
+        t.append_fun(&Slot::Out(1), "tanh", &[p0], false).unwrap();
+        let mut app = t.compile().unwrap();
+        let clean = app.verify("scalar").unwrap();
+        assert!(!clean.has_errors(), "{ty}:\n{clean}");
+        let labels = app.compiled.as_ref().unwrap().labels();
+        let at = |name: &str| labels.iter().find(|(_, l)| l == name).map(|(p, _)| *p);
+        let exp = at("@libm_exp").unwrap();
+        let tanh = at("@libm_tanh").unwrap();
+        let offset = exp as i64 - (tanh as i64 + 4);
+        let (save, call, nop) = if ty == "arm" {
+            let bl = 0x9400_0000 | ((offset / 4) as u32 & 0x03ff_ffff);
+            (0xaa1e_03efu32, bl, 0xd503_201fu32) // mov x15, x30; bl
+        } else {
+            let o = offset as u32;
+            let imm = ((o >> 20) & 1) << 31
+                | ((o >> 1) & 0x3ff) << 21
+                | ((o >> 11) & 1) << 20
+                | ((o >> 12) & 0xff) << 12;
+            (0x0000_8fb3, imm | 0xef, 0x0000_0013) // add t6, ra, zero; jal ra
+        };
+        for (first, expected) in [
+            (save, "the return address is kept in a register, but"),
+            (nop, "a call in a funclet loses"),
+        ] {
+            let mut code = code_of(&app, "scalar");
+            code[tanh..tanh + 4].copy_from_slice(&first.to_le_bytes());
+            code[tanh + 4..tanh + 8].copy_from_slice(&call.to_le_bytes());
+            let report = app.verify_code("scalar", Some(&code)).unwrap();
+            // (on ARM the main body's call is a plain `bl`, whose callee may call a leaf)
+            if ty == "arm" && first == save {
+                let wrong = report
+                    .errors()
+                    .any(|f| f.message.contains("return address"));
+                assert!(!wrong, "{report}");
+                continue;
+            }
+            assert!(
+                report.errors().any(|f| f.message.starts_with(expected)),
+                "{ty}: expected `{expected}`:\n{report}"
+            );
+        }
+    }
+}
+
+/// Funclets of compress mode that call others save the return address on the machine stack: no error
+#[test]
+fn nested_funclets_verify() {
+    for ty in TARGETS {
+        let mut config = config_for(ty, false);
+        config.set_compress(true);
+        let mut t = Translator::new(config);
+        t.set_num_params(40);
+        // g(a, b) = f(a, b)^2 + f(b, a) with f(a, b) = (a b + 3) (a - b) + a, many times
+        let three = t.append_constant(Complex::new(3.0, 0.0)).unwrap();
+        let minus = t.append_constant(Complex::new(-1.0, 0.0)).unwrap();
+        let mut n = 0;
+        let mut f = |t: &mut Translator, a: Slot, b: Slot| {
+            let s = |k: usize| Slot::Temp(n + k);
+            t.append_mul(&s(0), &[a, b], 0).unwrap();
+            t.append_add(&s(1), &[s(0), Slot::Const(three)], 0).unwrap();
+            t.append_mul(&s(2), &[b, Slot::Const(minus)], 0).unwrap();
+            t.append_add(&s(3), &[a, s(2)], 0).unwrap();
+            t.append_mul(&s(4), &[s(1), s(3)], 0).unwrap();
+            t.append_add(&s(5), &[s(4), a], 0).unwrap();
+            n += 6;
+            Slot::Temp(n - 1)
+        };
+        let mut sums = Vec::new();
+        for k in 0..20 {
+            let (a, b) = (Slot::Param(2 * k), Slot::Param(2 * k + 1));
+            let (u, v) = (f(&mut t, a, b), f(&mut t, b, a));
+            sums.push((u, v));
+        }
+        for (k, (u, v)) in sums.into_iter().enumerate() {
+            t.append_mul(&Slot::Temp(1000 + 2 * k), &[u, u], 0).unwrap();
+            t.append_add(&Slot::Out(k), &[Slot::Temp(1000 + 2 * k), v], 0)
+                .unwrap();
+        }
+        let mut app = t.compile().unwrap();
+        let listing = app
+            .disassemble("scalar", &DisassemblerOptions::new())
+            .unwrap();
+        // the call inside a funclet, with its save
+        let nested = match *ty {
+            "arm" => listing.contains("stp  x30,") || listing.contains("stp x30,"),
+            "riscv" => listing.lines().any(|l| l.contains(" sd  ra,  0(sp)")),
+            _ => listing.contains("call"),
+        };
+        println!("{ty}: nested calls: {nested}");
+        let report = app.verify("scalar").unwrap();
+        assert!(!report.has_errors(), "{ty}:\n{report}");
+        assert!(nested, "{ty}: no nested funclets\n{listing}");
+    }
+}

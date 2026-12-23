@@ -1,3 +1,17 @@
+# Version 2.32.0
+
+* `inline_math` option added (off by default): the SIMD kernels compute `exp`, `log`, `log10`, `sin`,
+  `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech` and `csch` themselves, on all lanes at once, instead
+  of calling the C library for each. It works in real and complex programs; in complex ones, calls
+  with real arguments take the faster real functions. It needs AVX and FMA, or ARM64.
+* `inline_math_all` option added (off by default, mainly for testing): the same in every kernel and the
+  bytecode interpreter.
+* The functions are stored as MIR (`rust/libm/`), the same for every target.
+* `dag` makes better use of NEON's fused operations.
+* The register verifier checks that a leaf funclet calls nothing.
+* Fixed: Symbolica 3's function names with a namespace (`symbolica::csch`) are accepted from its Python
+  interface.
+
 # Version 2.31.2
 
 * Conditional selects take their condition in a register instead of a stack slot (a new MIR instruction,

@@ -4,6 +4,7 @@ mod macros;
 use super::assembler::Assembler;
 use super::code::Func;
 use super::config::Config;
+use super::mir::is_leaf_funclet;
 use super::symbol::Loc;
 use super::utils::{Reg, EXPONENT, POW2I_MAGIC, TWO52, TWO52_1023};
 
@@ -70,65 +71,81 @@ fn emit(a: &mut Assembler, w: u32) {
 
 // The exponent-field operations (`utils::pow2i`, `getexp`, `getmant`) on the low lane (`d`
 // registers; the high lane becomes zero, as the complex generator needs) or on both lanes
-// (`vector`). They use x(SCRATCH1) and T2.
+// (`vector`). They use T2, and their constants are in the pool (`ExponentConsts`).
 
-/// T2 := `bits` (in every lane if `vector`)
-fn load_bits(a: &mut Assembler, bits: u64, vector: bool) {
-    emit(a, arm! {movz x(SCRATCH1), #(bits & 0xffff) as u32});
-    if (bits >> 16) & 0xffff != 0 {
-        emit(a, arm! {movk_lsl16 x(SCRATCH1), #((bits >> 16) & 0xffff) as u32});
-    }
-    if (bits >> 32) & 0xffff != 0 {
-        emit(a, arm! {movk_lsl32 x(SCRATCH1), #((bits >> 32) & 0xffff) as u32});
-    }
-    if (bits >> 48) != 0 {
-        emit(a, arm! {movk_lsl48 x(SCRATCH1), #(bits >> 48) as u32});
-    }
-    emit(a, arm! {fmov d(T2), x(SCRATCH1)});
-    if vector {
-        emit(a, arm! {dup q(T2), q(T2)[0]});
-    }
+/// The constants of the exponent-field operations: after the program's in the constant pool, so
+/// that each is one load, if the code uses any
+#[derive(Default)]
+struct ExponentConsts {
+    first: usize, // the index of the first one: the number of the program's constants
+    used: bool,
 }
 
-fn emit_pow2i(a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
-    load_bits(a, POW2I_MAGIC, vector);
-    if vector {
-        emit(a, arm! {fadd q(dst), q(s1), q(T2)});
-        emit(a, arm! {shl q(dst), q(dst), #52});
-    } else {
-        emit(a, arm! {fadd d(dst), d(s1), d(T2)});
-        emit(a, arm! {shl d(dst), d(dst), #52});
-    }
-}
+impl ExponentConsts {
+    const BITS: [u64; 4] = [POW2I_MAGIC, TWO52, TWO52_1023, EXPONENT];
 
-fn emit_getexp(a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
-    if vector {
-        emit(a, arm! {fabs q(dst), q(s1)});
-        emit(a, arm! {ushr q(dst), q(dst), #52});
-        load_bits(a, TWO52, true);
-        emit(a, arm! {orr v(dst).16b, v(dst).16b, v(T2).16b});
-        load_bits(a, TWO52_1023, true);
-        emit(a, arm! {fsub q(dst), q(dst), q(T2)});
-    } else {
-        emit(a, arm! {fabs d(dst), d(s1)});
-        emit(a, arm! {ushr d(dst), d(dst), #52});
-        load_bits(a, TWO52, false);
-        emit(a, arm! {orr v(dst).8b, v(dst).8b, v(T2).8b});
-        load_bits(a, TWO52_1023, false);
-        emit(a, arm! {fsub d(dst), d(dst), d(T2)});
+    /// T2 := `bits` (in every lane if `vector`)
+    fn load(&mut self, a: &mut Assembler, bits: u64, vector: bool) {
+        let k = Self::BITS.iter().position(|b| *b == bits).unwrap();
+        self.used = true;
+        let idx = (self.first + k) as u32;
+        if vector {
+            load_q_from_mem(a, T2, CONSTS, idx);
+        } else {
+            load_d_from_mem(a, T2, CONSTS, idx);
+        }
     }
-}
 
-fn emit_getmant(a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
-    load_bits(a, EXPONENT, vector);
-    if vector {
-        emit(a, arm! {bic v(dst).16b, v(s1).16b, v(T2).16b});
-        emit(a, arm! {fmov q(T2), #1.0});
-        emit(a, arm! {orr v(dst).16b, v(dst).16b, v(T2).16b});
-    } else {
-        emit(a, arm! {bic v(dst).8b, v(s1).8b, v(T2).8b});
-        emit(a, arm! {fmov d(T2), #1.0});
-        emit(a, arm! {orr v(dst).8b, v(dst).8b, v(T2).8b});
+    /// the constant pool: the program's constants, and these if used
+    fn pool(&self, consts: &[f64]) -> Vec<f64> {
+        let mut pool = consts.to_vec();
+        if self.used {
+            assert!(self.first == consts.len(), "set_count_consts was not called");
+            pool.extend(Self::BITS.map(f64::from_bits));
+        }
+        pool
+    }
+
+    fn pow2i(&mut self, a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
+        self.load(a, POW2I_MAGIC, vector);
+        if vector {
+            emit(a, arm! {fadd q(dst), q(s1), q(T2)});
+            emit(a, arm! {shl q(dst), q(dst), #52});
+        } else {
+            emit(a, arm! {fadd d(dst), d(s1), d(T2)});
+            emit(a, arm! {shl d(dst), d(dst), #52});
+        }
+    }
+
+    fn getexp(&mut self, a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
+        if vector {
+            emit(a, arm! {fabs q(dst), q(s1)});
+            emit(a, arm! {ushr q(dst), q(dst), #52});
+            self.load(a, TWO52, true);
+            emit(a, arm! {orr v(dst).16b, v(dst).16b, v(T2).16b});
+            self.load(a, TWO52_1023, true);
+            emit(a, arm! {fsub q(dst), q(dst), q(T2)});
+        } else {
+            emit(a, arm! {fabs d(dst), d(s1)});
+            emit(a, arm! {ushr d(dst), d(dst), #52});
+            self.load(a, TWO52, false);
+            emit(a, arm! {orr v(dst).8b, v(dst).8b, v(T2).8b});
+            self.load(a, TWO52_1023, false);
+            emit(a, arm! {fsub d(dst), d(dst), d(T2)});
+        }
+    }
+
+    fn getmant(&mut self, a: &mut Assembler, dst: u8, s1: u8, vector: bool) {
+        self.load(a, EXPONENT, vector);
+        if vector {
+            emit(a, arm! {bic v(dst).16b, v(s1).16b, v(T2).16b});
+            emit(a, arm! {fmov q(T2), #1.0});
+            emit(a, arm! {orr v(dst).16b, v(dst).16b, v(T2).16b});
+        } else {
+            emit(a, arm! {bic v(dst).8b, v(s1).8b, v(T2).8b});
+            emit(a, arm! {fmov d(T2), #1.0});
+            emit(a, arm! {orr v(dst).8b, v(dst).8b, v(T2).8b});
+        }
     }
 }
 
@@ -180,9 +197,8 @@ fn allocate_stack(a: &mut Assembler, size: u32, _with_arena: bool) {
 }
 
 fn call_funclet(a: &mut Assembler, label: &str) {
-    // `@complex_root` (and the helpers like it planned for 2.32's inlined math functions) is a leaf
-    // that leaves x(LR2) alone: the caller keeps its link register there instead of on the stack
-    if label == "@complex_root" {
+    // a leaf leaves x(LR2) alone: the caller keeps its link register there instead of on the stack
+    if is_leaf_funclet(label) {
         emit(a, arm! {mov x(LR2), x(LR)});
         a.jump(label, 0, |offset, _| arm! {bl label(offset)});
         emit(a, arm! {mov x(LR), x(LR2)});
@@ -201,9 +217,7 @@ fn call_funclet(a: &mut Assembler, label: &str) {
 }
 
 /// A funclet call from the main body: the prologue saved the link register, and the epilogue
-/// restores it from there. Helpers like `@complex_root` keep `call_funclet`'s x(LR2) handoff
-/// (`@complex_root` is not the only one: 2.32's inlined math functions will add more; list them
-/// here and in `call_funclet`).
+/// restores it from there. `@complex_root` keeps `call_funclet`'s x(LR2) handoff.
 fn call_funclet_from_body(a: &mut Assembler, label: &str) {
     if label == "@complex_root" {
         return call_funclet(a, label);

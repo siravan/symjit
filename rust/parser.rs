@@ -187,8 +187,9 @@ impl Iterator for Tokenizer {
                 c if c.is_ascii() => {
                     let mut s = String::from(c);
                     self.advance();
-                    // a name may hold underscores (`my_fun`, `symbolica_sin`)
-                    while self.head().is_ascii_alphanumeric() || self.head() == '_' {
+                    // a name may hold underscores (`my_fun`, `symbolica_sin`) and, from Symbolica 3,
+                    // its namespace (`symbolica::csch`)
+                    while self.head().is_ascii_alphanumeric() || matches!(self.head(), '_' | ':') {
                         s.push(self.head());
                         self.advance();
                     }
@@ -453,7 +454,11 @@ impl Parser {
             self.parse_bool()?
         };
 
-        if !name.starts_with("composer_") {
+        if name.contains("::") {
+            // the name that Symbolica's Rust interface gives it: `symbolica_csch`, `python_f` (which
+            // is not a built-in function, whatever `f` is)
+            name = name.replace("::", "_");
+        } else if !name.starts_with("composer_") {
             name = format!("symbolica_{}", name);
         }
 

@@ -406,6 +406,8 @@ class RustyCompiler:
         promote: bool=False,
         dag: bool=False,
         verify: bool=False,
+        inline_math: bool=False,
+        inline_math_all: bool=False,
         direct: bool=False,
         compact: bool=True,
         compress: bool=False,
@@ -454,11 +456,13 @@ class RustyCompiler:
             | ((opt_level & 0x0F) << 8)
         )
 
-        # the extended options (`promote`, `dag`, `verify`) go after the type, as `ty;key=value`;
+        # the extended options (`promote`, `dag`, `verify`, `inline_math`, ...) go after the type, as `ty;key=value`;
         # SYMJIT_VERIFY=1 turns the verifier on for every compilation (to check a test suite)
         verify = verify or os.environ.get("SYMJIT_VERIFY", "0") not in ("", "0")
         ty_opts = (ty + (";promote=true" if promote else "") + (";dag=true" if dag else "")
-                   + (";verify=true" if verify else ""))
+                   + (";verify=true" if verify else "")
+                   + (";inline_math=true" if inline_math else "")
+                   + (";inline_math_all=true" if inline_math_all else ""))
 
         self.p: int = 0
         self.dtype: str = dtype

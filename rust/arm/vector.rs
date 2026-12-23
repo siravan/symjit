@@ -14,6 +14,7 @@ const REG_SIZE: u32 = 16;
 pub struct ArmSimdGenerator {
     a: Assembler,
     config: Config,
+    exponent: ExponentConsts,
 }
 
 impl ArmSimdGenerator {
@@ -21,6 +22,7 @@ impl ArmSimdGenerator {
         ArmSimdGenerator {
             a: Assembler::new(),
             config,
+            exponent: ExponentConsts::default(),
         }
     }
 
@@ -182,7 +184,7 @@ impl Generator for ArmSimdGenerator {
         self.emit(arm! {umov x(2), v(ϕ(cond)).d[1]});
         self.emit(arm! {eor x(0), x(1), x(2)});
 
-        if !self.config.simd_branch() {
+        if !self.config.simd_branch() && !crate::libm::any_lanes(label) {
             // throw an exception if the lanes are not coincidental (x0 == 1)
             let l1 = self.a.create_label();
             self.jump(&l1, 0, |offset, _| arm! {tbz x(0), #0, label(offset)});
@@ -484,15 +486,15 @@ impl Generator for ArmSimdGenerator {
     }
 
     fn pow2i(&mut self, dst: Reg, s1: Reg) {
-        emit_pow2i(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.pow2i(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn getexp(&mut self, dst: Reg, s1: Reg) {
-        emit_getexp(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.getexp(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn getmant(&mut self, dst: Reg, s1: Reg) {
-        emit_getmant(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.getmant(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
@@ -726,9 +728,13 @@ impl Generator for ArmSimdGenerator {
         }
     }
 
+    fn set_count_consts(&mut self, count: usize) {
+        self.exponent.first = count;
+    }
+
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
-        add_consts(&mut self.a, consts, 16)
+        add_consts(&mut self.a, &self.exponent.pool(consts), 16);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {

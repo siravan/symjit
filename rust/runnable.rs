@@ -134,7 +134,19 @@ impl Application {
                 mirs.insert(MirKind::Wide, wide);
             }
 
-            if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
+            prog.builder.inline_math(&complexified, &mut mirs)?;
+
+            // `inline_math_all`: the functions are real MIR, so the scalar kernel is, too
+            let math = if config.fast_complex() && mirs.contains(MirKind::MathShared) {
+                Self::compile_scalar(&config, &mirs, &complexified, &mut prog)?
+            } else {
+                None
+            };
+
+            if math.is_some() {
+                compiled = math;
+                mirs.remove(MirKind::FastComplex);
+            } else if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
                 // registers only a SIMD generator can encode (hand-made MIR): the bytecode
                 // runs the scalar calls
                 compiled = None;
@@ -159,6 +171,7 @@ impl Application {
             mirs.insert(MirKind::Original, mir);
             mir = complexified;
         } else {
+            prog.builder.inline_math(&mir, &mut mirs)?;
             compiled = Self::compile_scalar(&config, &mirs, &mir, &mut prog)?;
         }
 
@@ -171,10 +184,13 @@ impl Application {
             && count_obs == 1
             && count_diffs == 0;
 
-        // the interpreter shares the shared MIR
-        let mir = Rc::new(mir);
-        mirs.insert(MirKind::Shared, mir.clone());
-        let bytecode = Self::compile_bytecode(mir, &mut prog)?;
+        // the interpreter shares the shared MIR (`inline_math_all`: the one with the math functions)
+        mirs.insert(MirKind::Shared, mir);
+        let interpreted = mirs
+            .get_rc(MirKind::MathShared)
+            .or_else(|| mirs.get_rc(MirKind::Shared))
+            .unwrap();
+        let bytecode = Self::compile_bytecode(interpreted, &mut prog)?;
 
         let verify = config.verify();
         let mut app = Application {
@@ -285,12 +301,18 @@ impl Application {
         mir: &Mir,
         prog: &mut Program,
     ) -> Result<Option<MachineCode<f64>>> {
-        if config.uses_wide_mir(Generated::Scalar) {
-            let wide = mirs
-                .get(MirKind::Wide)
+        let wide = config.uses_wide_mir(Generated::Scalar);
+        for (kind, takes) in [
+            (MirKind::MathWide, wide),
+            (MirKind::MathShared, true),
+            (MirKind::Wide, wide),
+        ] {
+            let compiled = mirs
+                .get(kind)
+                .filter(|m| takes && m.check_gens(config, Generated::Scalar).is_ok())
                 .and_then(|m| Self::compile_ty(config, m, prog).ok().flatten());
-            if wide.is_some() {
-                return Ok(wide);
+            if compiled.is_some() {
+                return Ok(compiled);
             }
         }
         if mir.check_gens(config, Generated::Scalar).is_err() {
@@ -427,6 +449,12 @@ impl Application {
         Ok(CompiledMir::new(mir, mem, stack))
     }
 
+    /// Whether the scalar kernel of `mir` is the fast-complex one (a complex value per register): not of a
+    /// complexified MIR, which has real operations (`inline_math_all`)
+    fn is_fast_complex(config: &Config, mir: &Mir) -> bool {
+        config.is_complex() && config.fast_complex() && !mir.code.is_complexified
+    }
+
     fn compile_sse(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
         Self::compile::<AmdSSEGenerator>(
@@ -441,7 +469,7 @@ impl Application {
 
     fn compile_avx(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
-        if prog.config().is_complex() && prog.config().fast_complex() {
+        if Self::is_fast_complex(prog.config(), mir) {
             Self::compile::<AmdComplexGenerator>(
                 mir,
                 prog,
@@ -515,7 +543,7 @@ impl Application {
 
     fn compile_arm(mir: &Mir, prog: &mut Program) -> Result<MachineCode<f64>> {
         mir.check_gens(prog.config(), Generated::Scalar)?;
-        if prog.config().is_complex() && prog.config().fast_complex() {
+        if Self::is_fast_complex(prog.config(), mir) {
             Self::compile::<ArmComplexGenerator>(
                 mir,
                 prog,
@@ -668,12 +696,16 @@ impl Application {
                 // from the wide MIR (with its stack: the AVX-512 kernel, a NEON one); if it
                 // cannot be built (e.g. its stack is over the limit, or the AVX2 kernel is
                 // chosen), from the common MIR
-                if let Some(wide) = self.mirs.get(MirKind::Wide) {
-                    self.compiled_simd = compile(wide, &mut self.prog).ok();
-                }
-                if self.compiled_simd.is_none() {
-                    self.compiled_simd = compile(self.mirs.shared(), &mut self.prog).ok();
-                }
+                // (`inline_math`: first the MIRs with the math functions)
+                self.compiled_simd = [
+                    MirKind::MathSimd,
+                    MirKind::MathShared,
+                    MirKind::Wide,
+                    MirKind::Shared,
+                ]
+                .into_iter()
+                .filter_map(|kind| self.mirs.get(kind))
+                .find_map(|mir| compile(mir, &mut self.prog).ok());
             }
         };
     }
@@ -681,23 +713,27 @@ impl Application {
     pub fn prepare_fast(&mut self) {
         // fast func compilation is lazy!
         if self.compiled_fast.is_none() && self.can_fast {
+            let mir = self
+                .mirs
+                .get(MirKind::MathShared)
+                .unwrap_or(self.mirs.shared());
             if self.config.is_amd64() {
                 self.compiled_fast = Self::compile_amd_fast(
-                    self.mirs.shared(),
+                    mir,
                     &mut self.prog,
                     self.first_obs as u32,
                 )
                 .ok();
             } else if self.config.is_arm64() {
                 self.compiled_fast = Self::compile_arm_fast(
-                    self.mirs.shared(),
+                    mir,
                     &mut self.prog,
                     self.first_obs as u32,
                 )
                 .ok();
             } else if self.config.is_riscv64() {
                 self.compiled_fast = Self::compile_riscv_fast(
-                    self.mirs.shared(),
+                    mir,
                     &mut self.prog,
                     self.first_obs as u32,
                 )
@@ -1156,11 +1192,12 @@ impl Application {
 
         let config = self.prog.config();
         let mut calls = std::collections::HashMap::new();
-        for ins in self.bytecode.mir.code.iter() {
+        let mir = self.mirs.shared(); // with every call (`inline_math` replaces some)
+        for ins in mir.code.iter() {
             if let Instruction::Call { label, num_args } = ins {
                 // as `Mir::rerun` calls it
                 let complex = matches!(
-                    self.bytecode.mir.find_op(&label),
+                    mir.find_op(&label),
                     Ok(crate::code::Func::UnaryCplx(_) | crate::code::Func::BinaryCplx(_))
                 );
                 let conv = if complex {
@@ -1178,7 +1215,7 @@ impl Application {
                 // a recursive call is emitted as `call @self` (`Mir::rerun`): the callee, this
                 // kernel, reads its parameters from the argument slots (two each if complex)
                 if matches!(
-                    self.bytecode.mir.find_op(&label),
+                    mir.find_op(&label),
                     Ok(crate::code::Func::Recursive)
                 ) {
                     let n = self.count_params * if config.is_complex() { 2 } else { 1 };
@@ -1259,7 +1296,10 @@ impl Application {
 
         // their f32 forms need other constants and shifts (23-bit mantissas), which the rewrite
         // cannot see on every architecture (ARM and RISC-V build the constants in registers)
-        let exponent_ops = self.mirs.iter().any(|(_, mir)| mir.has_exponent_ops());
+        let exponent_ops = self.mirs.iter().any(|(kind, mir)| {
+            // (the inlined math functions; `MathSimd` is not the scalar kernel's)
+            mir.has_exponent_ops() && !(kind == MirKind::MathSimd && kernel == Kernel::Scalar)
+        });
         if exponent_ops {
             return Err(anyhow!(
                 "no f32 kernels with the exponent-field operations (pow2i, getexp, getmant)"

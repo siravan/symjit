@@ -14,6 +14,7 @@ const REG_SIZE: u32 = 8;
 pub struct ArmGenerator {
     a: Assembler,
     config: Config,
+    exponent: ExponentConsts,
 }
 
 impl ArmGenerator {
@@ -21,6 +22,7 @@ impl ArmGenerator {
         ArmGenerator {
             a: Assembler::new(),
             config,
+            exponent: ExponentConsts::default(),
         }
     }
 
@@ -375,15 +377,15 @@ impl Generator for ArmGenerator {
     }
 
     fn pow2i(&mut self, dst: Reg, s1: Reg) {
-        emit_pow2i(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.pow2i(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn getexp(&mut self, dst: Reg, s1: Reg) {
-        emit_getexp(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.getexp(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn getmant(&mut self, dst: Reg, s1: Reg) {
-        emit_getmant(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.getmant(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
@@ -557,9 +559,13 @@ impl Generator for ArmGenerator {
         self.emit(arm! {fnmadd d(ϕ(dst)), d(ϕ(s1)), d(ϕ(s2)), d(ϕ(s3))});
     }
 
+    fn set_count_consts(&mut self, count: usize) {
+        self.exponent.first = count;
+    }
+
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
-        add_consts(&mut self.a, consts, 8);
+        add_consts(&mut self.a, &self.exponent.pool(consts), 8);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {

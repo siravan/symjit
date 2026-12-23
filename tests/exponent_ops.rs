@@ -189,7 +189,7 @@ fn real_kernels() -> Result<()> {
             let app = loaded(&replaced(&model, op, 2, None)?, &c, &tag)?;
 
             // op(x) is the reference's; op(x * x) + x * x is rounded once or twice (with
-            // `fastmath`, a fused multiply-add, which the interpreter rounds twice)
+            // `fastmath`, a fused multiply-add)
             let check = |what: &str, i: usize, got: [f64; 2]| {
                 let x = xs[i];
                 let xx = x * x;
@@ -383,5 +383,54 @@ fn disassembled() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// AArch64: the operations' constants are in the constant pool, after the program's: one load each,
+/// nothing built in a general register. A kernel without them keeps the program's pool.
+#[cfg(feature = "disasm")]
+#[test]
+fn aarch64_constants_in_the_pool() -> Result<()> {
+    use symjit::disasm::DisassemblerOptions;
+    let mut c = Config::from_name("arm", base_config().opt)?;
+    c.set_symbolica(false);
+    c.set_simd(true);
+    let x = var("x");
+    let f = &(&x.floor() * &symjit::Expr::from(7.25)) + &symjit::Expr::from(1.375);
+    let model = Compiler::with_config(c.clone()).compile(&[x], &[f])?;
+    let opts = DisassemblerOptions::new().asm(true);
+    let mut plain = Application::from_json(&model.to_json()?, &c)?;
+    for kind in ["scalar", "simd", "fast"] {
+        let count = |s: &str| s.lines().filter(|l| l.starts_with(".L_const_")).count();
+        let before = count(&plain.disassemble(kind, &opts)?);
+        for (op, _) in OPS {
+            let mut app = Application::from_json(&replaced(&model, op, 1, None)?, &c)?;
+            let listing = app.disassemble(kind, &opts)?;
+            for built in ["movk", "dup v31", "fmov d31, x"] {
+                assert!(!listing.contains(built), "{op} {kind}: {built}\n{listing}");
+            }
+            assert_eq!(count(&listing), before + 4, "{op} {kind}\n{listing}");
+        }
+    }
+    Ok(())
+}
+
+/// AArch64, `dag`: a fused multiply-add whose addend is read again does not go to a factor's
+/// register, which `fmla` could reach only through the scratch register v29
+#[cfg(feature = "disasm")]
+#[test]
+fn aarch64_fused_operations_spare_their_factors() -> Result<()> {
+    use symjit::disasm::DisassemblerOptions;
+    let mut c = Config::from_name("arm;dag=true", base_config().opt)?;
+    c.set_symbolica(false);
+    c.set_simd(true);
+    c.set_opt_level(2);
+    let (x, y, z) = (var("x"), var("y"), var("z"));
+    // the factor x / y is not read again, the addend z is
+    let q = &(&(&(&x / &y) * &x) + &z) / &z;
+    let mut app = Compiler::with_config(c).compile(&[x, y, z], &[q])?;
+    let listing = app.disassemble("simd", &DisassemblerOptions::new().asm(true))?;
+    assert!(listing.contains("fmla"), "{listing}");
+    assert!(!listing.contains("v29"), "{listing}");
     Ok(())
 }

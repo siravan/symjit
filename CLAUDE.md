@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Symjit (2.31) is a JIT compiler that turns SymPy/Symbolica
+Symjit (2.32) is a JIT compiler that turns SymPy/Symbolica
 expressions into machine code (AMD64 with SSE/AVX/AVX2/AVX-512, ARM64/NEON, RISC-V64) without LLVM. It is a
 Rust `cdylib`/`rlib` (`rust/lib.rs`, crate `symjit`) wrapped by a thin Python package (`python/symjit`) that
 talks to it over a C ABI with `ctypes`. The crate also has a public Rust API (`Compiler`, `Translator`,
@@ -110,7 +110,7 @@ directory or the file named by `SYMJIT_TOML`. Python options (`opt_level`, `use_
 bit field in `RustyCompiler.__init__` (`engine.py`) that must match the constants at the top of
 `rust/config.rs` (`stable_math` is `0x0800_0000`, `coroutines` `0x4000_0000`, `ultra` `0x8000_0000`, the last bit;
 new options go in `Config::opt_ext`, 64 bits, with `test_ext`/`set_ext`, saved from `.sjb` version 5 and as
-`opt_ext` in the JSON/TOML options: so far `promote` `0x1`, `dag` `0x2`, `avx512` `0x4`, `verify` `0x8`). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
+`opt_ext` in the JSON/TOML options: so far `promote` `0x1`, `dag` `0x2`, `avx512` `0x4`, `verify` `0x8`, `inline_math` `0x10`, `inline_math_all` `0x20`). `ty` strings: `native`, `amd` (AVX code if the host has AVX and FMA,
 else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_avx`),
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
@@ -171,7 +171,8 @@ per-host baseline (run by hand, not in the test suite).
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
    `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
    stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
-   programs of any size as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
+   programs of any size as a DAG instead (others go to the bridge; `DagAllocator::fragment` makes funclet bodies, for
+   2.32's math functions); `Builder::prepare_kernel_mirs` makes the kernels'
    MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
    more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).
    An application holds its MIRs in `Application::mirs`, a `MirLibrary` (`mir/library.rs`) of one MIR
@@ -234,11 +235,11 @@ per-host baseline (run by hand, not in the test suite).
 8. **Lockstep** (feature `async`, `lockstep.rs`): `_yield_` calls inserted every `yield_every` MIR nodes let
    `evaluate_matrix` run `lockstep` points as corosensei coroutines, so each code segment stays in cache.
 9. **Exponent-field operations** (`UniOp::Pow2i`/`GetExp`/`GetMant`, 2.31; internal: no front end emits
-   them, for the inlined math functions planned for 2.32): defined bit for bit by `utils::pow2i`/`getexp`/
+   them, only the inlined math functions of item 12): defined bit for bit by `utils::pow2i`/`getexp`/
    `getmant` (the interpreter calls them), so every backend gives the same bits for every input. x86 uses
    `vpsllq`/`vpsrlq` and RIP-relative constants that `predefined_consts` emits only when referenced
-   (`Assembler::is_referenced`, so other kernels do not change); ARM builds constants in x9 and uses T2
-   (v31, outside every pool); RISC-V uses t0/t1 and, for `pow2i` with `dst` = `s1`, fs11 (Gen(29), outside
+   (`Assembler::is_referenced`, so other kernels do not change); ARM loads its constants from the constant pool, after the program's (`ExponentConsts`,
+   `Generator::set_count_consts`), into T2 (v31, outside every pool); RISC-V uses t0/t1 and, for `pow2i` with `dst` = `s1`, fs11 (Gen(29), outside
    every pool but callee-saved: kept in t1 around its use; `ft11` is Gen(17), in the wide pool). Complex
    generators apply them to the real part and return a real. The `Generator` trait's methods panic by
    default (outside generators never get them from symjit's own MIR); `downgrade_f32` refuses kernels
@@ -275,6 +276,29 @@ per-host baseline (run by hand, not in the test suite).
    `heaviside`) goes through `Block::share`: cloning the tree doubles it at every level of nesting.
    `BinOp::Min`/`Max` are `a < b ? a : b` and `a > b ? a : b` bit for bit everywhere (not ARM's `fmin` or RISC-V's `fmin.d`),
    so they are not commutative. Tests: `tests/select.rs`.
+
+12. **Inlined math functions** (`rust/libm/`; options `inline_math`, `opt_ext` `0x10`, and `inline_math_all`, `0x20`; both off by
+   default): `exp`, `ln`, `log10`, `sin`, `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to
+   `Mem(1)`, straight-line, a `Gen` register for each value; compiled in with `include_str!`), and `cplx_<name>.json`, the complex ones (parts in `Mem(0)`, `Mem(1)`, results to `Mem(2)`, `Mem(3)`; the real functions they need are written into them), which `DagAllocator::fragment` gives a
+   kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`, called by `Application::with_mir`,
+   after complexification), copies a finished MIR with `call sin` as `call @libm_sin`, a
+   funclet at its end; the copies are MIRs of their own: `MirKind::MathSimd` (the SIMD kernel's; the only one with `inline_math`),
+   `MathShared` (scalar, fast, interpreter) and `MathWide` (scalar on AArch64/RISC-V). `Shared`, `Wide` and what `save` and `dump` write never
+   change. Their added constants are in `Mir::consts` only (`Builder::consts_of`). `sin` and `cos` hold below `limit` (2^30): a test at the
+   call sends other arguments to the C function, and mixed SIMD lanes to the scalar kernel (`simd_branch`: all lanes to the C
+   function). Complex programs: the test is on both parts,
+   and before it one for real arguments (`im = 0` in all lanes: front ends such as FastSecDec mark no parameter as real), which
+   call `cplx_<name>_re.json`, the real function with a zero of the right sign. That branch, to a label `@libm_re_<k>`, never stops a SIMD
+   kernel when the lanes differ (`libm::any_lanes`, for the generators' `branch_if`); with `inline_math_all` its label is `@libm_real_<k>` and it does, so that each
+   row has the function it has alone. `inline_math_all` compiles the scalar kernel from the complexified MIR, also with `fast_complex`. Only with FMA
+   (`Config::may_inline_math`: not `amd-sse`); user functions shadow the library's. With `inline_math_all` every kernel and the interpreter (whose fused operations are fused, `utils::fma`) have the same
+   bits; in complex programs only the functions do, because the interpreter does not fuse complex products and quotients and NEON fuses
+   them differently. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack:
+   a fragment must call nothing, neither a funclet nor (as in any funclet) a C function; the verifier checks it.
+   The fragments are written from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs`
+   the writer): after changing it run `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
+   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, `points_complex.txt`, the tests' points). Tests:
+   `rust/libm/tests.rs`, `tests/inline_math.rs`, `python/tests/test_inline_math.py`.
 
 ## Things that bite
 

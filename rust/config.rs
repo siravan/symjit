@@ -62,6 +62,10 @@ pub const AVX512: u64 = 0x0000_0004;
 /// verifies every kernel compiled (`crate::disasm::verify`; needs the cargo feature `disasm`):
 /// a kernel with errors fails the compilation (see `Config::verify`)
 pub const VERIFY: u64 = 0x0000_0008;
+/// math functions (`exp`, `sin`, ...) computed in the SIMD kernel (see `Config::inline_math`)
+pub const INLINE_MATH: u64 = 0x0000_0010;
+/// ... in every kernel and the interpreter; implies `INLINE_MATH` (see `Config::inline_math_all`)
+pub const INLINE_MATH_ALL: u64 = 0x0000_0020;
 
 pub const SPILL_AREA: usize = 16;
 pub const ABI_AREA: usize = SPILL_AREA;
@@ -127,6 +131,11 @@ pub struct Options {
     /// the register verifier (`VERIFY` in `opt_ext`), written when set
     #[serde(skip_serializing_if = "is_false")]
     verify: bool,
+    /// the inlined math functions (`INLINE_MATH`, `INLINE_MATH_ALL` in `opt_ext`), written when set
+    #[serde(skip_serializing_if = "is_false")]
+    inline_math: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    inline_math_all: bool,
     /// the extended option bits (`Config::opt_ext`), written when not 0
     #[serde(skip_serializing_if = "is_zero")]
     opt_ext: u64,
@@ -354,6 +363,12 @@ impl Config {
         if c.options.verify {
             config.set_verify(true);
         }
+        if c.options.inline_math {
+            config.set_inline_math(true);
+        }
+        if c.options.inline_math_all {
+            config.set_inline_math_all(true);
+        }
 
         config.set_debug_bytecode(c.debug.bytecode);
         config.set_debug_scalar(c.debug.scalar);
@@ -425,6 +440,8 @@ impl Config {
             direct_arena_operation: self.direct_arena_operation(),
             promote: self.test_ext(PROMOTE),
             verify: self.test_ext(VERIFY),
+            inline_math: self.test_ext(INLINE_MATH),
+            inline_math_all: self.test_ext(INLINE_MATH_ALL),
             opt_ext: self.opt_ext,
         };
 
@@ -471,6 +488,8 @@ impl Config {
             direct_arena_operation: self.direct_arena_operation(),
             promote: self.test_ext(PROMOTE),
             verify: self.test_ext(VERIFY),
+            inline_math: self.test_ext(INLINE_MATH),
+            inline_math_all: self.test_ext(INLINE_MATH_ALL),
             opt_ext: self.opt_ext,
         };
 
@@ -550,7 +569,13 @@ impl Config {
             opt,
             opt_ext: o.opt_ext
                 | if o.promote { PROMOTE } else { 0 }
-                | if o.verify { VERIFY } else { 0 },
+                | if o.verify { VERIFY } else { 0 }
+                | if o.inline_math { INLINE_MATH } else { 0 }
+                | if o.inline_math_all {
+                    INLINE_MATH_ALL
+                } else {
+                    0
+                },
             ty: Self::ty_from_name(&c.ty)?,
             df,
             stack: o.stack_limit,
@@ -1219,6 +1244,43 @@ impl Config {
         }
     }
 
+    /// `inline_math`: the SIMD kernel computes `exp`, `ln`, `log10`, `sin`, `cos` and the hyperbolic
+    /// functions itself (`crate::libm`), on all lanes at once, instead of calling the C library once
+    /// per lane. The other kernels call the C functions, whose results can differ by a few units in the
+    /// last place. In complex programs too, where real arguments take the real functions. With fused
+    /// multiply-adds only (not `amd-sse`); elsewhere the option has no effect. The MIR saved does not
+    /// change.
+    pub fn inline_math(&self) -> bool {
+        self.test_ext(INLINE_MATH | INLINE_MATH_ALL) && self.may_inline_math()
+    }
+
+    /// `inline_math_all`: every kernel and the interpreter compute them, with the same bits. For
+    /// tests: the C library's functions are faster for one real value at a time. Implies `inline_math`.
+    /// In a complex program the functions have the same bits, complex products and quotients need not. A
+    /// complex program that calls such functions has no fast-complex kernel then (its registers hold
+    /// complex values, the functions compute with real ones): `Application::with_mir`.
+    pub fn inline_math_all(&self) -> bool {
+        self.test_ext(INLINE_MATH_ALL) && self.may_inline_math()
+    }
+
+    fn may_inline_math(&self) -> bool {
+        self.has_avx() || self.is_arm64() || self.is_riscv64() || self.is_bytecode()
+    }
+
+    /// Enables the inlined math functions in the SIMD kernel (`inline_math`).
+    pub fn set_inline_math(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(INLINE_MATH, enabled);
+        }
+    }
+
+    /// Enables the inlined math functions in every kernel (`inline_math_all`).
+    pub fn set_inline_math_all(&mut self, enabled: bool) {
+        if !self.debug_lock() {
+            self.set_ext(INLINE_MATH_ALL, enabled);
+        }
+    }
+
     /// Enables the `dag` register allocator (`dag`).
     pub fn set_dag(&mut self, enabled: bool) {
         if !self.debug_lock() {
@@ -1461,6 +1523,12 @@ impl Config {
             }
             "verify" => {
                 self.set_verify(val.parse::<bool>()?);
+            }
+            "inline_math" => {
+                self.set_inline_math(val.parse::<bool>()?);
+            }
+            "inline_math_all" => {
+                self.set_inline_math_all(val.parse::<bool>()?);
             }
             "huge" => {
                 self.set_huge(val.parse::<bool>()?);

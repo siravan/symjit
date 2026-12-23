@@ -81,6 +81,13 @@ def process_argv():
         dest="dag",
         default=False,
     )
+    parser.add_argument(
+        "--inline_math",
+        help="Compute the math functions in the SIMD kernel",
+        action=argparse.BooleanOptionalAction,
+        dest="inline_math",
+        default=False,
+    )
     parser.add_argument("--dtype", help="data type", default="float64")
     parser.add_argument(
         "--opt_level",

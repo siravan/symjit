@@ -546,6 +546,13 @@ impl Mir {
     }
 }
 
+/// Whether the funclet `label` is a leaf (it calls nothing) that uses no general register but the
+/// generators' scratch: `@complex_root` and the inlined math functions. On ARM and RISC-V its
+/// callers keep the return address in a register instead of on the stack.
+pub fn is_leaf_funclet(label: &str) -> bool {
+    label == "@complex_root" || label.starts_with(crate::libm::PREFIX)
+}
+
 impl Mir {
     pub fn three_address(&self) -> bool {
         true
@@ -1527,12 +1534,9 @@ impl Mir {
                 _ => None,
             })
             .collect();
-        // (complexify's `@complex_root` helper, jumped over to `@jump_over_complex_root`, is not).
-        // `@complex_root` is the first of such helpers, not the only one: the inlined math
-        // functions planned for 2.32 will be helpers like it, placed where first used (in the main
-        // body or in a funclet) and called by `Call`. Each needs its region here, like
-        // `in_root`, so that the main body goes on after it and its calls take `call_funclet`, and
-        // its label in `arm/mod.rs` `call_funclet`/`call_funclet_from_body`.
+        // (complexify's `@complex_root` helper, jumped over to `@jump_over_complex_root`, is not:
+        // the main body goes on after it. The inlined math functions, `@libm_<name>`, are at the end,
+        // like other funclets).
         let mut in_body = true;
         let mut in_root = false;
 
@@ -1695,7 +1699,6 @@ impl Mir {
                     match label.as_str() {
                         "@complex_root" => in_root = true,
                         "@jump_over_complex_root" => in_root = false,
-                        // (2.32's inlined math helpers will need their regions here too)
                         _ if targets.contains(label) => in_body = false,
                         _ => {}
                     }

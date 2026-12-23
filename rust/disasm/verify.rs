@@ -2086,6 +2086,74 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    /// Calls in funclets, and calls that hand over their return address in a register. On ARM and RISC-V
+    /// a call overwrites the link register, so a funclet that calls must save it: on the machine
+    /// stack, or for a leaf in x15 or t6, which no call below may use again. A C function is never
+    /// called in a funclet: there nothing saves the link register, and on x86-64 the stack is not
+    /// aligned (a warning: it works with most functions).
+    fn check_return_addresses(&mut self, main: &[usize], funclets: &[usize]) {
+        const KEY: usize = usize::MAX - 2;
+        #[derive(PartialEq)]
+        enum Saved {
+            Nowhere,
+            Register,
+            Stack,
+        }
+        // x86-64 pushes return addresses
+        let links = |s: &Self, i: usize| !s.insns[i].text.starts_with("call");
+        let saved = |s: &Self, i: usize| {
+            // (a RISC-V call is `auipc t0`, `jalr ra`)
+            let before = s.insns[..i].iter().rev().map(|q| q.text.as_str());
+            let before = before.skip_while(|t| t.starts_with("auipc")).next();
+            let words: Vec<&str> = before.unwrap_or("").split_whitespace().take(3).collect();
+            match words[..] {
+                ["mov", "x15,", "x30"] | ["add", "t6,", "ra,"] => Saved::Register,
+                ["stp", "x30,", ..] | ["sd", "ra,", ..] => Saved::Stack,
+                _ => Saved::Nowhere,
+            }
+        };
+        let calls: HashMap<usize, Vec<usize>> = funclets
+            .iter()
+            .map(|&f| {
+                let region = self.region(f).into_iter();
+                let is_call =
+                    |i: &usize| matches!(self.insns[*i].flow, Flow::Call(_) | Flow::External(_));
+                (f, region.filter(is_call).collect())
+            })
+            .collect();
+        let mut found: Vec<(usize, bool, &str)> = Vec::new();
+        for &i in calls.values().flatten() {
+            let external = matches!(self.insns[i].flow, Flow::External(_));
+            if external && !links(self, i) {
+                found.push((
+                    i,
+                    false,
+                    "a C function called in a funclet: the stack is not aligned",
+                ));
+            } else if links(self, i) && saved(self, i) == Saved::Nowhere {
+                found.push((
+                    i,
+                    true,
+                    "a call in a funclet loses the funclet's return address",
+                ));
+            }
+        }
+        for &i in main.iter().chain(calls.values().flatten()) {
+            if let Flow::Call(t) = self.insns[i].flow
+                && saved(self, i) == Saved::Register
+                && let Some(f) = self.at.get(&t)
+                && calls.get(f).is_some_and(|c| !c.is_empty())
+            {
+                let message = "the return address is kept in a register, but the funclet called is not a leaf";
+                found.push((i, true, message));
+            }
+        }
+        found.sort_unstable();
+        for (i, error, message) in found {
+            self.report(i, error, message.into(), KEY);
+        }
+    }
+
     /// the errors of a region: reads of places valid on no path (`before`: the may-valid states
     /// at the starts of the blocks); a place valid on some paths only is read by design in
     /// selects (the branches of an `ifelse` each write their own slot, and the select after them
@@ -2543,6 +2611,7 @@ pub fn verify(
             todo.extend(an.region(k));
         }
     }
+    an.check_return_addresses(&main, &funclets);
     let mut analyzed = main.len();
     // innermost first: a funclet's callees are found after it
     for &f in funclets.iter().rev() {

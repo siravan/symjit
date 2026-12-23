@@ -1000,7 +1000,7 @@ impl Generator for RiscV {
     }
 
     fn call_funclet(&mut self, label: &str) {
-        if label == "@complex_root" {
+        if crate::mir::is_leaf_funclet(label) {
             self.emit(rvv! {mv x(Self::t6), x(Self::ra)});
             self.j(label, Self::ra);
             self.emit(rvv! {mv x(Self::ra), x(Self::t6)});

@@ -129,6 +129,21 @@ pub fn getmant(x: f64) -> f64 {
     f64::from_bits((x.to_bits() & SIGN_MANTISSA) | 1.0f64.to_bits())
 }
 
+/// a * b + c rounded once, as the kernels' fused multiply-adds give it: the CPU's instruction where
+/// there is one (`mul_add` calls the C library's `fma`, and MinGW's is off by an ulp for some inputs)
+pub fn fma(a: f64, b: f64, c: f64) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("fma") {
+        #[target_feature(enable = "fma")]
+        fn hardware(a: f64, b: f64, c: f64) -> f64 {
+            use std::arch::x86_64::*;
+            _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)))
+        }
+        return unsafe { hardware(a, b, c) };
+    }
+    a.mul_add(b, c)
+}
+
 /// aligns at a multiple of 32 (to cover different ABIs)
 pub fn align_stack(n: u32) -> u32 {
     n + 16 - (n & 15)

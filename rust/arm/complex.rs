@@ -20,6 +20,7 @@ const STABLE_FLOOR_FINITE: u64 = 0x0020_0000_0000_0000; // 2^-1021
 pub struct ArmComplexGenerator {
     a: Assembler,
     config: Config,
+    exponent: ExponentConsts,
 }
 
 impl ArmComplexGenerator {
@@ -27,6 +28,7 @@ impl ArmComplexGenerator {
         ArmComplexGenerator {
             a: Assembler::new(),
             config,
+            exponent: ExponentConsts::default(),
         }
     }
 
@@ -536,15 +538,15 @@ impl Generator for ArmComplexGenerator {
     }
 
     fn pow2i(&mut self, dst: Reg, s1: Reg) {
-        emit_pow2i(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.pow2i(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn getexp(&mut self, dst: Reg, s1: Reg) {
-        emit_getexp(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.getexp(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn getmant(&mut self, dst: Reg, s1: Reg) {
-        emit_getmant(&mut self.a, ϕ(dst), ϕ(s1), false);
+        self.exponent.getmant(&mut self.a, ϕ(dst), ϕ(s1), false);
     }
 
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
@@ -821,9 +823,13 @@ impl Generator for ArmComplexGenerator {
         }
     }
 
+    fn set_count_consts(&mut self, count: usize) {
+        self.exponent.first = count;
+    }
+
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
-        add_consts(&mut self.a, consts, 8);
+        add_consts(&mut self.a, &self.exponent.pool(consts), 8);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {

@@ -31,7 +31,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
 use super::bridge::{BridgeAllocator, Pool};
 use super::config::Config;
@@ -233,7 +233,7 @@ const FUSED: [FusedOp; 4] = [
     FusedOp::NegMulSub,
 ];
 
-fn arith(op: ArithOp) -> BinOp {
+pub fn arith(op: ArithOp) -> BinOp {
     match op {
         ArithOp::Plus => BinOp::Plus,
         ArithOp::Minus => BinOp::Minus,
@@ -256,6 +256,7 @@ pub struct DagAllocator {
     taken: bool, // a program of a configuration the pass takes (real, not compressed)
     fixed: u32,
     pool: Vec<u8>,
+    spares_factors: bool, // `Alloc::spares_factors`
 }
 
 /// The program as a DAG: the nodes and the outputs (location, value)
@@ -272,7 +273,84 @@ impl DagAllocator {
             taken: !config.compress() && !config.is_complex(),
             fixed: config.fixed(),
             pool: (0..32u8).filter(|r| mask & (1 << r) != 0).collect(),
+            // only the MIR of AArch64's own kernels: x86-64 is better off overwriting a factor, and
+            // the portable MIR is the same on every target
+            spares_factors: pool == Pool::Wide && config.is_arm64(),
         }
+    }
+
+    /// For the bodies of funclets called from kernels with the registers of `pool` (`fragment`): all of
+    /// them, because the kernels keep nothing in registers across a call. A complexified kernel has
+    /// a real one's, not the pairs that its own values are limited to (`BridgeAllocator::registers`).
+    pub fn for_funclets(config: &Config, pool: Pool) -> DagAllocator {
+        let mut real = config.clone();
+        real.set_complex(false);
+        DagAllocator::new(&real, pool)
+    }
+
+    /// What `fragment`'s code depends on: the registers, as a mask, and `spares_factors`
+    pub fn registers(&self) -> (u32, bool) {
+        let mask = self.pool.iter().fold(0, |m, r| m | (1 << r));
+        (mask, self.spares_factors)
+    }
+
+    /// A fragment (straight-line real code, such as an inlined math function) as the body of a
+    /// funclet. `code` reads its `args` arguments from `Mem(0..args)` and saves its `results`
+    /// to `Mem(args..args + results)`; the funclet has both in `Ret` and `Temp` (at most two each).
+    /// The arguments move to `Gen` registers first and the results out last, because the generators
+    /// use `Ret` (`Temp` in complex kernels) as scratch for constant operands (`LoadConstMath`).
+    /// It uses no memory: an error if `code` does not fit the registers. Without the final `.ret`.
+    ///
+    /// The fragments are real and have no calls, so they are taken whatever the program's
+    /// configuration (`taken`).
+    pub fn fragment(
+        &self,
+        code: &[Instruction],
+        args: u32,
+        results: u32,
+    ) -> Result<Vec<Instruction>> {
+        const SCRATCH: [Reg; 2] = [Reg::Ret, Reg::Temp];
+        if args > 2 || results > 2 {
+            return Err(anyhow!(
+                "a fragment has at most two arguments and two results"
+            ));
+        }
+        let prog = self
+            .build(code)
+            .ok_or_else(|| anyhow!("the fragment is not straight-line code"))?;
+        for i in 0..results {
+            if !prog.outs.iter().any(|(loc, _)| *loc == Loc::Mem(args + i)) {
+                return Err(anyhow!("the fragment does not save its result {i}"));
+            }
+        }
+        if prog.outs.len() != results as usize {
+            return Err(anyhow!("the fragment saves more than its results"));
+        }
+        for node in prog.dag.nodes.iter() {
+            if let Kind::In(loc) = node.kind
+                && !matches!(loc, Loc::Mem(k) if k < args)
+            {
+                return Err(anyhow!("the fragment reads {loc:?}, not an argument"));
+            }
+        }
+
+        let nodes = &prog.dag.nodes;
+        let roots: Vec<usize> = prog.outs.iter().map(|(_, v)| *v).collect();
+        let sched = schedule(nodes, &roots, &ershov(nodes));
+        let order = program_order(&sched);
+        let mut best: Option<Vec<Instruction>> = None;
+        for sched in [sched, order] {
+            let late = vec![false; roots.len()];
+            let uses = uses(nodes, &sched, &roots, &late);
+            let mut a = Alloc::new(nodes, &uses, self.pool.clone(), self.fixed);
+            a.spares_factors = self.spares_factors;
+            a.holds_inputs = true;
+            let done = a.fragment(&prog.outs, &sched, args, &SCRATCH);
+            if done.is_some() && best.as_ref().is_none_or(|b| a.code.len() < b.len()) {
+                best = Some(a.code);
+            }
+        }
+        best.ok_or_else(|| anyhow!("the fragment does not fit {} registers", self.pool.len()))
     }
 
     /// Rewrites `mir` and returns the stack slots it needs (0 without spills); None (and `mir`
@@ -365,6 +443,7 @@ impl DagAllocator {
         }
 
         let mut a = Alloc::new(nodes, &uses, self.pool.clone(), self.fixed);
+        a.spares_factors = self.spares_factors;
         for (p, &k) in sched.iter().enumerate() {
             let rd = a.emit_node(k, p)?;
             if let Some(locs) = stores.get(&k) {
@@ -472,13 +551,13 @@ fn uses(nodes: &[Node], sched: &[usize], roots: &[usize], at_once: &[bool]) -> V
     uses
 }
 
-/// A register's name: `Gen` below 64, and `Ret`, `Temp` (the scratch registers, only names in code
-/// without calls)
+/// A register's name: `Gen` below 254 (a fragment of the math library has a register for each
+/// value), and `Ret`, `Temp` (the scratch registers, only names in code without calls)
 fn gen_of(r: &Reg) -> Option<u8> {
     match r {
-        Reg::Gen(r) if *r < 64 => Some(*r),
-        Reg::Ret => Some(64),
-        Reg::Temp => Some(65),
+        Reg::Gen(r) if *r < 254 => Some(*r),
+        Reg::Ret => Some(254),
+        Reg::Temp => Some(255),
         _ => None,
     }
 }
@@ -621,6 +700,12 @@ struct Alloc<'a> {
     slots: Vec<u32>,              // freed stack slots (popped from the end)
     base: u32,                    // the first spill slot
     count: u32,                   // the spill slots used
+    /// A fused operation goes to its addend's register if the addend is not read again, and else
+    /// to a register of none of its operands, if one is free. NEON's `fmla` overwrites the addend:
+    /// a result in a factor's register takes two more moves (x86-64 has a form for each).
+    spares_factors: bool,
+    /// a fragment: its inputs are in registers only, and cannot be reloaded
+    holds_inputs: bool,
 }
 
 impl<'a> Alloc<'a> {
@@ -635,6 +720,55 @@ impl<'a> Alloc<'a> {
             slots: Vec::new(),
             base,
             count: 0,
+            spares_factors: false,
+            holds_inputs: false,
+        }
+    }
+
+    /// The body of a funclet (`DagAllocator::fragment`), or None if it needs memory
+    fn fragment(
+        &mut self,
+        outs: &[(Loc, usize)],
+        sched: &[usize],
+        args: u32,
+        scratch: &[Reg; 2],
+    ) -> Option<()> {
+        for (k, node) in self.nodes.iter().enumerate() {
+            // (an argument the results do not need stays where it is)
+            if let Kind::In(Loc::Mem(i)) = node.kind
+                && !self.uses[k].is_empty()
+            {
+                let r = self.alloc(0, &[])?;
+                self.code.push(Instruction::Mov {
+                    dst: Reg::Gen(r),
+                    s1: scratch[i as usize],
+                });
+                self.reg.insert(k, r);
+            }
+        }
+        for (p, &k) in sched.iter().enumerate() {
+            self.emit_node(k, p)?;
+        }
+        let values: Vec<usize> = outs.iter().map(|(_, v)| *v).collect();
+        for &v in values.iter() {
+            self.fetch(v, sched.len(), &values)?;
+        }
+        for (loc, v) in outs.iter() {
+            let Loc::Mem(i) = loc else { return None };
+            self.code.push(Instruction::Mov {
+                dst: scratch[(*i - args) as usize],
+                s1: Reg::Gen(*self.reg.get(v)?),
+            });
+        }
+        (self.count == 0).then_some(())
+    }
+
+    /// whether `k` can be dropped from its register and loaded again
+    fn reloads(&self, k: usize) -> bool {
+        match self.nodes[k].kind {
+            Kind::In(_) => !self.holds_inputs,
+            Kind::Const(_) => true,
+            _ => false,
         }
     }
 
@@ -720,7 +854,18 @@ impl<'a> Alloc<'a> {
         for &v in args.iter() {
             self.release(v, p);
         }
-        let rd = self.alloc(p, &args)?;
+        let spared = if self.spares_factors && matches!(kind, Kind::Fused(_)) {
+            let free = &self.free;
+            free.iter()
+                .position(|f| *f == r[2])
+                .or_else(|| free.iter().position(|f| !r.contains(f)))
+        } else {
+            None
+        };
+        let rd = match spared {
+            Some(i) => self.free.remove(i),
+            None => self.alloc(p, &args)?,
+        };
         let dst = Reg::Gen(rd);
         let [a, b, c] = r.map(Reg::Gen);
         self.code.push(match kind {
@@ -798,17 +943,14 @@ impl<'a> Alloc<'a> {
                 continue;
             }
             let q = self.next_use(k, p);
-            let score = (q.is_none(), self.nodes[k].is_leaf(), q.unwrap_or(0));
+            let score = (q.is_none(), self.reloads(k), q.unwrap_or(0));
             if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, k));
             }
         }
         let k = best?.1;
         let r = self.reg.remove(&k)?;
-        if !self.nodes[k].is_leaf()
-            && self.next_use(k, p).is_some()
-            && !self.spilled.contains_key(&k)
-        {
+        if !self.reloads(k) && self.next_use(k, p).is_some() && !self.spilled.contains_key(&k) {
             let slot = self.slots.pop().unwrap_or_else(|| {
                 self.count += 1;
                 self.base + self.count - 1
@@ -1111,6 +1253,16 @@ mod tests {
                 Instruction::LoadConstMath { op, dst, s1, idx } => {
                     r.insert(*dst, arith(super::arith(*op), r[s1], consts[*idx as usize]));
                 }
+                Instruction::Fused { op, dst, a, b, c } => {
+                    let (a, b, c) = (r[a], r[b], r[c]);
+                    let v = match op {
+                        FusedOp::MulAdd => a.mul_add(b, c),
+                        FusedOp::MulSub => a.mul_add(b, -c),
+                        FusedOp::NegMulAdd => (-a).mul_add(b, c),
+                        FusedOp::NegMulSub => (-a).mul_add(b, -c),
+                    };
+                    r.insert(*dst, v);
+                }
                 Instruction::Select {
                     dst,
                     cond,
@@ -1168,7 +1320,7 @@ mod tests {
         for _ in 0..len {
             let dst = regs[rng.below(regs.len() as u64) as usize];
             let pick = |rng: &mut Rng, set: &Vec<Reg>| set[rng.below(set.len() as u64) as usize];
-            let ins = match rng.below(if set.len() < 2 { 3 } else { 14 }) {
+            let ins = match rng.below(if set.len() < 2 { 3 } else { 16 }) {
                 0 | 1 => Instruction::Load {
                     dst,
                     loc: Loc::Mem(rng.below(MEM as u64) as u32),
@@ -1215,6 +1367,13 @@ mod tests {
                     dst,
                     s1: pick(&mut rng, &set),
                     idx: rng.below(3) as u32,
+                },
+                14 | 15 => Instruction::Fused {
+                    op: FUSED[rng.below(4) as usize],
+                    dst,
+                    a: pick(&mut rng, &set),
+                    b: pick(&mut rng, &set),
+                    c: pick(&mut rng, &set),
                 },
                 12 | 13 => {
                     // a mask, in `Temp` or a stack slot nothing else uses, and its select
@@ -1274,7 +1433,149 @@ mod tests {
             taken: true,
             fixed: FIXED,
             pool: (0..pool as u8).collect(),
+            spares_factors: false,
         }
+    }
+
+    /// with `spares_factors`, no fused operation takes a factor's register while its addend is still
+    /// read (30 registers: one is always free), and the results are the same
+    #[test]
+    fn fused_operations_spare_their_factors() {
+        let consts = [0.5, -1.25, 3.0];
+        let (mut moved, mut plain) = (0, 0);
+        for seed in 0..400u64 {
+            let code = program(seed, 10 + (seed % 60) as usize);
+            let mut rng = Rng(seed + 7);
+            let mem: Vec<f64> = (0..MEM)
+                .map(|_| 0.5 + rng.below(1000) as f64 / 997.0)
+                .collect();
+            let want = eval(&code, &mem, &consts);
+            let on = |code: &[Instruction]| {
+                code.iter()
+                    .filter(|q| {
+                        matches!(q, Instruction::Fused { dst, a, b, c, .. }
+                            if dst != c && (dst == a || dst == b))
+                    })
+                    .count()
+            };
+            for pool in [4, 5, 8, 14, 30] {
+                let mut a = allocator(pool);
+                let before = on(&run(&a, &code).0);
+                a.spares_factors = true;
+                let (got, _) = run(&a, &code);
+                assert_eq!(
+                    eval(&got, &mem, &consts),
+                    want,
+                    "seed {seed}, pool {pool}\n{got:?}"
+                );
+                if pool == 30 {
+                    plain += before;
+                    moved += on(&got);
+                }
+            }
+        }
+        assert!(plain > 0, "no program has the case");
+        assert_eq!(moved, 0);
+    }
+
+    fn save(src: u8, loc: Loc) -> Instruction {
+        Instruction::Save {
+            src: Reg::Gen(src),
+            loc,
+        }
+    }
+
+    fn load(dst: u8, loc: Loc) -> Instruction {
+        Instruction::Load {
+            dst: Reg::Gen(dst),
+            loc,
+        }
+    }
+
+    fn bi(op: BinOp, dst: u8, s1: u8, s2: u8) -> Instruction {
+        let [dst, s1, s2] = [dst, s1, s2].map(Reg::Gen);
+        Instruction::Bi { op, dst, s1, s2 }
+    }
+
+    /// (x, y) -> (x + 0.5 y, x y - x), then n values of x held at once
+    fn wide_fragment(n: u8) -> Vec<Instruction> {
+        let half = Instruction::LoadConst {
+            dst: Reg::Gen(2),
+            idx: 0,
+        };
+        let mut code = vec![
+            load(0, Loc::Mem(0)),
+            load(1, Loc::Mem(1)),
+            half,
+            bi(BinOp::Times, 2, 2, 1),
+            bi(BinOp::Plus, 2, 0, 2),
+            bi(BinOp::Times, 3, 0, 1),
+            bi(BinOp::Minus, 3, 3, 0),
+        ];
+        for i in 0..n {
+            code.push(bi(BinOp::Divide, 4 + i, if i == 0 { 1 } else { 3 + i }, 0));
+        }
+        for i in 0..n {
+            code.push(bi(BinOp::Minus, 2, 4 + i, 2));
+        }
+        code.push(save(2, Loc::Mem(2)));
+        code.push(save(3, Loc::Mem(3)));
+        code
+    }
+
+    /// A fragment's arguments leave `Ret` and `Temp` first, its results enter them last, and nothing
+    /// is in memory; the values are the code's
+    #[test]
+    fn fragments() {
+        let consts = [0.5];
+        let mem = [1.75, -0.375, 0.0, 0.0];
+        for n in [0, 1, 6] {
+            let code = wide_fragment(n);
+            let want = eval(&code, &mem, &consts);
+            for (pool, spares) in [(14, false), (30, false), (27, true)] {
+                let mut a = allocator(pool);
+                a.spares_factors = spares;
+                a.taken = false; // a complex or compressed host program
+                let got = a.fragment(&code, 2, 2).unwrap();
+                let end = got.len();
+                for (i, q) in got.iter().enumerate() {
+                    let text = format!("{q:?}");
+                    assert!(!text.contains("Mem") && !text.contains("Stack"), "{text}");
+                    let scratch = matches!(q, Instruction::Mov { dst, s1 }
+                        if !matches!((dst, s1), (Reg::Gen(_), Reg::Gen(_))));
+                    assert_eq!(scratch, i < 2 || i >= end - 2, "{i}: {text}\n{got:?}");
+                }
+                // around it, what the caller does
+                let special = |r: Reg, loc| Instruction::Load { dst: r, loc };
+                let store = |r: Reg, loc| Instruction::Save { src: r, loc };
+                let mut whole = vec![
+                    special(Reg::Ret, Loc::Mem(0)),
+                    special(Reg::Temp, Loc::Mem(1)),
+                ];
+                whole.extend(got);
+                whole.push(store(Reg::Ret, Loc::Mem(2)));
+                whole.push(store(Reg::Temp, Loc::Mem(3)));
+                assert_eq!(eval(&whole, &mem, &consts), want, "n = {n}, pool {pool}");
+            }
+        }
+        // refused: too few registers, a location that is no argument, a missing or extra result
+        let error = |pool, code: &[Instruction], args, results| {
+            allocator(pool)
+                .fragment(code, args, results)
+                .unwrap_err()
+                .to_string()
+        };
+        let code = wide_fragment(6);
+        assert!(error(3, &code, 2, 2).contains("does not fit 3 registers"));
+        assert!(error(14, &code, 1, 2).contains("result"));
+        let other = [load(0, Loc::Param(0)), save(0, Loc::Mem(1))];
+        assert!(error(14, &other, 1, 1).contains("not an argument"));
+        let other = [
+            load(0, Loc::Mem(0)),
+            save(0, Loc::Mem(1)),
+            save(0, Loc::Mem(5)),
+        ];
+        assert!(error(14, &other, 1, 1).contains("more than its results"));
     }
 
     /// the pass's code for `code` (as `optimize`, without a `Mir`), and its spill slots

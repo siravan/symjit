@@ -21,6 +21,7 @@ mod downgrade;
 mod expr;
 mod generator;
 mod instruction;
+mod libm;
 mod machine;
 mod matrix;
 mod memory;

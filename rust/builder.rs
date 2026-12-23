@@ -8,7 +8,7 @@ use crate::bridge::Pool;
 use super::allocator::GreedyAllocator;
 use super::block::Block;
 use super::compactor::Compactor;
-use super::config::Config;
+use super::config::{Config, Generated};
 use super::generator::Generator;
 use super::mir::json::{const_bits, parse_bits};
 use super::mir::{Mir, MirKind, MirLibrary};
@@ -435,7 +435,9 @@ impl Builder {
     ///   - `compact` (`fresh`, or in compress mode with `promote`: a loaded MIR was compacted
     ///     before it was saved, unless it is `saved`): its stack slots are reused;
     ///   - the kernels with more registers get their own copies of that MIR (`MirKind::Wide`,
-    ///     `MirKind::FastComplex`), allocated for their pools.
+    ///     `MirKind::FastComplex`), allocated for their pools;
+    ///   - `inline_math`: the kernels that compute the math functions get copies of the finished
+    ///     MIRs with funclets for them (`MirKind::MathSimd`, `MathShared`, `MathWide`).
     ///
     /// Each MIR gets its stack (`Mir::count_stack`), and `count_stack` becomes the stack of the
     /// MIR `save` writes. The copies start from the shared MIR, as the only MIR a loaded
@@ -481,6 +483,50 @@ impl Builder {
         Ok(mirs)
     }
 
+    /// `inline_math`: adds the MIRs with the math functions as funclets (`crate::libm::inline`),
+    /// copies of finished MIRs, so that the others (and `save`, `dump`) do not change. None for a
+    /// program without such calls. `mir` is the shared one; a complex program's MIRs are complexified
+    /// first (`Application::with_mir`).
+    pub fn inline_math(&self, mir: &Mir, mirs: &mut MirLibrary) -> Result<()> {
+        let config = &self.config;
+        if !config.inline_math() {
+            return Ok(());
+        }
+        let mut shared = mir.clone();
+        shared.add_consts(&self.consts);
+
+        if config.inline_math_all() {
+            if let Some(m) = crate::libm::inline(&shared, config, Pool::Portable)? {
+                mirs.insert(MirKind::MathShared, m);
+            }
+            if config.uses_wide_mir(Generated::Scalar)
+                && let Some(wide) = mirs.get(MirKind::Wide)
+                && let Some(m) = crate::libm::inline(wide, config, Pool::Wide)?
+            {
+                mirs.insert(MirKind::MathWide, m);
+            }
+        }
+
+        if config.use_simd() {
+            // the MIR the SIMD kernel takes, and its registers: the AVX2 kernel, which has the
+            // portable ones, also stands in for an AVX-512 kernel over the stack limit
+            let wide = mirs.get(MirKind::Wide);
+            let fits = |m: &Mir| {
+                let bytes = self.stack_of(m) * config.max_lanes() * std::mem::size_of::<f64>();
+                config.is_arm64() || (config.use_simd512() && bytes <= config.stack_limit())
+            };
+            let (base, pool) = match wide {
+                Some(wide) if fits(wide) => (wide, Pool::Wide),
+                _ if fits(&shared) => (&shared, Pool::Wide),
+                _ => (&shared, Pool::Portable),
+            };
+            if let Some(m) = crate::libm::inline(base, config, pool)? {
+                mirs.insert(MirKind::MathSimd, m);
+            }
+        }
+        Ok(())
+    }
+
     /// A kernel's own MIR: a copy of the shared `mir` with the registers of `pool`
     /// (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
     fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<Mir> {
@@ -516,6 +562,7 @@ impl Builder {
         count_params: usize,
     ) -> Result<()> {
         let cap = self.stack_of(mir);
+        ir.set_count_consts(self.consts_of(mir).len());
         ir.prologue_indirect(cap, count_states, count_obs, count_params);
 
         Self::save_registers(mir, ir);
@@ -527,7 +574,7 @@ impl Builder {
         ir.epilogue_indirect(cap, count_states, count_obs, count_params);
         ir.align();
         ir.mark_data();
-        self.append_const_section(ir);
+        self.append_const_section(mir, ir);
         self.append_vt_section(mir, ir);
         ir.seal();
 
@@ -544,6 +591,7 @@ impl Builder {
     ) -> Result<()> {
         self.block().eliminate();
         let cap = self.stack_of(mir);
+        ir.set_count_consts(self.consts_of(mir).len());
         ir.prologue_fast(cap, count_states, count_obs);
 
         Self::save_registers(mir, ir);
@@ -555,15 +603,25 @@ impl Builder {
         ir.epilogue_fast(cap, count_states, count_obs, idx_ret);
         ir.align();
         ir.mark_data();
-        self.append_const_section(ir);
+        self.append_const_section(mir, ir);
         self.append_vt_section(mir, ir);
         ir.seal();
 
         Ok(())
     }
 
-    fn append_const_section(&self, ir: &mut impl Generator) {
-        ir.add_consts(&self.consts);
+    /// The constants of a kernel compiled from `mir`: the program's, or the MIR's own, which are
+    /// the program's and more (the inlined math functions')
+    fn consts_of<'a>(&'a self, mir: &'a Mir) -> &'a [f64] {
+        if mir.consts.len() > self.consts.len() {
+            &mir.consts
+        } else {
+            &self.consts
+        }
+    }
+
+    fn append_const_section(&self, mir: &Mir, ir: &mut impl Generator) {
+        ir.add_consts(self.consts_of(mir));
     }
 
     fn append_vt_section(&self, mir: &Mir, ir: &mut impl Generator) {

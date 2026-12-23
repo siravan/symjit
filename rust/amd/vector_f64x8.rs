@@ -337,7 +337,7 @@ impl Generator for AmdVectorF64x8Generator {
 
         self.amd.jz(label);
 
-        if !self.config.simd_branch() {
+        if !self.config.simd_branch() && !crate::libm::any_lanes(label) {
             self.amd.or(Amd::RAX, Amd::RAX);
             self.amd.jnz("@epilogue");
         }
