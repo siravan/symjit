@@ -11,7 +11,7 @@ use super::super::runnable::Application;
 use super::super::symbol::Loc;
 use super::super::utils::{fma, Reg};
 use super::source::{self, Ops};
-use super::trace::{text, trace, Traced};
+use super::trace::{text, trace, trace_complex, Traced};
 use super::*;
 
 type F = (&'static str, fn(f64) -> f64, fn(Traced) -> Traced);
@@ -21,6 +21,35 @@ macro_rules! functions {
 }
 
 const FUNCTIONS: [F; 11] = functions![exp, ln, log10, sin, cos, sinh, cosh, tanh, coth, sech, csch];
+
+type C = (
+    &'static str,
+    fn(f64, f64) -> (f64, f64),
+    fn(Traced, Traced) -> (Traced, Traced),
+    [f64; 2],
+);
+
+macro_rules! complex {
+    ($($f:ident $limits:expr),*) => {
+        [$((stringify!($f), source::$f::<f64>, source::$f::<Traced>, $limits)),*]
+    };
+}
+
+/// below these the real functions of the parts are finite and accurate (`exp`: and not subnormal)
+const TRIG: f64 = source::TRIG_LIMIT;
+
+/// The complex functions, with the limits of the real and the imaginary part
+const COMPLEX: [C; 9] = complex![
+    cplx_exp [708.0, TRIG],
+    cplx_sin [TRIG, 710.0],
+    cplx_cos [TRIG, 710.0],
+    cplx_sinh [710.0, TRIG],
+    cplx_cosh [710.0, TRIG],
+    cplx_tanh [710.0, TRIG],
+    cplx_coth [710.0, TRIG],
+    cplx_sech [710.0, TRIG],
+    cplx_csch [710.0, TRIG]
+];
 
 fn limit(name: &str) -> Option<f64> {
     matches!(name, "sin" | "cos").then_some(source::TRIG_LIMIT)
@@ -71,9 +100,11 @@ fn inputs(limit: Option<f64>) -> Vec<f64> {
 #[test]
 fn up_to_date() {
     let write = std::env::var_os("SYMJIT_LIBM_WRITE").is_some();
-    assert_eq!(FILES.len(), FUNCTIONS.len());
-    for (name, _, f) in FUNCTIONS {
-        let new = text(&trace(name, limit(name), f));
+    assert_eq!(FILES.len(), FUNCTIONS.len() + COMPLEX.len());
+    let real = FUNCTIONS.map(|(name, _, f)| (name, trace(name, limit(name), f)));
+    let complex = COMPLEX.map(|(name, _, f, limits)| (name, trace_complex(name, limits, f)));
+    for (name, file) in real.into_iter().chain(complex) {
+        let new = text(&file);
         let path = dir().join(format!("{name}.json"));
         if write {
             std::fs::write(&path, &new).unwrap();
@@ -88,15 +119,20 @@ fn up_to_date() {
 }
 
 fn run(code: &[Instruction], consts: &[f64], x: f64) -> f64 {
+    interpret(code, consts, [x, f64::NAN], 1).0
+}
+
+/// the results of a fragment (`args` arguments in `Mem`) or of a funclet's body
+fn interpret(code: &[Instruction], consts: &[f64], x: [f64; 2], args: usize) -> (f64, f64) {
     let mut regs = [f64::NAN; 256];
-    let mut mem = [x, f64::NAN];
+    let mut mem = [x[0], x[1], f64::NAN, f64::NAN];
     let id = |r: &Reg| match r {
         Reg::Gen(r) => *r as usize,
         Reg::Ret => 254,
         Reg::Temp => 255,
         _ => unreachable!(),
     };
-    regs[254] = x;
+    (regs[254], regs[255]) = (x[0], x[1]);
     for q in code {
         let (dst, v) = match q {
             Instruction::Load {
@@ -152,10 +188,10 @@ fn run(code: &[Instruction], consts: &[f64], x: f64) -> f64 {
         };
         regs[id(dst)] = v;
     }
-    if mem[1].is_nan() && !matches!(code.last(), Some(Instruction::Save { .. })) {
-        regs[254]
+    if matches!(code.last(), Some(Instruction::Save { .. })) {
+        (mem[args], mem[args + 1])
     } else {
-        mem[1]
+        (regs[254], regs[255])
     }
 }
 
@@ -183,7 +219,10 @@ fn pools() -> Vec<(String, DagAllocator)> {
         let mut config = Config::from_name(ty, 0).unwrap();
         config.set_avx512(true);
         for (name, pool) in [("portable", Pool::Portable), ("wide", Pool::Wide)] {
-            pools.push((format!("{ty} {name}"), DagAllocator::new(&config, pool)));
+            pools.push((
+                format!("{ty} {name}"),
+                DagAllocator::for_funclets(&config, pool),
+            ));
         }
     }
     pools
@@ -195,7 +234,7 @@ fn pools() -> Vec<(String, DagAllocator)> {
 fn allocated() {
     for (name, f, _) in FUNCTIONS {
         let frag = fragment(name).unwrap();
-        assert_eq!(frag.limit, limit(name));
+        assert_eq!(frag.limits, [limit(name), None]);
         let xs = inputs(None);
         let mut codes = vec![("the file".to_string(), frag.code.clone())];
         for (pool, dag) in pools() {
@@ -214,6 +253,115 @@ fn allocated() {
         }
     }
     assert!(fragment("tan").is_none());
+}
+
+/// Arguments of a complex function below its limits: the parts over their whole range, tiny, next to
+/// the poles, on the axes
+fn complex_inputs(limits: [f64; 2]) -> Vec<(f64, f64)> {
+    let below = |k: usize| {
+        let mut v = inputs(Some(limits[k]));
+        v.retain(|x| !x.is_nan());
+        v
+    };
+    let (re, im) = (below(0), below(1));
+    let n = re.len().max(im.len());
+    // (7919 is prime: all kinds of parts meet)
+    let mut z: Vec<(f64, f64)> = (0..n)
+        .map(|i| (re[i % re.len()], im[(i * 7919 + 13) % im.len()]))
+        .collect();
+    for a in [0.0, -0.0, 1e-300, 1e-160, 1.0, -21.9, 22.1, 400.0, -700.0] {
+        for b in [0.0, -0.0, 1e-170, 0.5, std::f64::consts::FRAC_PI_2, -30.0] {
+            z.push((a, b));
+            z.push((b, a));
+        }
+    }
+    z
+}
+
+#[test]
+fn complex_allocated() {
+    for (name, f, _, limits) in COMPLEX {
+        let frag = fragment(name).unwrap();
+        assert_eq!(frag.limits, limits.map(Some));
+        assert!(frag.is_complex());
+        let mut codes = vec![("the file".to_string(), frag.code.clone())];
+        for (pool, dag) in pools() {
+            let body = frag.body(&dag).unwrap_or_else(|e| panic!("{pool}: {e:#}"));
+            codes.push((pool, body));
+        }
+        for (pool, code) in codes.iter() {
+            println!("{name:9} {pool:14} {} instructions", code.len());
+            // a leaf, without memory
+            assert!(!code
+                .iter()
+                .any(|q| matches!(q, Instruction::Call { .. } | Instruction::Branch { .. })));
+            for (x, y) in complex_inputs(limits) {
+                let (got, want) = (interpret(code, &frag.consts, [x, y], 2), f(x, y));
+                assert!(
+                    same(got.0, want.0) && same(got.1, want.1),
+                    "{name}({x:e}, {y:e}) {pool}: {got:?}, not {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The SIMD kernels of complex programs give the reference's bits
+#[test]
+fn complex_kernels() {
+    use super::super::mir::MirKind;
+    if builtin("native").is_sse() || cfg!(target_arch = "riscv64") {
+        return; // no fused multiply-adds, or no SIMD kernels
+    }
+    let call = |name: &str, z: Expr| match name {
+        "cplx_exp" => z.exp(),
+        "cplx_sin" => z.sin(),
+        "cplx_cos" => z.cos(),
+        "cplx_sinh" => z.sinh(),
+        "cplx_cosh" => z.cosh(),
+        "cplx_tanh" => z.tanh(),
+        "cplx_coth" => z.coth(),
+        "cplx_sech" => z.sech(),
+        "cplx_csch" => z.csch(),
+        _ => unreachable!(),
+    };
+    for (name, f, _, limits) in COMPLEX {
+        let mut z = complex_inputs(limits);
+        z.truncate(z.len() / 8 * 8); // whole blocks: the scalar kernel calls the C functions
+        let args: Vec<f64> = z.iter().flat_map(|(x, y)| [*x, *y]).collect();
+        for (opt, simd512, compress) in [
+            (1, false, false),
+            (2, true, false),
+            (3, true, false),
+            (3, false, true),
+        ] {
+            let mut c = builtin("native");
+            c.set_complex(true);
+            c.set_opt_level(opt);
+            c.enable_simd512(simd512);
+            c.set_compress(compress);
+            c.set_inline_math(true);
+            #[cfg(feature = "disasm")]
+            c.set_verify(true);
+            let mut app = super::super::compiler::Compiler::with_config(c)
+                .compile_params(&[], &[call(name, Expr::var("z"))], &[Expr::var("z")])
+                .unwrap();
+            assert!(app.mirs.contains(MirKind::MathSimd));
+            app.prepare_simd();
+            assert!(app.compiled_simd.is_some());
+            let mut got = vec![0.0; args.len()];
+            app.seal()
+                .unwrap()
+                .evaluate_matrix(&args, &mut got, z.len());
+            for ((x, y), got) in z.iter().zip(got.chunks(2)) {
+                let want = f(*x, *y);
+                assert!(
+                    same(got[0], want.0) && same(got[1], want.1),
+                    "{name}({x:e}, {y:e}) opt{opt} simd512={simd512}: {got:?}, not {want:?}"
+                );
+            }
+        }
+    }
 }
 
 fn builtin(ty: &str) -> Config {
@@ -491,6 +639,33 @@ fn accuracy() {
     }
 }
 
+/// The same for the complex functions, each part of the result on its own (`points_complex.txt`)
+#[test]
+fn complex_accuracy() {
+    let text = std::fs::read_to_string(dir().join("points_complex.txt")).unwrap();
+    let mut worst: HashMap<&str, (f64, f64, f64, usize)> = HashMap::new();
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let (name, rest) = line.split_once(' ').unwrap();
+        let v: Vec<f64> = rest.split(' ').map(bits).collect();
+        let f = COMPLEX.iter().find(|f| f.0 == name).unwrap().1;
+        let got = f(v[0], v[1]);
+        let w = worst.entry(name).or_insert((0.0, 0.0, 0.0, 0));
+        w.3 += 1;
+        for (got, y, e) in [(got.0, v[2], v[3]), (got.1, v[4], v[5])] {
+            let ulp = f64::from_bits(y.abs().to_bits() + 1) - y.abs();
+            let error = ((got - y) / ulp - e).abs();
+            if error > w.0 || error.is_nan() {
+                (w.0, w.1, w.2) = (error, v[0], v[1]);
+            }
+        }
+    }
+    for (name, _, _, _) in COMPLEX {
+        let (error, x, y, count) = worst[name];
+        println!("{name:9} {error:.3} ulp at ({x:e}, {y:e}) ({count} points)");
+        assert!(error <= bound(name), "{name}({x:e}, {y:e}): {error} ulp");
+    }
+}
+
 /// in ulp, above the largest errors `points.py` found
 fn bound(name: &str) -> f64 {
     match name {
@@ -498,6 +673,9 @@ fn bound(name: &str) -> f64 {
         "tanh" | "cosh" => 1.5,
         "sinh" => 2.0,
         "coth" | "sech" | "csch" => 2.5,
+        "cplx_exp" => 2.5,
+        "cplx_sin" | "cplx_cos" | "cplx_sinh" | "cplx_cosh" => 3.0,
+        "cplx_tanh" | "cplx_coth" | "cplx_sech" | "cplx_csch" => 6.0,
         _ => unreachable!(),
     }
 }
@@ -512,6 +690,12 @@ fn evaluate() {
     let mut out = String::new();
     for line in std::fs::read_to_string(&path).unwrap().lines() {
         let (name, x) = line.split_once(' ').unwrap();
+        if let Some(f) = COMPLEX.iter().find(|f| f.0 == name) {
+            let (x, y) = x.split_once(' ').unwrap();
+            let (re, im) = f.1(bits(x), bits(y));
+            out += &format!("{name} {:016x} {:016x}\n", re.to_bits(), im.to_bits());
+            continue;
+        }
         let f = FUNCTIONS.iter().find(|f| f.0 == name).unwrap().1;
         out += &format!("{name} {x} {:016x}\n", f(bits(x)).to_bits());
     }

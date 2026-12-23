@@ -145,32 +145,59 @@ impl Ops for Traced {
     }
 }
 
-/// the fragment of `f`
-pub fn trace(name: &str, limit: Option<f64>, f: fn(Traced) -> Traced) -> File {
+/// The fragment of `f`, whose arguments are in `Mem(0..N)` and whose results go to the next N
+fn record<const N: usize>(
+    name: &str,
+    limits: [Option<f64>; 2],
+    f: impl Fn([Traced; N]) -> [Traced; N],
+) -> File {
     TRACE.set(Trace::default());
-    let x = TRACE.with_borrow_mut(|t| {
-        let r = t.fresh();
-        t.code.push(Instruction::Load {
-            dst: Reg::Gen(r),
-            loc: Loc::Mem(0),
-        });
-        Traced::Value(r)
+    let mut at = 0;
+    let args = [(); N].map(|_| {
+        TRACE.with_borrow_mut(|t| {
+            let r = t.fresh();
+            t.code.push(Instruction::Load {
+                dst: Reg::Gen(r),
+                loc: Loc::Mem(at),
+            });
+            at += 1;
+            Traced::Value(r)
+        })
     });
-    let y = f(x);
-    TRACE.with_borrow_mut(|t| {
-        let src = t.reg(y);
-        t.code.push(Instruction::Save {
-            src,
-            loc: Loc::Mem(1),
+    for y in f(args) {
+        TRACE.with_borrow_mut(|t| {
+            let src = t.reg(y);
+            t.code.push(Instruction::Save {
+                src,
+                loc: Loc::Mem(at),
+            });
         });
-    });
+        at += 1;
+    }
     let t = TRACE.take();
     File {
         name: name.into(),
-        limit,
+        limit: limits[0],
+        limit_im: limits[1],
         consts: t.consts.iter().map(|c| json::const_bits(*c)).collect(),
         code: t.code,
     }
+}
+
+pub fn trace(name: &str, limit: Option<f64>, f: fn(Traced) -> Traced) -> File {
+    record(name, [limit, None], |[x]| [f(x)])
+}
+
+/// of a complex function, of the real and the imaginary part
+pub fn trace_complex(
+    name: &str,
+    limits: [f64; 2],
+    f: fn(Traced, Traced) -> (Traced, Traced),
+) -> File {
+    record(name, limits.map(Some), |[x, y]| {
+        let (re, im) = f(x, y);
+        [re, im]
+    })
 }
 
 /// The file's text: a line for each constant and instruction
@@ -183,9 +210,12 @@ pub fn text(file: &File) -> String {
         items.join(",\n")
     }
     format!(
-        "{{\n  \"name\": {:?},\n  \"limit\": {},\n  \"consts\": [\n{}\n  ],\n  \"code\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"name\": {:?},\n  \"limit\": {},\n{}  \"consts\": [\n{}\n  ],\n  \"code\": [\n{}\n  ]\n}}\n",
         file.name,
         serde_json::to_string(&file.limit).unwrap(),
+        file.limit_im.map_or(String::new(), |l| {
+            format!("  \"limit_im\": {},\n", serde_json::to_string(&l).unwrap())
+        }),
         lines(&file.consts),
         lines(&file.code)
     )

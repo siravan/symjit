@@ -57,11 +57,22 @@ class InlineMath(unittest.TestCase):
         with np.errstate(invalid="ignore"):
             np.testing.assert_allclose(np.array(f(X)), [np.sin(X), np.cos(X)], rtol=1e-15)
 
-    def test_no_effect_on_complex(self):
-        z = np.linspace(0.1, 2, 50) + 0.3j
-        a = compile_func([x], [sp.exp(x) * sp.sin(x)], dtype="complex128", inline_math_all=True)
-        b = compile_func([x], [sp.exp(x) * sp.sin(x)], dtype="complex128")
-        np.testing.assert_array_equal(np.array(a(z)), np.array(b(z)))
+    def test_complex(self):
+        """the SIMD kernel of a complex function; single points still come from the C functions"""
+        X, Y = inputs()
+        Z, W = (X - 2) + 1j * Y, Y / 2 - 0.4j * X
+        eqs = [sp.exp(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y), sp.coth(x),
+               sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y)))]
+        f = sp.lambdify([x, y], eqs, modules=[{"coth": lambda v: 1 / np.tanh(v), "sech": lambda v: 1 / np.cosh(v),
+                                               "csch": lambda v: 1 / np.sinh(v)}, "numpy"])
+        want = np.array(f(Z, W))
+        for kw in OPTIONS + [dict(stable_math=True), dict(fast_complex=False)]:
+            for math in ("inline_math", "inline_math_all"):
+                with self.subTest(math=math, **kw):
+                    f = compile_func([x, y], eqs, dtype="complex128", verify=True, **{math: True}, **kw)
+                    np.testing.assert_allclose(np.array(f(Z, W)), want, rtol=1e-12, atol=1e-13)
+                    g = compile_func([x, y], eqs, dtype="complex128", **kw)
+                    np.testing.assert_array_equal(np.array(f(Z[0], W[0])), np.array(g(Z[0], W[0])))
 
     def test_ode(self):
         t = sp.Symbol("t")

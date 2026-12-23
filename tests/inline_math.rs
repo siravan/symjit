@@ -382,8 +382,8 @@ fn user_functions() -> Result<()> {
     Ok(())
 }
 
-/// No effect where the functions cannot be inlined: complex programs, code without fused
-/// multiply-adds, programs that call none
+/// No effect where the functions cannot be inlined: code without fused multiply-adds, programs that
+/// call none; in complex programs, only the SIMD kernel
 #[test]
 fn no_effect() -> Result<()> {
     let has = |app: &Application| {
@@ -397,8 +397,11 @@ fn no_effect() -> Result<()> {
     let mut c = config("native");
     c.set_inline_math_all(true);
     assert_eq!(has(&compile(&c)?), inlines());
+    // a complex program: the SIMD kernel only
     c.set_complex(true);
-    assert!(!has(&compile(&c)?));
+    let app = compile(&c)?;
+    assert_eq!(has(&app), inlines() && c.use_simd());
+    assert!(!app.mirs.contains(MirKind::MathShared) && !app.mirs.contains(MirKind::MathWide));
     #[cfg(target_arch = "x86_64")]
     {
         let mut c = config("amd-sse");
@@ -472,5 +475,194 @@ fn f32_kernels() -> Result<()> {
     assert!(!ok(&c, F32Kernel::Simd)?);
     c.set_inline_math_all(true);
     assert!(!ok(&c, F32Kernel::Scalar)?);
+    Ok(())
+}
+
+const COMPLEX_NAMES: [&str; 9] = [
+    "exp", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch",
+];
+
+/// Of two complex arguments: every function (`ln`, which is not inlined, too), nested calls, values that
+/// live across many calls, repeated shapes
+fn complex_model() -> (Vec<Expr>, Vec<Expr>) {
+    let (x, y) = (var("x"), var("y"));
+    let mut outs: Vec<Expr> = COMPLEX_NAMES.iter().map(|n| call(n, &x)).collect();
+    let xy = &(&x * &y) + &Expr::from(0.25);
+    let mut sum = &xy.clone() + &x.ln();
+    for (i, n) in COMPLEX_NAMES.iter().enumerate() {
+        let arg = &(&y * &Expr::from(0.5 + 0.1 * i as f64)) + &x;
+        sum = &(&sum + &(&call(n, &arg) * &xy)) - &x;
+    }
+    outs.push(sum);
+    outs.push((&x.sin().exp() + &y.cos()).sin());
+    let shape = |a: f64| &(&(&x * &Expr::from(a)).sin() * &y.exp()) + &(&y - &Expr::from(a)).cos();
+    outs.push(&(&shape(0.5) + &shape(1.5)) * &(&shape(1.25) - &shape(0.75)));
+    (vec![x, y], outs)
+}
+
+fn compile_complex(c: &Config) -> Result<Application> {
+    let (vars, outs) = complex_model();
+    Compiler::with_config(c.clone()).compile_params(&[], &outs, &vars)
+}
+
+fn complex_config(ty: &str) -> Config {
+    let mut c = config(ty);
+    c.set_complex(true);
+    c.set_fastmath(false);
+    c
+}
+
+/// `n` rows of two complex numbers
+fn complex_rows(n: usize) -> Vec<f64> {
+    (0..4 * n)
+        .map(|i| 0.1 + 1.7 * (i as f64 * 0.7391).sin())
+        .collect()
+}
+
+fn complex_matrix(mut app: Application, args: &[f64]) -> Result<Vec<f64>> {
+    let n = args.len() / 4;
+    let mut outs = vec![0.0; n * 2 * complex_model().1.len()];
+    app.prepare_simd();
+    assert_eq!(app.compiled_simd.is_some(), app.config.use_simd());
+    app.seal()?.evaluate_matrix(args, &mut outs, n);
+    Ok(outs)
+}
+
+fn assert_close(got: &[f64], want: &[f64], tag: &str) {
+    assert_eq!(got.len(), want.len());
+    for (i, (g, w)) in got.chunks(2).zip(want.chunks(2)).enumerate() {
+        let (d, size) = ((g[0] - w[0]).hypot(g[1] - w[1]), w[0].hypot(w[1]));
+        assert!(
+            d <= 1e-11 * size.max(1.0),
+            "{tag}, value {i}: {g:?}, not {w:?}"
+        );
+    }
+}
+
+/// The SIMD kernels of a complex program, whose real MIR (`complexify`) has the complex functions
+#[test]
+fn complex_programs() -> Result<()> {
+    if !inlines() || !complex_config("native").use_simd() || cfg!(target_arch = "riscv64") {
+        return Ok(());
+    }
+    let args = complex_rows(195); // 8 k + 3 rows
+    let more: [Variant; 3] = [
+        ("stable_math", |c| c.set_stable_math(true)),
+        ("fast_complex", |c| c.set_fast_complex(true)),
+        ("fast_complex opt3 simd512", |c| {
+            c.set_fast_complex(true);
+            c.set_opt_level(3);
+            c.enable_simd512(true)
+        }),
+    ];
+    for (name, variant) in VARIANTS.into_iter().chain(more) {
+        let mut c = complex_config("native");
+        variant(&mut c);
+        let plain = complex_matrix(compile_complex(&c)?, &args)?;
+        c.set_inline_math(true);
+        let app = compile_complex(&c)?;
+        assert!(app.mirs.contains(MirKind::MathSimd));
+        let got = complex_matrix(app, &args)?;
+        assert_close(&got, &plain, name);
+        // the last row is always the scalar kernel's (the C functions)
+        let last = plain.len() - plain.len() / 195;
+        assert_ne!(got[..last], plain[..last], "{name}");
+        assert_bits(&got[last..], &plain[last..], name);
+        // saved as without the option (but the option itself), and loaded
+        let mut bytes = Vec::new();
+        compile_complex(&c)?.save(&mut bytes)?;
+        let loaded = Application::load(&mut &bytes[..], &c)?;
+        assert!(loaded.mirs.contains(MirKind::MathSimd));
+        assert_bits(
+            &complex_matrix(loaded, &args)?,
+            &got,
+            &format!("{name} loaded"),
+        );
+    }
+    Ok(())
+}
+
+/// Arguments with a part at or above its limit, infinities and NaN: the values of the C functions, also
+/// for the rows that share a block with them
+#[test]
+fn complex_arguments_out_of_range() -> Result<()> {
+    if !inlines() || !complex_config("native").use_simd() || cfg!(target_arch = "riscv64") {
+        return Ok(());
+    }
+    let special = [
+        709.0,
+        -709.0,
+        710.5,
+        800.0,
+        -1e4,
+        1073741824.0,
+        -1e12,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    let mut z: Vec<f64> = Vec::new();
+    for (i, s) in special.iter().enumerate() {
+        for other in [0.0, 0.7, -3.0, *s] {
+            for (re, im) in [(*s, other), (other, *s)] {
+                z.extend([re, im]);
+                // other lanes of the block within the limits, or not
+                for k in 0..(i % 4) {
+                    z.extend([0.3 * k as f64, 1.0 - k as f64]);
+                }
+            }
+        }
+    }
+    let n = z.len() / 2;
+    let x = var("x");
+    let outs: Vec<Expr> = COMPLEX_NAMES.iter().map(|n| call(n, &x)).collect();
+    for simd512 in [false, true] {
+        for branch in [false, true] {
+            let mut c = complex_config("native");
+            c.enable_simd512(simd512);
+            c.set_simd_branch(branch);
+            let run = |c: &Config| -> Result<Vec<f64>> {
+                let mut app =
+                    Compiler::with_config(c.clone()).compile_params(&[], &outs, &[x.clone()])?;
+                app.prepare_simd();
+                assert!(app.compiled_simd.is_some());
+                let mut ys = vec![0.0; 2 * n * outs.len()];
+                app.seal()?.evaluate_matrix(&z, &mut ys, n);
+                Ok(ys)
+            };
+            let want = run(&c)?;
+            c.set_inline_math(true);
+            let got = run(&c)?;
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                let (row, f) = (i / 2 / outs.len(), COMPLEX_NAMES[i / 2 % outs.len()]);
+                let arg = &z[2 * row..2 * row + 2];
+                let same = g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan());
+                assert!(
+                    same || (g - w).abs() <= 2e-14 * w.abs(),
+                    "{f}({arg:?}), part {}: {g:e}, not {w:e}",
+                    i % 2
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Complex kernels compile and pass the register verifier on the architectures with SIMD kernels
+#[cfg(feature = "disasm")]
+#[test]
+fn complex_verified_for_every_architecture() -> Result<()> {
+    use symjit::DisassemblerOptions;
+    for ty in ["amd-avx;avx512=true", "arm"] {
+        for (name, variant) in VARIANTS {
+            let mut c = complex_config(ty);
+            variant(&mut c);
+            c.set_inline_math(true);
+            let mut app = compile_complex(&c).map_err(|e| e.context(format!("{ty} {name}")))?;
+            let listing = app.disassemble("simd", &DisassemblerOptions::new())?;
+            assert!(listing.contains("libm_cplx_exp"), "{ty} {name}\n{listing}");
+            assert!(!listing.contains(".byte"), "{ty} {name}");
+        }
+    }
     Ok(())
 }

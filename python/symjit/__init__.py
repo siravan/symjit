@@ -117,7 +117,7 @@ def compile_func(
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
-        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+        scalar kernel's (single points, the last rows of an array) in the last digits. In complex functions not `log`.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
         points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
@@ -260,7 +260,7 @@ def compile_ode(
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
-        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+        scalar kernel's (single points, the last rows of an array) in the last digits. In complex functions not `log`.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
         points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
@@ -390,7 +390,7 @@ def compile_jac(
             and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
         inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
             kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
-            scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+            scalar kernel's (single points, the last rows of an array) in the last digits. In complex functions not `log`.
         inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
             points). Implies `inline_math`.
         parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
@@ -603,7 +603,7 @@ def compile_evaluator(
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
-        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+        scalar kernel's (single points, the last rows of an array) in the last digits. In complex functions not `log`.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
         points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
@@ -780,7 +780,7 @@ def compile_composer(
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
     inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
-        scalar kernel's (single points, the last rows of an array) in the last digits. Only for `float64`.
+        scalar kernel's (single points, the last rows of an array) in the last digits. In complex functions not `log`.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
         points). Implies `inline_math`.
     parallel_mul (default `True`): try f64x4 SIMD indtructions to convert serial to parallel complex multiplications.

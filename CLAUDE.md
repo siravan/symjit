@@ -279,18 +279,21 @@ per-host baseline (run by hand, not in the test suite).
 
 12. **Inlined math functions** (`rust/libm/`; options `inline_math`, `opt_ext` `0x10`, and `inline_math_all`, `0x20`; both off by
    default): `exp`, `ln`, `log10`, `sin`, `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to
-   `Mem(1)`, straight-line, a `Gen` register for each value; compiled in with `include_str!`), which `DagAllocator::fragment` gives a
-   kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`), copies a finished MIR with `call sin` as `call @libm_sin`, a
+   `Mem(1)`, straight-line, a `Gen` register for each value; compiled in with `include_str!`), and `cplx_<name>.json`, the complex ones but
+   the logarithms (parts in `Mem(0)`, `Mem(1)`, results to `Mem(2)`, `Mem(3)`; the real functions they need are written into them), which `DagAllocator::fragment` gives a
+   kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`, called by `Application::with_mir`,
+   after complexification), copies a finished MIR with `call sin` as `call @libm_sin`, a
    funclet at its end; the copies are MIRs of their own: `MirKind::MathSimd` (the SIMD kernel's; the only one with `inline_math`),
    `MathShared` (scalar, fast, interpreter) and `MathWide` (scalar on AArch64/RISC-V). `Shared`, `Wide` and what `save` and `dump` write never
    change. Their added constants are in `Mir::consts` only (`Builder::consts_of`). `sin` and `cos` hold below `limit` (2^30): a test at the
    call sends other arguments to the C function, and mixed SIMD lanes to the scalar kernel (`simd_branch`: all lanes to the C
-   function). Real programs only, and only with FMA (`Config::may_inline_math`: not `amd-sse`); user functions shadow the
-   library's. With `inline_math_all` every kernel and the interpreter (whose fused operations are fused, `utils::fma`) have the same
-   bits. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack.
+   function). Complex programs: the SIMD kernel only, also with `inline_math_all`; the test is on both parts. Only with FMA
+   (`Config::may_inline_math`: not `amd-sse`); user functions shadow the library's. With `inline_math_all` every kernel of a real program and the interpreter (whose fused operations are fused, `utils::fma`) have the same
+   bits. `mir::is_leaf_funclet` names the funclets that ARM and RISC-V call without saving the return address on the stack:
+   a fragment must call nothing, neither a funclet nor (as in any funclet) a C function; the verifier checks it.
    The fragments are written from `source.rs`, generic functions that only the tests compile (`f64` is the reference, `trace.rs`
    the writer): after changing it run `SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date` and, with mpmath,
-   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, the test's points). Tests:
+   `python rust/libm/points.py --count 100000 --write` (the accuracy study, and `points.txt`, `points_complex.txt`, the tests' points). Tests:
    `rust/libm/tests.rs`, `tests/inline_math.rs`, `python/tests/test_inline_math.py`.
 
 ## Things that bite

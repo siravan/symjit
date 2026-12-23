@@ -480,15 +480,14 @@ impl Builder {
             );
         }
 
-        self.inline_math(mir, &mut mirs)?;
-
         Ok(mirs)
     }
 
     /// `inline_math`: adds the MIRs with the math functions as funclets (`crate::libm::inline`),
     /// copies of finished MIRs, so that the others (and `save`, `dump`) do not change. None for a
-    /// program without such calls.
-    fn inline_math(&self, mir: &Mir, mirs: &mut MirLibrary) -> Result<()> {
+    /// program without such calls. `mir` is the shared one; a complex program's MIRs are complexified
+    /// first (`Application::with_mir`).
+    pub fn inline_math(&self, mir: &Mir, mirs: &mut MirLibrary) -> Result<()> {
         let config = &self.config;
         if !config.inline_math() {
             return Ok(());

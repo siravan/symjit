@@ -251,6 +251,130 @@ pub fn csch<T: Ops>(x: T) -> T {
     signed(num.div(den), x)
 }
 
+/************************* complex functions **************************/
+
+// Of x + iy, from the real functions of x and y: a complex function is one fragment, the real ones
+// written into it, sin y and cos y from one reduction and sinh x and cosh x from one exponential.
+// They hold for |x| and |y| below the limits (`tests::COMPLEX`), and each part has a small error of its
+// own, also where the other one is much larger.
+
+/// (sin(x), cos(x))
+fn sin_cos<T: Ops>(x: T) -> (T, T) {
+    let (n, r, y) = reduce_pio2(x);
+    let (s, c) = (sin_kernel(r, y), cos_kernel(r, y));
+    let sin = T::select(x.abs().lt(x.lit(SIN_SMALL)), x, by_quadrant(n, s, c));
+    (sin, by_quadrant(n.add(x.lit(1.0)), s, c))
+}
+
+/// (sinh(x), cosh(x), e^-|x| / 2)
+fn sinh_cosh<T: Ops>(x: T) -> (T, T, T) {
+    let a = x.abs();
+    let h = exp_scaled(a, -1.0);
+    let q = x.lit(0.25).div(h);
+    let s = T::select(a.lt(x.lit(1.0)), sinh_small(a, a.mul(a)), h.sub(q));
+    (signed(s, x), h.add(q), q)
+}
+
+fn neg<T: Ops>(x: T) -> T {
+    x.xor(x.lit(-0.0))
+}
+
+pub fn cplx_exp<T: Ops>(x: T, y: T) -> (T, T) {
+    let e = exp(x);
+    let (s, c) = sin_cos(y);
+    (e.mul(c), e.mul(s))
+}
+
+pub fn cplx_sin<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(x);
+    let (sh, ch, _) = sinh_cosh(y);
+    (s.mul(ch), c.mul(sh))
+}
+
+pub fn cplx_cos<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(x);
+    let (sh, ch, _) = sinh_cosh(y);
+    (c.mul(ch), neg(s.mul(sh)))
+}
+
+pub fn cplx_sinh<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(y);
+    let (sh, ch, _) = sinh_cosh(x);
+    (sh.mul(c), ch.mul(s))
+}
+
+pub fn cplx_cosh<T: Ops>(x: T, y: T) -> (T, T) {
+    let (s, c) = sin_cos(y);
+    let (sh, ch, _) = sinh_cosh(x);
+    (ch.mul(c), sh.mul(s))
+}
+
+/// |x| from which on sinh(x)^2 + 1 is sinh(x)^2 and |sinh(x)| is cosh(x)
+const LARGE: f64 = 22.0;
+
+/// (sinh x cosh x + i sin y cos y) / (sinh^2 x + cos^2 y); a sum of squares, so no cancellation at the
+/// poles. For large x, +-1 + i sin y cos y / cosh^2 x, whose square would overflow: 1 / cosh x is
+/// 4 (e^-x / 2) there.
+pub fn cplx_tanh<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let (s, c) = sin_cos(y);
+    let (sh, ch, q) = sinh_cosh(x);
+    let large = l(LARGE).lt(x.abs());
+    let d = T::select(large, ch, sh.fma(sh, c.mul(c)));
+    let im = s.mul(c).div(d).mul(T::select(large, q.mul(l(4.0)), l(1.0)));
+    let re = T::select(large, signed(l(1.0), x), sh.mul(ch).div(d));
+    (re, im)
+}
+
+/// For coth and csch, whose denominator sinh^2 x + sin^2 y underflows for small arguments:
+/// (sinh x, sin y) times the third value, a power of two, usually 1
+fn scaled<T: Ops>(sh: T, s: T) -> (T, T, T) {
+    const TINY: f64 = f64::from_bits((1023 - 500) << 52); // 2^-500
+    const UP: f64 = f64::from_bits((1023 + 600) << 52);
+    let small = sh.abs().max(s.abs()).lt(s.lit(TINY));
+    let k = T::select(small, s.lit(UP), s.lit(1.0));
+    (sh.mul(k), s.mul(k), k)
+}
+
+/// (sinh x cosh x - i sin y cos y) / (sinh^2 x + sin^2 y), for large x as tanh
+pub fn cplx_coth<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let (s, c) = sin_cos(y);
+    let (sh, ch, q) = sinh_cosh(x);
+    let (sh, s, k) = scaled(sh, s);
+    let large = l(LARGE).lt(x.abs());
+    let d = T::select(large, ch, sh.fma(sh, s.mul(s)));
+    let k = T::select(large, q.mul(l(4.0)), k);
+    let im = s.mul(c).div(d).mul(k);
+    let re = T::select(large, signed(l(1.0), x), sh.mul(ch).div(d).mul(k));
+    (re, neg(im))
+}
+
+/// (cosh x cos y - i sinh x sin y) / (sinh^2 x + cos^2 y); for large x, (cos y -+ i sin y) / cosh x
+pub fn cplx_sech<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let (s, c) = sin_cos(y);
+    let (sh, ch, _) = sinh_cosh(x);
+    let large = l(LARGE).lt(x.abs());
+    let d = T::select(large, ch, sh.fma(sh, c.mul(c)));
+    let a = T::select(large, l(1.0), ch);
+    let b = T::select(large, signed(l(1.0), x), sh);
+    (a.mul(c).div(d), neg(b.mul(s).div(d)))
+}
+
+/// (sinh x cos y - i cosh x sin y) / (sinh^2 x + sin^2 y); for large x, (+-cos y - i sin y) / cosh x
+pub fn cplx_csch<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let (s, c) = sin_cos(y);
+    let (sh, ch, _) = sinh_cosh(x);
+    let (sh, s, k) = scaled(sh, s);
+    let large = l(LARGE).lt(x.abs());
+    let d = T::select(large, ch, sh.fma(sh, s.mul(s)));
+    let a = T::select(large, l(1.0), ch);
+    let b = T::select(large, signed(l(1.0), x), sh);
+    (b.mul(c).div(d).mul(k), neg(a.mul(s).div(d).mul(k)))
+}
+
 /***************************** logarithms *****************************/
 
 // fdlibm's: x = 2^k (1 + f) with 1 + f in [sqrt(2)/2, sqrt(2)] (subnormals times 2^54 first), and
@@ -333,6 +457,9 @@ pub fn log10<T: Ops>(x: T) -> T {
 /// it on, and for infinities and NaN. 2^30.
 pub const TRIG_LIMIT: f64 = 1073741824.0;
 
+/// 2^-26: below it sin(x) is x (which keeps the sign of a zero)
+const SIN_SMALL: f64 = 1.4901161193847656e-8;
+
 /// pi/2 = PIO2[0] + PIO2[1] + PIO2[2] to 160 bits
 const PIO2: [f64; 3] = [
     std::f64::consts::FRAC_PI_2,
@@ -404,8 +531,7 @@ fn by_quadrant<T: Ops>(n: T, s: T, c: T) -> T {
 pub fn sin<T: Ops>(x: T) -> T {
     let (n, r, y) = reduce_pio2(x);
     let v = by_quadrant(n, sin_kernel(r, y), cos_kernel(r, y));
-    // sin(x) = x below 2^-26, and the sign of a zero is kept
-    T::select(x.abs().lt(x.lit(1.4901161193847656e-8)), x, v)
+    T::select(x.abs().lt(x.lit(SIN_SMALL)), x, v)
 }
 
 /// sin(x + pi/2)

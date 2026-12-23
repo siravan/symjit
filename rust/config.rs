@@ -1247,21 +1247,22 @@ impl Config {
     /// `inline_math`: the SIMD kernel computes `exp`, `ln`, `log10`, `sin`, `cos` and the hyperbolic
     /// functions itself (`crate::libm`), on all lanes at once, instead of calling the C library once
     /// per lane. The other kernels call the C functions, whose results can differ by a few units in the
-    /// last place. In real programs, and with fused multiply-adds only (not `amd-sse`); elsewhere
-    /// the option has no effect. The MIR saved does not change.
+    /// last place. In complex programs too (`exp`, `sin`, `cos` and the hyperbolic functions). With
+    /// fused multiply-adds only (not `amd-sse`); elsewhere the option has no effect. The MIR saved does
+    /// not change.
     pub fn inline_math(&self) -> bool {
         self.test_ext(INLINE_MATH | INLINE_MATH_ALL) && self.may_inline_math()
     }
 
     /// `inline_math_all`: every kernel and the interpreter compute them, with the same bits. For
-    /// tests: the C library's functions are faster for one value at a time. Implies `inline_math`.
+    /// tests: the C library's functions are faster for one value at a time. Implies `inline_math`,
+    /// which is all it is in a complex program.
     pub fn inline_math_all(&self) -> bool {
-        self.test_ext(INLINE_MATH_ALL) && self.may_inline_math()
+        self.test_ext(INLINE_MATH_ALL) && self.may_inline_math() && !self.is_complex()
     }
 
     fn may_inline_math(&self) -> bool {
-        !self.is_complex()
-            && (self.has_avx() || self.is_arm64() || self.is_riscv64() || self.is_bytecode())
+        self.has_avx() || self.is_arm64() || self.is_riscv64() || self.is_bytecode()
     }
 
     /// Enables the inlined math functions in the SIMD kernel (`inline_math`).

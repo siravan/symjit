@@ -279,6 +279,15 @@ impl DagAllocator {
         }
     }
 
+    /// For the bodies of funclets called from kernels with the registers of `pool` (`fragment`): all of
+    /// them, because the kernels keep nothing in registers across a call. A complexified kernel has
+    /// a real one's, not the pairs that its own values are limited to (`BridgeAllocator::registers`).
+    pub fn for_funclets(config: &Config, pool: Pool) -> DagAllocator {
+        let mut real = config.clone();
+        real.set_complex(false);
+        DagAllocator::new(&real, pool)
+    }
+
     /// What `fragment`'s code depends on: the registers, as a mask, and `spares_factors`
     pub fn registers(&self) -> (u32, bool) {
         let mask = self.pool.iter().fold(0, |m, r| m | (1 << r));

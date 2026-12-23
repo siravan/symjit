@@ -4,8 +4,13 @@
 //!
 //! A fragment (`<name>.json`) is real, straight-line MIR that reads its argument from `Mem(0)`, writes
 //! the result to `Mem(1)` and has a register for each value, whatever their number: `DagAllocator::fragment`
-//! makes it the body of a funclet with the registers of a kernel, without using memory. The files are
-//! made from the generic functions of `source.rs`, which the tests check:
+//! makes it the body of a funclet with the registers of a kernel, without using memory. A complex
+//! function (`cplx_<name>`) reads the parts of its argument from `Mem(0)` and `Mem(1)` and writes those
+//! of the result to `Mem(2)` and `Mem(3)`; it is real MIR too, for complexified kernels. A fragment calls
+//! nothing: on ARM and RISC-V the return address of such a leaf is kept in a register that a second
+//! call would overwrite, and no funclet may call a C function. So the complex functions contain the
+//! code of the real ones they need. The files are made from the generic functions of `source.rs`, which
+//! the tests check:
 //!
 //! ```text
 //! SYMJIT_LIBM_WRITE=1 cargo test --release --lib libm::tests::up_to_date
@@ -15,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::bridge::Pool;
@@ -37,7 +42,28 @@ macro_rules! files {
     };
 }
 
-files!["exp", "ln", "log10", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch"];
+files![
+    "exp",
+    "ln",
+    "log10",
+    "sin",
+    "cos",
+    "sinh",
+    "cosh",
+    "tanh",
+    "coth",
+    "sech",
+    "csch",
+    "cplx_exp",
+    "cplx_sin",
+    "cplx_cos",
+    "cplx_sinh",
+    "cplx_cosh",
+    "cplx_tanh",
+    "cplx_coth",
+    "cplx_sech",
+    "cplx_csch"
+];
 
 /// a fragment as its file has it
 #[derive(Serialize, Deserialize)]
@@ -45,6 +71,9 @@ struct File {
     name: String,
     /// for |x| >= limit, infinities and NaN the kernels call the C function
     limit: Option<f64>,
+    /// the same for the imaginary part; only complex functions have it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_im: Option<f64>,
     /// bit patterns (`json::const_bits`)
     consts: Vec<String>,
     code: Vec<Instruction>,
@@ -53,7 +82,8 @@ struct File {
 /// A function of the library. The indices of the constants in `code` are those of `consts`.
 pub struct Fragment {
     pub name: String,
-    pub limit: Option<f64>,
+    /// of the argument, or of its real and imaginary parts
+    pub limits: [Option<f64>; 2],
     pub consts: Vec<f64>,
     pub code: Vec<Instruction>,
 }
@@ -64,15 +94,21 @@ impl Fragment {
         let consts: Result<Vec<f64>> = file.consts.iter().map(|c| json::parse_bits(c)).collect();
         Ok(Fragment {
             name: file.name,
-            limit: file.limit,
+            limits: [file.limit, file.limit_im],
             consts: consts?,
             code: file.code,
         })
     }
 
-    /// The body of its funclet (argument and result in `Ret`) with the registers of `dag`
+    pub fn is_complex(&self) -> bool {
+        self.name.starts_with("cplx_")
+    }
+
+    /// The body of its funclet (argument and result in `Ret`; of a complex function, their imaginary
+    /// parts in `Temp`) with the registers of `dag` (`DagAllocator::for_funclets`)
     pub fn body(&self, dag: &DagAllocator) -> Result<Vec<Instruction>> {
-        dag.fragment(&self.code, 1, 1)
+        let n = if self.is_complex() { 2 } else { 1 };
+        dag.fragment(&self.code, n, n)
             .with_context(|| format!("the math function {}", self.name))
     }
 }
@@ -94,15 +130,20 @@ pub fn fragment(name: &str) -> Option<Rc<Fragment>> {
 /// The labels of the inlined functions (`@libm_<name>`) and of the pass: reserved (`Mir::validate`)
 pub const PREFIX: &str = "@libm_";
 
-/// The library's function that a call of `op` in a real program is, if any: not a function of the
-/// user's (`Defuns`), which shadows the built-in one. `log` is the decimal logarithm (as in
-/// `VirtualTable`): the front ends where it is the natural one call `ln`.
-fn library_name<'a>(config: &Config, op: &'a str) -> Option<&'a str> {
+/// The library's function that a call of `op` is, if any: not a function of the user's (`Defuns`),
+/// which shadows the built-in one. In a real program `log` is the decimal logarithm (as in
+/// `VirtualTable`): the front ends where it is the natural one call `ln`. In a complex program every
+/// function is the complex one, as for `Mir::find_op`.
+fn library_name(config: &Config, op: &str) -> Option<&'static str> {
     if config.user_func(op).is_some() {
         return None;
     }
-    let name = if op == "log" { "log10" } else { op };
-    FILES.iter().any(|(n, _)| *n == name).then_some(name)
+    let name = match op {
+        _ if config.is_complex() => &format!("cplx_{op}"),
+        "log" => "log10",
+        op => op,
+    };
+    FILES.iter().find(|(n, _)| *n == name).map(|(n, _)| *n)
 }
 
 /// The function's body (`Fragment::body`) with the registers of `pool`, kept for the next kernel
@@ -111,7 +152,7 @@ fn body(name: &str, config: &Config, pool: Pool) -> Result<Rc<Vec<Instruction>>>
     thread_local! {
         static BODIES: RefCell<Bodies> = RefCell::default();
     }
-    let dag = DagAllocator::new(config, pool);
+    let dag = DagAllocator::for_funclets(config, pool);
     let (registers, spares) = dag.registers();
     let key = (name.to_string(), registers, spares);
     if let Some(body) = BODIES.with_borrow(|b| b.get(&key).cloned()) {
@@ -144,12 +185,14 @@ impl Consts {
     }
 }
 
-/// `mir`, a finished MIR (allocated and compacted) of a real program, with its calls of the library's
-/// functions computed inline: each `call sin` becomes `call @libm_sin`, a funclet at the end of the
+/// `mir`, a finished MIR (allocated and compacted; of a complex program, also complexified), with its
+/// calls of the library's functions computed inline: each `call sin` becomes `call @libm_sin`, a funclet at the end of the
 /// code (one for each function, with the registers of `pool`); None if it has no such call.
 ///
-/// Both calls have the argument and result in `Ret`, and the allocators keep nothing in other
-/// registers across a call. A function with a limit (`sin`, `cos`) is called so:
+/// Both calls have the argument and result in `Ret` (complexified, in `Ret` and `Temp`), and the
+/// allocators keep nothing in other registers across a call. A function with a limit (`sin`, `cos`, the
+/// complex ones: |x| < limit is |re z| < limit and |im z| < limit_im) is called so, outside the
+/// funclet, which may not call the C function:
 ///
 /// ```text
 /// if |x| < limit goto @libm_in_<k>      (in a SIMD kernel, if all lanes are)
@@ -163,10 +206,13 @@ impl Consts {
 pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
     let named = |q: &Instruction| match q {
         Instruction::Call { label, num_args: 1 } => {
-            library_name(config, label).map(|n| n.to_string())
+            library_name(config, label)
         }
         _ => None,
     };
+    if config.is_complex() != mir.code.is_complexified {
+        return Err(anyhow!("math functions are inlined in real MIR"));
+    }
     if !mir.code.iter().any(|q| named(&q).is_some()) {
         return Ok(None);
     }
@@ -175,7 +221,7 @@ pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
     out.count_stack = mir.count_stack;
     out.code.is_complexified = mir.code.is_complexified;
     let mut consts = Consts::new(mir.consts.clone());
-    let mut names: Vec<String> = Vec::new(); // the functions used, in order
+    let mut names: Vec<&str> = Vec::new(); // the functions used, in order
 
     for (k, q) in mir.code.iter().enumerate() {
         let Some(name) = named(&q) else {
@@ -186,24 +232,28 @@ pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
             label: format!("{PREFIX}{name}"),
             num_args: 0,
         };
-        if let Some(limit) = fragment(&name).unwrap().limit {
+        let limits = fragment(name).unwrap().limits;
+        if limits[0].is_some() {
             let (inside, after) = (format!("{PREFIX}in_{k}"), format!("{PREFIX}out_{k}"));
-            let (a, l) = (Reg::Gen(0), Reg::Gen(1));
-            out.code.push(&Instruction::Uni {
-                op: UniOp::Abs,
-                dst: a,
-                s1: Reg::Ret,
-            });
-            out.code.push(&Instruction::LoadConst {
-                dst: l,
-                idx: consts.index(limit),
-            });
-            out.code.push(&Instruction::Bi {
-                op: BinOp::LittleThan, // false for a NaN
-                dst: a,
-                s1: a,
-                s2: l,
-            });
+            let (a, b, l) = (Reg::Gen(0), Reg::Gen(1), Reg::Gen(2));
+            let bi = |op, dst, s1, s2| Instruction::Bi { op, dst, s1, s2 };
+            for ((x, limit), dst) in [Reg::Ret, Reg::Temp].into_iter().zip(limits).zip([a, b]) {
+                let Some(limit) = limit else { continue };
+                out.code.push(&Instruction::Uni {
+                    op: UniOp::Abs,
+                    dst,
+                    s1: x,
+                });
+                out.code.push(&Instruction::LoadConst {
+                    dst: l,
+                    idx: consts.index(limit),
+                });
+                // false for a NaN
+                out.code.push(&bi(BinOp::LittleThan, dst, dst, l));
+            }
+            if limits[1].is_some() {
+                out.code.push(&bi(BinOp::And, a, a, b));
+            }
             out.branch_if(a, &inside, true);
             out.code.push(&q);
             out.branch(&after);

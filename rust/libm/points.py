@@ -6,7 +6,8 @@
 evaluates the reference implementation (the kernels have the same bits, which the tests check) at N
 random arguments per range of each function, prints the largest error of each range in ulp, and with
 `--write` puts the worst points of each range, and some others, in `points.txt`, which
-`libm::tests::accuracy` reads. Needs mpmath and cargo."""
+`libm::tests::accuracy` reads. The complex functions (`cplx_exp`, ...) have the error of the worse part of
+the result, each in its own ulp, and `points_complex.txt`. Needs mpmath and cargo."""
 
 import argparse
 import math
@@ -29,6 +30,25 @@ EXACT = {
     "exp": mp.exp, "ln": mp.log, "log10": mp.log10, "sin": mp.sin, "cos": mp.cos,
     "sinh": mp.sinh, "cosh": mp.cosh, "tanh": mp.tanh, "coth": mp.coth, "sech": mp.sech,
     "csch": mp.csch,
+}
+
+
+def square(a, b):
+    return a * a + b * b
+
+
+# the parts of f(x + iy) from real functions, so that each has all its digits
+S, C, SH, CH = mp.sin, mp.cos, mp.sinh, mp.cosh
+COMPLEX = {
+    "cplx_exp": lambda x, y: (mp.exp(x) * C(y), mp.exp(x) * S(y)),
+    "cplx_sin": lambda x, y: (S(x) * CH(y), C(x) * SH(y)),
+    "cplx_cos": lambda x, y: (C(x) * CH(y), -S(x) * SH(y)),
+    "cplx_sinh": lambda x, y: (SH(x) * C(y), CH(x) * S(y)),
+    "cplx_cosh": lambda x, y: (CH(x) * C(y), SH(x) * S(y)),
+    "cplx_tanh": lambda x, y: (SH(x) * CH(x) / square(SH(x), C(y)), S(y) * C(y) / square(SH(x), C(y))),
+    "cplx_coth": lambda x, y: (SH(x) * CH(x) / square(SH(x), S(y)), -S(y) * C(y) / square(SH(x), S(y))),
+    "cplx_sech": lambda x, y: (CH(x) * C(y) / square(SH(x), C(y)), -SH(x) * S(y) / square(SH(x), C(y))),
+    "cplx_csch": lambda x, y: (SH(x) * C(y) / square(SH(x), S(y)), -CH(x) * S(y) / square(SH(x), S(y))),
 }
 
 
@@ -105,24 +125,56 @@ RANGES = {
 }
 
 
-def error(job):
+def both(a, b, swap=False):
+    """a point with its parts from a and b"""
+    return lambda r: (b(r), a(r))[:: 1 if swap else -1]
+
+
+def complex_ranges(name):
+    """(label, sample) for (the part of the hyperbolic functions, the angle); sin and cos have them
+    the other way around"""
+    top = 708 if name == "cplx_exp" else 710
+    swap = name in ("cplx_sin", "cplx_cos")
+    either = lambda a, b: lambda r: r.uniform(a, b) * r.choice([-1, 1])
+    return [
+        ("both < 4", both(uniform(-4, 4), uniform(-4, 4), swap)),
+        ("tiny", both(SMALL, SMALL, swap)),
+        ("very tiny", both(log_uniform(-1000, -400), log_uniform(-1000, -400), swap)),
+        ("near a pole", both(log_uniform(-60, -2), near_multiple, swap)),
+        ("20 to 24", both(either(20, 24), uniform(-10, 10), swap)),
+        ("large", both(uniform(-top, top), uniform(-TRIG_LIMIT, TRIG_LIMIT), swap)),
+        ("tiny angle", both(uniform(-40, 40), SMALL, swap)),
+    ]
+
+
+RANGES.update({name: complex_ranges(name) for name in COMPLEX})
+
+
+def error_of(got, exact):
     """(error in ulp, the exact result as y + e ulp)"""
-    name, x, got = job
-    exact = EXACT[name](mpf(x))
     y = float(exact)
     return float(abs(mpf(got) - exact) / mpf(math.ulp(y))), y, float((exact - mpf(y)) / mpf(math.ulp(y)))
+
+
+def error(job):
+    """(the error in ulp, then for each part of the result (y, e), the exact one being y + e ulp)"""
+    name, x, got = job
+    exact = COMPLEX[name](mpf(x[0]), mpf(x[1])) if name in COMPLEX else (EXACT[name](mpf(x[0])),)
+    parts = [error_of(g, e) for g, e in zip(got, exact)]
+    return max(p[0] for p in parts), [p[1:] for p in parts]
 
 
 def evaluate(points):
     with tempfile.TemporaryDirectory() as d:
         file = Path(d) / "points.in"
-        file.write_text("".join(f"{name} {bits(x)}\n" for name, x in points))
+        file.write_text("".join(f"{name} {' '.join(map(bits, x))}\n" for name, x in points))
         subprocess.run(["cargo", "test", "--release", "--lib", "--quiet", "libm::tests::evaluate"],
                        cwd=HERE.parent.parent, env={**os.environ, "SYMJIT_LIBM_EVAL": str(file)},
                        check=True, stdout=subprocess.DEVNULL)
         lines = file.with_suffix(".out").read_text().split("\n")[:-1]
     assert len(lines) == len(points)
-    return [double(line.split(" ")[2]) for line in lines]
+    return [[double(v) for v in line.split(" ")[1 if name in COMPLEX else 2:]]
+            for line, (name, _) in zip(lines, points)]
 
 
 def main():
@@ -138,24 +190,30 @@ def main():
             r = random.Random(f"{name} {label}")
             xs = closest_multiples() if sample is None else [sample(r) for _ in range(args.count)]
             ranges.append((name, label, len(points), len(points) + len(xs)))
-            points += [(name, x) for x in xs]
+            points += [(name, x if name in COMPLEX else (x,)) for x in xs]
     got = evaluate(points)
     jobs = [(name, x, y) for (name, x), y in zip(points, got)]
     with multiprocessing.Pool(args.jobs) as pool:
         errors = pool.map(error, jobs, chunksize=2000)
 
-    lines = ["# name, x, and the result by mpmath as y + e ulp (bit patterns); by points.py\n"]
+    head = "# name, x, and the result by mpmath as y + e ulp (bit patterns); by points.py\n"
+    head_complex = "# name, re, im, and for each part of the result y and e (y + e ulp; bit patterns); by points.py\n"
+    lines, lines_complex = [head], [head_complex]
     for name, label, a, b in ranges:
         order = sorted(range(a, b), key=lambda i: -errors[i][0])
         w = order[0]
         over = sum(errors[i][0] > 1 for i in order) / len(order)
-        print(f"{name:6} {label:14} {errors[w][0]:7.3f} ulp at {points[w][1]!r:26} {over:8.3%} above 1 ulp")
+        x = points[w][1] if name in COMPLEX else points[w][1][0]
+        print(f"{name:9} {label:14} {errors[w][0]:7.3f} ulp at {x!r:26} {over:8.3%} above 1 ulp")
         rest = random.Random(name).sample(order[KEEP:], min(OTHERS, len(order) - KEEP))
         for i in dict.fromkeys(order[:KEEP] + rest):
-            _, y, e = errors[i]
-            lines.append(f"{name} {bits(points[i][1])} {bits(y)} {bits(e)}\n")
+            values = [*points[i][1], *(v for part in errors[i][1] for v in part)]
+            line = f"{name} {' '.join(map(bits, values))}\n"
+            (lines_complex if name in COMPLEX else lines).append(line)
     if args.write:
-        (HERE / "points.txt").write_text("".join(lines))
+        for file, text in [("points.txt", lines), ("points_complex.txt", lines_complex)]:
+            if len(text) > 1:
+                (HERE / file).write_text("".join(text))
 
 
 if __name__ == "__main__":

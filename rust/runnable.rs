@@ -134,6 +134,8 @@ impl Application {
                 mirs.insert(MirKind::Wide, wide);
             }
 
+            prog.builder.inline_math(&complexified, &mut mirs)?;
+
             if config.fast_complex() && mir.check_gens(&config, Generated::Scalar).is_err() {
                 // registers only a SIMD generator can encode (hand-made MIR): the bytecode
                 // runs the scalar calls
@@ -159,6 +161,7 @@ impl Application {
             mirs.insert(MirKind::Original, mir);
             mir = complexified;
         } else {
+            prog.builder.inline_math(&mir, &mut mirs)?;
             compiled = Self::compile_scalar(&config, &mirs, &mir, &mut prog)?;
         }
 
