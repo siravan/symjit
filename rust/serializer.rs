@@ -52,6 +52,9 @@ const SAVE_ARGS: u8 = 15;
 // `SaveArgs` with `first` > 0: the flags byte, then `first`; as `REG_RAW`, never saved
 const SAVE_ARGS_FROM: u8 = 16;
 
+// dst, cond, true_val, false_val (one byte each)
+const SELECT: u8 = 17;
+
 const FUSED_MUL_ADD: u8 = 32;
 const FUSED_MUL_SUB: u8 = 33;
 const FUSED_NEG_MUL_ADD: u8 = 34;
@@ -111,6 +114,8 @@ const BINOP_AND_NOT: u8 = BinOp::AndNot as u8;
 const BINOP_OR: u8 = BinOp::Or as u8;
 const BINOP_XOR: u8 = BinOp::Xor as u8;
 const BINOP_COMPLEX: u8 = BinOp::Complex as u8;
+const BINOP_MIN: u8 = BinOp::Min as u8;
+const BINOP_MAX: u8 = BinOp::Max as u8;
 
 #[derive(Clone)]
 pub struct MirWriter {
@@ -265,6 +270,18 @@ impl MirWriter {
                 self.reg(*true_val);
                 self.reg(*false_val);
                 self.loc(*cond);
+            }
+            Instruction::Select {
+                dst,
+                cond,
+                true_val,
+                false_val,
+            } => {
+                self.append_byte(SELECT);
+                self.reg(*dst);
+                self.reg(*cond);
+                self.reg(*true_val);
+                self.reg(*false_val);
             }
             Instruction::Call {
                 label, num_args, ..
@@ -752,6 +769,18 @@ impl MirIterator {
                 s1,
                 s2,
             }),
+            BINOP_MIN => Ok(Instruction::Bi {
+                op: BinOp::Min,
+                dst,
+                s1,
+                s2,
+            }),
+            BINOP_MAX => Ok(Instruction::Bi {
+                op: BinOp::Max,
+                dst,
+                s1,
+                s2,
+            }),
             _ => Err(anyhow!("undefined BinaryOp")),
         }
     }
@@ -873,6 +902,18 @@ impl MirIterator {
                     true_val,
                     false_val,
                     cond,
+                })
+            }
+            SELECT => {
+                let dst = self.reg()?;
+                let cond = self.reg()?;
+                let true_val = self.reg()?;
+                let false_val = self.reg()?;
+                Ok(Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
                 })
             }
             FUSED_MUL_ADD => {

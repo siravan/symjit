@@ -33,7 +33,7 @@ NAN, INF = np.nan, np.inf
 
 # PLATFORM-DEPENDENT: on x86-64, `x > y` and `x >= y` are true when an operand is NaN (a known
 # deviation); the other architectures (aarch64 fcmgt/fcmge, RISC-V fgt.d/fge.d) follow IEEE and give
-# false. Min and Max are selects on `x <= y` and `x >= y` (builder.rs), so Max(NaN, y) follows suit.
+# false. Min and Max follow one rule everywhere: `x < y ? x : y` and `x > y ? x : y` (x86's minsd, maxsd).
 HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
 expected_failure_on_x86 = unittest.expectedFailure if HOST_X86 else (lambda f: f)
 
@@ -158,18 +158,28 @@ class SpecialValues(unittest.TestCase):
         self.check_binary("Max", sp.Max(x, y), np.maximum, finite, signed_zero=False)
 
     def test_min_max_nan_operand(self):
-        # DOCUMENTED BEHAVIOR: when an operand is NaN, Min returns its second operand; Max returns its
-        # first one on x86-64 and its second one elsewhere (see HOST_X86 above). The result depends
+        # DOCUMENTED BEHAVIOR: when an operand is NaN, Min and Max return their second operand, on every
+        # target (up to 2.31.1, Max returned the first one on x86-64). The result depends
         # on the operand order (sympy also sorts the arguments of Min/Max). It is neither numpy's
         # `minimum`/`maximum` (NaN propagates) nor `fmin`/`fmax` (NaN is ignored).
         pts = np.array([NAN, 1.0, -2.0, INF])
-        for expr, name, pick in ((sp.Min(x, y), "Min", lambda a, b: b), (sp.Max(x, y), "Max", (lambda a, b: a) if HOST_X86 else (lambda a, b: b))):
+        for expr, name in ((sp.Min(x, y), "Min"), (sp.Max(x, y), "Max")):
             f = compile_func([x, y], [expr])
             for a, b in itertools.product(pts, pts):
                 if np.isnan(a) or np.isnan(b):
                     got = float(np.ravel(f(float(a), float(b)))[0])
-                    want = float(pick(a, b))
+                    want = float(b)
                     self.assertTrue(got == want or (np.isnan(got) and np.isnan(want)), f"{name}({a}, {b}) = {got}")
+        # the kernels and the bytecode interpreter alike, zeros too
+        a, b = (p.ravel() for p in np.meshgrid(BINARY_POINTS, BINARY_POINTS))
+        for expr, pick in ((sp.Min(x, y), a < b), (sp.Max(x, y), a > b)):
+            want = np.where(pick, a, b)
+            for kw in (*OPTIONS, dict(ty="bytecode")):
+                with self.subTest(expr=str(expr), **kw):
+                    got = np.ravel(compile_func([x, y], [expr], **kw)(a, b))
+                    np.testing.assert_array_equal(got, want)
+                    ok = ~np.isnan(want)
+                    np.testing.assert_array_equal(np.signbit(got[ok]), np.signbit(want[ok]))
 
     # ---------------------------------------------------------------- Mod and Heaviside
     def test_mod_finite(self):
@@ -200,12 +210,36 @@ class SpecialValues(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_heaviside_nan(self):
-        # KNOWN DEVIATION: Heaviside(NaN) = 1 (numpy: NaN)
+        # KNOWN DEVIATION: Heaviside(NaN) = 0 (numpy: NaN; up to 2.31.1, 1 on x86-64 and 0 elsewhere)
         self.check_unary("Heaviside", sp.Heaviside, lambda a: np.heaviside(a, 0.5), UNARY_POINTS)
 
     def test_heaviside(self):
         pts = UNARY_POINTS[~np.isnan(UNARY_POINTS)]
         self.check_unary("Heaviside", sp.Heaviside, lambda a: np.heaviside(a, 0.5), pts)
+
+    def test_heaviside_everywhere(self):
+        # the kernels and the bytecode interpreter alike: 0 for a NaN, h for both zeros
+        a, b = (p.ravel() for p in np.meshgrid(UNARY_POINTS, BINARY_POINTS))
+        want = np.where(a == 0, b, np.where(a > 0, 1.0, 0.0))
+        for kw in (*OPTIONS, dict(opt_level=3), dict(dag=True), dict(ty="bytecode")):
+            with self.subTest(**kw):
+                got = np.ravel(compile_func([x, y], [sp.Heaviside(x, y)], **kw)(a, b))
+                np.testing.assert_array_equal(got, want)
+                ok = ~np.isnan(want)
+                np.testing.assert_array_equal(np.signbit(got[ok]), np.signbit(want[ok]))
+
+    def test_heaviside_nested(self):
+        # a tree in Heaviside is computed once: the code grows linearly with the depth
+        def nest(n):
+            e = x
+            for i in range(n):
+                e = sp.Heaviside(e * y - sp.Rational(i, 7), sp.Rational(1, 2)) + x
+            return e
+        def size(n, **kw):
+            return compile_func([x, y], [nest(n)], **kw).compiler.measure("mir-size")
+        for kw in (dict(), dict(cse=False)):
+            s = [size(n, **kw) for n in (8, 11, 14)]
+            self.assertLess(s[2] - s[1], 1.2 * (s[1] - s[0]), f"{kw} {s}")
 
     def test_sign(self):
         # sympy.sign was not compilable ("op_code sign is not found"); sign(+-0) = 0, sign(NaN) = NaN

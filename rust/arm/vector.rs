@@ -576,6 +576,28 @@ impl Generator for ArmSimdGenerator {
         self.fmov(dst, s1);
     }
 
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmin, whose rules for a NaN and for zeros differ
+        let mask = if ϕ(dst) != ϕ(s1) && ϕ(dst) != ϕ(s2) {
+            dst
+        } else {
+            Reg::Temp
+        };
+        self.lt(mask, s1, s2);
+        self.select(dst, mask, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmax, whose rules for a NaN and for zeros differ
+        let mask = if ϕ(dst) != ϕ(s1) && ϕ(dst) != ϕ(s2) {
+            dst
+        } else {
+            Reg::Temp
+        };
+        self.lt(mask, s2, s1);
+        self.select(dst, mask, s1, s2);
+    }
+
     fn gt(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         self.emit(arm! {fcmgt q(ϕ(dst)), q(ϕ(s1)), q(ϕ(s2))});
     }
@@ -606,7 +628,8 @@ impl Generator for ArmSimdGenerator {
     }
 
     fn andnot(&mut self, dst: Reg, s1: Reg, s2: Reg) {
-        self.emit(arm! {bic v(ϕ(dst)).16b, v(ϕ(s1)).16b, v(ϕ(s2)).16b});
+        // !s1 & s2, as `BinOp::AndNot` and x86's andnpd; bic is vn & !vm
+        self.emit(arm! {bic v(ϕ(dst)).16b, v(ϕ(s2)).16b, v(ϕ(s1)).16b});
     }
 
     fn or(&mut self, dst: Reg, s1: Reg, s2: Reg) {
@@ -840,6 +863,23 @@ impl Generator for ArmSimdGenerator {
 
     fn call_funclet_from_body(&mut self, label: &str) {
         call_funclet_from_body(&mut self.a, label);
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        let (d, c, t, f) = (ϕ(dst), ϕ(cond), ϕ(true_val), ϕ(false_val));
+
+        if t == f {
+            self.fmov(dst, true_val);
+        } else if d == t {
+            // f where the mask is not set
+            self.emit(arm! {bif v(d).16b, v(f).16b, v(c).16b});
+        } else if d == f {
+            // t where the mask is set
+            self.emit(arm! {bit v(d).16b, v(t).16b, v(c).16b});
+        } else {
+            self.fmov(dst, cond);
+            self.emit(arm! {bsl v(d).16b, v(t).16b, v(f).16b});
+        }
     }
 
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {

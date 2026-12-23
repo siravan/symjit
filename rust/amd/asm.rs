@@ -436,6 +436,18 @@ impl Amd {
         self.modrm_reg(reg, rm);
     }
 
+    pub fn vminsd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_sd(reg, vreg, rm, 0);
+        self.append_byte(0x5d);
+        self.modrm_reg(reg, rm);
+    }
+
+    pub fn vmaxsd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_sd(reg, vreg, rm, 0);
+        self.append_byte(0x5f);
+        self.modrm_reg(reg, rm);
+    }
+
     pub fn vsubsd(&mut self, reg: u8, vreg: u8, rm: u8) {
         self.vex_sd(reg, vreg, rm, 0);
         self.append_byte(0x5c);
@@ -611,6 +623,18 @@ impl Amd {
         self.modrm_reg(reg, rm);
     }
 
+    pub fn vminpd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_pd(reg, vreg, rm, 0);
+        self.append_byte(0x5d);
+        self.modrm_reg(reg, rm);
+    }
+
+    pub fn vmaxpd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_pd(reg, vreg, rm, 0);
+        self.append_byte(0x5f);
+        self.modrm_reg(reg, rm);
+    }
+
     pub fn vsubpd(&mut self, reg: u8, vreg: u8, rm: u8) {
         self.vex_pd(reg, vreg, rm, 0);
         self.append_byte(0x5c);
@@ -663,6 +687,32 @@ impl Amd {
         self.vex_pd(reg, vreg, 0, 0);
         self.append_byte(0x54);
         self.rip_relative(reg, label);
+    }
+
+    /// Each lane of `rm` where the sign bit of the lane of `mask` is set, else of `vreg`:
+    /// `vblendvpd reg, vreg, rm, mask` (or `vblendvps`), VEX only (registers 0 to 15).
+    fn blendv(&mut self, reg: u8, vreg: u8, rm: u8, mask: u8, ymm: bool) {
+        assert!(reg < 16 && vreg < 16 && rm < 16 && mask < 16);
+        // map 0F3A; the prefix is 66 for both types, which differ in the opcode
+        self.append_byte(0xc4);
+        self.append_byte((!reg & 8) << 4 | 0x40 | (!rm & 8) << 2 | 3);
+        self.append_byte((!vreg & 0x0f) << 3 | (ymm as u8) << 2 | 1);
+        self.append_byte(match self.dtype {
+            DataType::F32 => 0x4a,
+            DataType::F64 => 0x4b,
+        });
+        self.modrm_reg(reg, rm);
+        self.append_byte(mask << 4);
+    }
+
+    // ymm
+    pub fn vblendvpd(&mut self, reg: u8, vreg: u8, rm: u8, mask: u8) {
+        self.blendv(reg, vreg, rm, mask, true);
+    }
+
+    // xmm
+    pub fn vblendvdd(&mut self, reg: u8, vreg: u8, rm: u8, mask: u8) {
+        self.blendv(reg, vreg, rm, mask, false);
     }
 
     pub fn vandnpd(&mut self, reg: u8, vreg: u8, rm: u8) {

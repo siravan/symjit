@@ -133,7 +133,7 @@ note 74: calls sin with constant arguments (MIR instruction 7)    # call qword p
 The analysis is not a proof. Memory is tracked in 8-byte granules relative to `MEM` and `STACK` (and to
 registers loaded with their addresses), registers whole; a load through an address it does not follow (an index
 register: compress mode's funclet arguments) may read any slot, and requires none; a place written on only some paths may be read (the
-two branches of an `ifelse` each write their own slot, and the select after them reads both); and a write that
+two branches of an if/else block each write their own slot, and the select after them reads both); and a write that
 keeps the low lanes of a register (`vunpcklpd x, x, y`, `vinsertf128 y, y, x, 1`) is not a clobber.
 
 To see the intermediate representation in a pseudo-LLVM textual format (useful for debugging), pass `what='bytecode'`. For example:
@@ -170,7 +170,8 @@ f.dump('f.json', what='json-complex')
 `symjit.mir_json(sjb, what='json-complex')` returns the same text for a saved function (`f.save(...)`;
 its bytes or its file name) without compiling it. The file holds what a saved function holds, so that
 symjit can read it back (in Rust, `Application::from_json`; `Application::to_json` writes it). It names
-its format (`"format": "symjit-application"`, `"format_version": 2`), the symjit version and the library
+its format (`"format": "symjit-application"`, `"format_version": 2`, or 3 for a program with a `Select`, `Min` or `Max` instruction, which symjit before
+2.31.2 cannot read), the symjit version and the library
 that wrote it (`producer`, e.g. `"symjit 2.29.5"` or `"symjit-wasm 0.2.1"`); `calls` the kind of each function
 the program calls (`"builtin"`, `"sliced"`, `"binary"`, ...), which loading checks against the defined
 functions (a missing function, or one of another kind, is an error); `program`

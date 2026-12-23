@@ -1348,10 +1348,15 @@ impl Application {
 
     const MAGIC: usize = 0x40568795410d08e9;
 
-    /// The version of the saved application (`.sjb`) `save` writes. Version 5 (2.29.5) adds the
+    /// The newest version of the saved application (`.sjb`), which `save` writes for a MIR with a
+    /// `Select`, `Min` or `Max` (2.31.2, `Mir::needs_new_format`): version 5 with them. Other programs are
+    /// saved as version 5, which older libraries read. Version 5 (2.29.5) adds the
     /// library that wrote it (`PRODUCER`) and the kind of every function the program calls
     /// (`Config::call_kind`), which `load` checks against its configuration's functions.
-    pub const SJB_VERSION: usize = 5;
+    pub const SJB_VERSION: usize = 6;
+
+    /// The version `save` writes for the other MIRs
+    pub const SJB_VERSION_BASE: usize = 5;
 
     /// The library and version that write saved applications: `symjit 2.29.5`. (The
     /// WebAssembly library writes `symjit-wasm ...`.)
@@ -1805,7 +1810,7 @@ fn load_reals(stream: &mut impl Read) -> Result<HashSet<Loc>> {
 }
 
 impl Storage for Application {
-    /// Writes the saved application (`.sjb` version 5): the magic number, the version, the
+    /// Writes the saved application (`.sjb` version 5, or 6: `SJB_VERSION`): the magic number, the version, the
     /// length of the body, the body (the producer, the program, the prepared kernels, the MIR,
     /// the reals and the calls) and an FNV-1a checksum of everything before it.
     fn save(&self, stream: &mut impl Write) -> Result<()> {
@@ -1814,7 +1819,13 @@ impl Storage for Application {
 
         self.prog.save(&mut body)?;
         body.write_all(&self.prepared_mask().to_le_bytes())?;
-        self.saved_mir()?.save(&mut body)?;
+        let mir = self.saved_mir()?;
+        let version = if mir.needs_new_format() {
+            Self::SJB_VERSION
+        } else {
+            Self::SJB_VERSION_BASE
+        };
+        mir.save(&mut body)?;
         save_reals(&mut body, &self.reals)?;
 
         let calls = Self::call_table(&self.prog);
@@ -1824,7 +1835,7 @@ impl Storage for Application {
             super::strings::write(&mut body, kind)?;
         }
 
-        write_checked(stream, Self::MAGIC as u64, Self::SJB_VERSION as u64, &body)
+        write_checked(stream, Self::MAGIC as u64, version as u64, &body)
     }
 
     fn load_with_version(stream: &mut impl Read, config: &Config, _version: usize) -> Result<Self> {

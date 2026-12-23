@@ -273,12 +273,12 @@ class Composer:
         return self.join(self.lt(x, y), x, y)
 
     def max(self, x: Slot, y: Slot) -> Slot:
-        return self.join(self.gt(x, y), x, y)
+        # `lt`, not `gt`: false for a NaN on every target (y, as `min`)
+        return self.join(self.lt(y, x), x, y)
 
     def heaviside(self, x: Slot) -> Slot:
-        return self.join(
-            self.geq(x, self.constant(0)), self.constant(1), self.constant(0)
-        )
+        # `leq`, not `geq`: 0 for a NaN on every target
+        return self.and_(self.leq(self.constant(0), x), self.constant(1))
 
     def branch(self, label: Label):
         # self.ir.append(("goto", label))

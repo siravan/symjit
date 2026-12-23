@@ -15,6 +15,7 @@ impl Instruction {
             Instruction::Uni { dst, .. } => *dst,
             Instruction::Fused { dst, .. } => *dst,
             Instruction::IfElse { dst, .. } => *dst,
+            Instruction::Select { dst, .. } => *dst,
             Instruction::Load { dst, .. } => *dst,
             Instruction::LoadConst { dst, .. } => *dst,
             Instruction::LoadConstMath { dst, .. } => *dst,

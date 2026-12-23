@@ -323,6 +323,16 @@ impl RiscV {
         }
     }
 
+    /// `true_val` where the bits of the integer register t0 are set, else `false_val`
+    fn select_t0(&mut self, dst: Reg, true_val: Reg, false_val: Reg) {
+        self.emit(rvv! {fmv.x.d x(Self::t1), f(ϕ(true_val))});
+        self.emit(rvv! {fmv.x.d x(Self::t2), f(ϕ(false_val))});
+        self.emit(rvv! {xor x(Self::t1), x(Self::t1), x(Self::t2)});
+        self.emit(rvv! {and x(Self::t1), x(Self::t1), x(Self::t0)});
+        self.emit(rvv! {xor x(Self::t1), x(Self::t1), x(Self::t2)});
+        self.emit(rvv! {fmv.d.x f(ϕ(dst)), x(Self::t1)});
+    }
+
     fn load_int(&mut self, d: u8, base: u8, offset: u32) {
         if offset < 2048 {
             self.emit(rvv! {ld x(d), x(base), offset});
@@ -1011,15 +1021,32 @@ impl Generator for RiscV {
         self.emit(rvv! {ret});
     }
 
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        if true_val == false_val {
+            self.fmov(dst, true_val);
+        } else {
+            self.emit(rvv! {fmv.x.d x(Self::t0), f(ϕ(cond))});
+            self.select_t0(dst, true_val, false_val);
+        }
+    }
+
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmin.d, whose rules for a NaN and for zeros differ
+        self.emit(rvv! {flt.d x(Self::t0), f(ϕ(s1)), f(ϕ(s2))});
+        self.emit(rvv! {neg x(Self::t0), x(Self::t0)});
+        self.select_t0(dst, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        // not fmax.d, whose rules for a NaN and for zeros differ
+        self.emit(rvv! {flt.d x(Self::t0), f(ϕ(s2)), f(ϕ(s1))});
+        self.emit(rvv! {neg x(Self::t0), x(Self::t0)});
+        self.select_t0(dst, s1, s2);
+    }
+
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         self.load_int(Self::t0, STACK, 8 * idx);
-        self.emit(rvv! {fmv.x.d x(Self::t1), f(ϕ(true_val))});
-        self.emit(rvv! {fmv.x.d x(Self::t2), f(ϕ(false_val))});
-        self.emit(rvv! {and x(Self::t1), x(Self::t1), x(Self::t0)});
-        self.emit(rvv! {not x(Self::t0), x(Self::t0)});
-        self.emit(rvv! {and x(Self::t2), x(Self::t2), x(Self::t0)});
-        self.emit(rvv! {or x(Self::t0), x(Self::t1), x(Self::t2)});
-        self.emit(rvv! {fmv.d.x f(ϕ(dst)), x(Self::t0)});
+        self.select_t0(dst, true_val, false_val);
     }
 
     /********************************************************/

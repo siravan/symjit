@@ -220,9 +220,11 @@ impl Builder {
     /// (0 at 0) for a complex z. The comparisons are `lt` (NaN gives false; `gt` would give true).
     pub fn create_sign(&mut self, arg: Node) -> Result<Node> {
         let zero = self.create_const(0.0)?;
+        let arg = self.block().share(arg);
 
         if self.config.is_complex() {
             let abs = self.create_unary(Operation::new("abs"), arg.clone())?;
+            let abs = self.block().share(abs);
             let cond = self.create_binary(Operation::new("eq"), abs.clone(), zero)?;
             let unit = self.create_binary(Operation::Divide, arg.clone(), abs)?;
             return self.create_ifelse(cond, arg, unit);
@@ -346,16 +348,6 @@ impl Builder {
                     let (arg, power) = left.arg_power().unwrap();
                     self.create_modular_powi(arg, right, power)?
                 }
-                "min" => {
-                    let cond =
-                        self.create_binary(Operation::new("leq"), left.clone(), right.clone())?;
-                    self.create_ifelse(cond, left, right)?
-                }
-                "max" => {
-                    let cond =
-                        self.create_binary(Operation::new("geq"), left.clone(), right.clone())?;
-                    self.create_ifelse(cond, left, right)?
-                }
                 "heaviside" => {
                     /*
                      * In sympy, Heaviside is considered a binary operator,
@@ -364,12 +356,14 @@ impl Builder {
                     let zero = self.create_const(0.0)?;
                     let one = self.create_const(1.0)?;
 
-                    let c0 =
-                        self.create_binary(Operation::new("eq"), left.clone(), zero.clone())?;
-                    let x0 = self.create_ifelse(c0, right, one)?;
+                    let x = self.block().share(left); // read twice
 
-                    let c1 = self.create_binary(Operation::new("geq"), left, zero.clone())?;
-                    self.create_ifelse(c1, x0, zero)?
+                    // x == 0 ? right : (0 <= x) & 1.0; `leq`, not `geq`: false for a NaN on every
+                    // target
+                    let c = self.create_binary(Operation::new("eq"), x.clone(), zero.clone())?;
+                    let pos = self.create_binary(Operation::new("leq"), zero, x)?;
+                    let step = self.create_binary(Operation::new("and"), pos, one)?;
+                    self.create_ifelse(c, right, step)?
                 }
                 // note: block() is needed here to prevent a infinite loop
                 _ => self.block().create_binary(op, left, right),
@@ -466,11 +460,8 @@ impl Builder {
             stack = stack.max(crate::dag::allocate(&self.config, Pool::Portable, mir)?);
         }
 
-        if (fresh || lowers)
-            && self.config.compact()
-            && let Ok(compacted) = Compactor::new(self.config.clone()).compact(mir)
-        {
-            stack = compacted;
+        if (fresh || lowers) && self.config.compact() {
+            stack = Compactor::new(self.config.clone()).compact(mir)?;
         }
 
         mir.count_stack = Some(stack);
@@ -497,9 +488,7 @@ impl Builder {
         let need = crate::dag::allocate(&self.config, pool, &mut m)?;
         let stack = self.stack_of(mir).max(need);
         m.count_stack = Some(if self.config.compact() {
-            Compactor::new(self.config.clone())
-                .compact(&mut m)
-                .unwrap_or(stack)
+            Compactor::new(self.config.clone()).compact(&mut m)?
         } else {
             stack
         });

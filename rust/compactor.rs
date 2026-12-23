@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 
 use super::config::Config;
@@ -33,10 +33,13 @@ impl Compactor {
         }
     }
 
+    /// An error (and `mir` as it was) if the code reads a slot it never writes before: a
+    /// corrupt saved file (`Mir::validate` does not follow the slots), or an optimization that
+    /// dropped a `Save` still needed.
     pub fn compact(&mut self, mir: &mut Mir) -> Result<usize> {
         self.find_loops(mir);
         self.collect_last(mir); // first pass, collect live info
-        self.compact_stack(mir); // second pass, rename stack slots
+        self.compact_stack(mir)?; // second pass, rename stack slots
         mir.code = std::mem::take(&mut self.code);
         Ok((self.count_stack) as usize)
     }
@@ -154,15 +157,15 @@ impl Compactor {
     /// the new slot of `loc` (a read at `ip`), returned to the pool after its last read: a
     /// slot last read by a call's `LoadArgs` is free after the call (its result is saved after
     /// it, and the funclet reads the arguments during the call)
-    fn load(&mut self, loc: Loc, ip: usize) -> Loc {
+    fn load(&mut self, loc: Loc, ip: usize) -> Result<Loc> {
         if let Loc::Stack(idx) = loc {
             if idx < self.fixed {
-                loc
+                Ok(loc)
             } else {
                 let l = self
                     .stack
                     .get(&loc)
-                    .unwrap_or_else(|| panic!("cannot find {:?}", loc));
+                    .ok_or_else(|| anyhow!("instruction {} reads {:?}, never written", ip, loc))?;
                 let last = self.live.get(&loc).unwrap();
 
                 // stack slots are not returned to the pool inside loops.
@@ -171,22 +174,22 @@ impl Compactor {
                 if *last == ip && !self.in_loop[ip] {
                     self.pool.push(*l);
                 }
-                *l
+                Ok(*l)
             }
         } else {
-            loc
+            Ok(loc)
         }
     }
 
-    fn compact_stack(&mut self, mir: &Mir) {
+    fn compact_stack(&mut self, mir: &Mir) -> Result<()> {
         for (ip, ins) in mir.code.iter().enumerate() {
             match &ins {
                 Instruction::Load { dst, loc } => {
-                    let l = self.load(*loc, ip);
+                    let l = self.load(*loc, ip)?;
                     self.push(Instruction::Load { dst: *dst, loc: l });
                 }
                 Instruction::LoadComplex { xd, yd, loc } => {
-                    let l = self.load(*loc, ip);
+                    let l = self.load(*loc, ip)?;
                     self.push(Instruction::LoadComplex {
                         xd: *xd,
                         yd: *yd,
@@ -200,16 +203,16 @@ impl Compactor {
                 } => {
                     // an argument passed twice is freed once
                     let mut seen: HashSet<Loc> = HashSet::new();
-                    let l: Vec<Loc> = locs
+                    let l = locs
                         .iter()
                         .map(|x| {
                             if seen.insert(*x) {
                                 self.load(*x, ip)
                             } else {
-                                *self.stack.get(x).unwrap_or(x)
+                                Ok(*self.stack.get(x).unwrap_or(x))
                             }
                         })
-                        .collect();
+                        .collect::<Result<Vec<Loc>>>()?;
                     self.push(Instruction::LoadArgs {
                         locs: l,
                         complex: *complex,
@@ -217,7 +220,7 @@ impl Compactor {
                     })
                 }
                 Instruction::LoadMath { op, dst, s1, loc } => {
-                    let l = self.load(*loc, ip);
+                    let l = self.load(*loc, ip)?;
                     self.push(Instruction::LoadMath {
                         op: *op,
                         dst: *dst,
@@ -231,7 +234,7 @@ impl Compactor {
                     false_val,
                     cond,
                 } => {
-                    let l = self.load(*cond, ip);
+                    let l = self.load(*cond, ip)?;
                     self.push(Instruction::IfElse {
                         dst: *dst,
                         true_val: *true_val,
@@ -288,5 +291,7 @@ impl Compactor {
                 }
             }
         }
+
+        Ok(())
     }
 }

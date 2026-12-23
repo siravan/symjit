@@ -681,6 +681,14 @@ impl Generator for AmdVectorF64x4Generator {
         self.fmov(dst, s1);
     }
 
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        binop!(self, vminpd, dst, s1, s2);
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        binop!(self, vmaxpd, dst, s1, s2);
+    }
+
     fn gt(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         binop!(self, vcmpnlepd, dst, s1, s2);
     }
@@ -810,17 +818,18 @@ impl Generator for AmdVectorF64x4Generator {
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         if true_val == false_val {
             self.fmov(dst, true_val);
-        } else if dst != false_val {
-            self.load_stack(Reg::Temp, idx);
-            self.and(dst, Reg::Temp, true_val);
-            self.andnot(Reg::Temp, Reg::Temp, false_val);
-            self.or(dst, dst, Reg::Temp);
         } else {
-            // dst == false_val && dst != true_val
             self.load_stack(Reg::Temp, idx);
-            self.andnot(dst, Reg::Temp, false_val);
-            self.and(Reg::Temp, Reg::Temp, true_val);
-            self.or(dst, dst, Reg::Temp);
+            self.select(dst, Reg::Temp, true_val, false_val);
+        }
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        if true_val == false_val {
+            self.fmov(dst, true_val);
+        } else {
+            self.amd
+                .vblendvpd(ϕ(dst), ϕ(false_val), ϕ(true_val), ϕ(cond));
         }
     }
 

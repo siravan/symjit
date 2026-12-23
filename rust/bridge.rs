@@ -291,7 +291,7 @@ impl BridgeAllocator {
     }
 
     /// A read of `loc` at `ip` (the code is walked backwards: the last access comes first).
-    /// `cond`: read where it cannot be replaced by a register (an IfElse condition, LoadArgs).
+    /// `cond`: read where it cannot be replaced by a register (`LoadArgs`).
     fn load(&mut self, loc: &Loc, ip: usize, cond: bool) {
         let (cond, read_only) = match loc {
             // the ABI/argument area is read by callees
@@ -452,7 +452,19 @@ impl BridgeAllocator {
                     u = Self::lhs(u, dst);
                     u = Self::rhs(u, true_val);
                     u = Self::rhs(u, false_val);
-                    self.load(cond, ip, true);
+                    // a `Select` if the condition gets a register (`rewrite`)
+                    self.load(cond, ip, false);
+                }
+                Instruction::Select {
+                    dst,
+                    cond,
+                    true_val,
+                    false_val,
+                } => {
+                    u = Self::lhs(u, dst);
+                    u = Self::rhs(u, cond);
+                    u = Self::rhs(u, true_val);
+                    u = Self::rhs(u, false_val);
                 }
                 Instruction::Branch { label } => {
                     u = if label == ".ret" {
@@ -528,6 +540,7 @@ impl BridgeAllocator {
             | Instruction::Load { dst, .. }
             | Instruction::Mov { dst, .. }
             | Instruction::Fused { dst, .. }
+            | Instruction::Select { dst, .. }
             | Instruction::IfElse { dst, .. }
             | Instruction::LoadMath { dst, .. }
             | Instruction::LoadConstMath { dst, .. } => w(dst),
@@ -715,6 +728,23 @@ impl BridgeAllocator {
                         };
                         l.push(&p);
                         // println!("{:?} <- {:?}", &p, &q);
+                    } else {
+                        l.push(q);
+                    }
+                }
+                Instruction::IfElse {
+                    dst,
+                    true_val,
+                    false_val,
+                    cond,
+                } => {
+                    if let Some(cond) = self.alloc_reg(cond, &mut l) {
+                        l.push(&Instruction::Select {
+                            dst: *dst,
+                            cond,
+                            true_val: *true_val,
+                            false_val: *false_val,
+                        });
                     } else {
                         l.push(q);
                     }

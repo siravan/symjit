@@ -30,6 +30,13 @@
 * powi (expontentiation to an integer power)
 * powi_mod (modular expontentiation to an integer power)
 
+`Min`, `Max` and `Heaviside` give the same results on every target:
+
+* `Min(a, b)` is `a < b ? a : b` and `Max(a, b)` is `a > b ? a : b` (x86's `minsd` and `maxsd`): the second operand if
+  either is a NaN or both are zeros. For complex numbers, the real parts are compared. Note that SymPy may
+  reorder the arguments of `Min` and `Max`.
+* `Heaviside(x, h)` is `h` if `x` is zero, 1 if `x > 0`, and 0 otherwise, also for a NaN.
+
 ## Extrinsic Functions (call to library functions)
 
 * sin

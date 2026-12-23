@@ -9,6 +9,11 @@
 # lists it there once the file is on the default branch) and when a GitHub release is published. Only
 # a published release uploads to PyPI, through PyPI's trusted publishing (configure the publisher
 # siravan/symjit, workflow wheels.yml, environment pypi on pypi.org first).
+#
+# The macOS arm64 wheel is built and tested on our own machine (label symjit-m4), as GitHub has few such
+# runners. It is not always online: a runner is started by hand for one job at a time, and the two jobs wait
+# for it (up to a day). This repository is public, so pull requests from forks never get these jobs, and
+# every outside contributor's workflow run needs approval (Settings > Actions > General): keep it so.
 name: wheels
 
 on:
@@ -24,6 +29,9 @@ on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
   wheels:
     name: wheel ${{ matrix.name }}
@@ -35,11 +43,9 @@ jobs:
           - { name: linux-x86_64,  os: ubuntu-24.04,     archs: x86_64 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm, archs: aarch64 }
           - { name: windows-amd64, os: windows-2022,     archs: AMD64 }
-          - { name: macos-arm64,   os: macos-15,         archs: arm64 }
-          - { name: macos-x86_64,  os: macos-15-intel,   archs: x86_64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable   # macOS and Windows; Linux installs Rust in the image
+      - uses: dtolnay/rust-toolchain@stable   # Windows; Linux installs Rust in the image
       - uses: pypa/cibuildwheel@v3.2.1
         env:
           CIBW_ARCHS: ${{ matrix.archs }}
@@ -47,6 +53,57 @@ jobs:
         with:
           name: wheel-${{ matrix.name }}
           path: wheelhouse/*.whl
+
+  # without cibuildwheel, which installs Python with administrator rights; PYTHON312 is in the
+  # runner's environment
+  macos-arm64:
+    name: wheel macos-arm64
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, symjit-m4]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          "$PYTHON312" -m venv "$RUNNER_TEMP/build"
+          "$RUNNER_TEMP/build/bin/python" -m pip install build delocate
+          "$RUNNER_TEMP/build/bin/python" -m build --wheel
+          "$RUNNER_TEMP/build/bin/delocate-wheel" --require-archs arm64 -w wheelhouse dist/*.whl
+          ls wheelhouse/symjit-*-py3-none-macosx_11_0_arm64.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-arm64
+          path: wheelhouse/*.whl
+
+  test-macos-arm64:
+    needs: macos-arm64
+    name: test macos-arm64 python 3.12
+    runs-on: [self-hosted, macOS, ARM64, symjit-m4]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-macos-arm64
+          path: wheelhouse
+      - name: install the wheel and test
+        env:
+          SYMJIT_PYTHON_PATH: ${{ github.workspace }}/python/tests   # the installed package, not ./python
+        run: |
+          "$PYTHON312" -m venv "$RUNNER_TEMP/venv"
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m pip install --only-binary symjit --no-index --find-links wheelhouse --no-deps symjit
+          python -m pip install numpy sympy scipy mpmath
+          cd "$RUNNER_TEMP"
+          python -c "import symjit; print(symjit.__file__); assert symjit.engine.lib.is_valid"
+          python -m unittest discover -s "$GITHUB_WORKSPACE/python/tests"
 
   sdist:
     runs-on: ubuntu-24.04
@@ -59,7 +116,8 @@ jobs:
           path: dist/*.tar.gz
 
   # the one wheel per platform, installed from wheelhouse only (no sdist fallback), on every Python
-  # it claims to serve, with the whole Python suite (cibuildwheel only checks that the wheel runs)
+  # it claims to serve, with the whole Python suite (cibuildwheel only checks that the wheel runs).
+  # macOS arm64: test-macos-arm64. No wheel for Intel Macs since 2.31.2 (pip builds the sdist there)
   python-versions:
     needs: wheels
     name: test ${{ matrix.target.name }} python ${{ matrix.python }}
@@ -72,8 +130,6 @@ jobs:
           - { name: linux-x86_64,  os: ubuntu-24.04 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
           - { name: windows-amd64, os: windows-2022 }
-          - { name: macos-arm64,   os: macos-15 }
-          - { name: macos-x86_64,  os: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -100,7 +156,7 @@ jobs:
 
   publish:
     if: github.event_name == 'release'
-    needs: [wheels, sdist, python-versions]
+    needs: [wheels, macos-arm64, sdist, python-versions, test-macos-arm64]
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:

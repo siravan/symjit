@@ -131,6 +131,18 @@ impl Complexifier {
         self.set_reg_complex(dst);
     }
 
+    /// a complex `Generator::select`, its condition the real register `cond`
+    fn select_complex(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        self.ensure_complex(true_val);
+        self.ensure_complex(false_val);
+
+        // the imaginary part first: both read `cond`, which re(dst) may be
+        self.mir.select(im(dst), cond, im(true_val), im(false_val));
+        self.mir.select(re(dst), cond, re(true_val), re(false_val));
+
+        self.set_reg_complex(dst);
+    }
+
     /****************** stable_math ******************/
 
     /// The index of constant `val`, appended to the constants if it is not there yet.
@@ -1114,6 +1126,30 @@ impl Generator for Complexifier {
     fn load_used_registers(&mut self, _used: &[Reg]) {}
 
     fn fuse_load_math(&mut self) {}
+
+    fn min(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        if self.is_real_reg(s1) && self.is_real_reg(s2) {
+            self.mir.min(re(dst), re(s1), re(s2));
+            self.set_reg_real(dst);
+        } else {
+            self.mir.lt(Self::T0, re(s1), re(s2));
+            self.select_complex(dst, Self::T0, s1, s2);
+        }
+    }
+
+    fn max(&mut self, dst: Reg, s1: Reg, s2: Reg) {
+        if self.is_real_reg(s1) && self.is_real_reg(s2) {
+            self.mir.max(re(dst), re(s1), re(s2));
+            self.set_reg_real(dst);
+        } else {
+            self.mir.lt(Self::T0, re(s2), re(s1));
+            self.select_complex(dst, Self::T0, s1, s2);
+        }
+    }
+
+    fn select(&mut self, dst: Reg, cond: Reg, true_val: Reg, false_val: Reg) {
+        self.select_complex(dst, re(cond), true_val, false_val);
+    }
 
     fn ifelse(&mut self, dst: Reg, true_val: Reg, false_val: Reg, idx: u32) {
         let loc = Loc::Stack(idx);

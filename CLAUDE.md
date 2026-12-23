@@ -115,13 +115,14 @@ else SSE; on a host that is not x86-64 always AVX, x86-64-v3: `Config::cpu_has_a
 `amd-avx`, `amd-sse`, `arm`, `riscv`, `bytecode`, `debug`, or a `.toml` path; `Config::from_name` also takes
 `"native;key=value;..."`. `coroutines=True` turns on lockstep evaluation with fixed `yield_every` 10000 and
 `lockstep` 256. `measure(...)` keys: `ker-scalar-size`, `ker-simd-size`, `ker-fast-size`, `mir-size`,
-`mir-bytes`, `stack-size`, `async`, `version`. Saved `.sjb` files are version 5 (2.29.5 on: after the
+`mir-bytes`, `stack-size`, `async`, `version`. Saved `.sjb` files are version 6 if the MIR has a `Select`, `Min` or `Max`
+(2.31.2, `Mir::needs_new_format`; JSON format 3), so that older versions refuse them, and else version 5 (JSON 2). Version 5 (2.29.5 on: after the
 version, the body's length, then the body, then an FNV-1a checksum of everything before it, checked
 before parsing (`fnv1a64`, `write_checked`/`read_checked_body` in `runnable.rs`; symjit-wasm writes the
 same); the body starts with the library that wrote the file, `Application::PRODUCER`, e.g. `symjit 2.29.5` or `symjit-wasm ...`;
 the `Config` adds `opt_ext`, the second, 64-bit option bitmap (`opt`'s 32 bits are all used);
 at the end, each called function's kind, `Config::call_kind`, which `load`/`from_json` check against the
-configuration's `Defuns`: a missing function or one of another kind is an error; a version above 5 is
+configuration's `Defuns`: a missing function or one of another kind is an error; a version above 6 is
 refused; `Application::sjb_producer` reads the header). Version 4 (2.27–2.29.4: the `Config`
 holds the stack limit and argument count) is checked for missing functions only; version 3 (2.22–2.26, e.g. pyAmpliCol's kernels, symjit
 2.26.4) has neither, and loads with the defaults since 2.28.1 (`tests/sjb_version3.rs`; before, version-3
@@ -133,8 +134,8 @@ The library uses no Python API (ctypes, `binding = "NoBinding"`), so one wheel p
 Python ≥ 3.10: `setup.py` overrides `bdist_wheel.get_tag` to tag it `py3-none-<platform>` (everything else
 is in `pyproject.toml`). `.github/workflows/wheels.yml` builds them with cibuildwheel (once, with CPython
 3.12; `[tool.cibuildwheel]` in `pyproject.toml`) for Linux x86-64/aarch64 (manylinux_2_28 image, then
-`auditwheel repair` sets the manylinux tag), Windows AMD64 and macOS arm64/x86_64 (macos-15, macos-15-intel), runs the Python suite
-against the installed wheel on 3.10–3.15, and on a published GitHub release uploads wheels and sdist to
+`auditwheel repair` sets the manylinux tag), Windows AMD64 and macOS arm64 (built and tested on our own runner, label `symjit-m4`, without cibuildwheel; no Intel Mac wheels since 2.31.2), runs the Python suite
+against the installed wheel on 3.10–3.15 (macOS: 3.12 only), and on a published GitHub release uploads wheels and sdist to
 PyPI (trusted publishing, environment `pypi`). The tests find the installed package when
 `SYMJIT_PYTHON_PATH` points away from `python/`. Don't rename wheels by hand: the tag inside
 (`*.dist-info/WHEEL`) must match the file name (`python -m wheel tags` refuses otherwise), and a Linux
@@ -264,7 +265,21 @@ per-host baseline (run by hand, not in the test suite).
    class the other rules miss when the value was read before). A generator that emits a new instruction needs its rule
    there (or the verifier reports `no verifier rule`).
 
+11. **Selects** (2.31.2): `Node::Ternary` in the tree, `Instruction::Select { dst, cond, true_val, false_val }` in the
+   MIR (op code 17), its condition a comparison's mask in a register. The children are compiled in decreasing
+   Ershov order; the node needs max(e1, e2 + 1, e3 + 2) registers (`Node::calc_ershov_ternary`,
+   `Block::trim_ternary`). `IfElse`, its condition in a stack slot, comes only from files saved by older versions,
+   pacrunner's fragments and `@complex_root`; the bridge and `dag` turn it into a `Select`. `Generator::select` must not
+   use `Reg::Temp` where `dst` or an operand may be it (complexified MIR; only the trait's default for `amd-sse` does)
+   and must allow `dst` to be any operand. An expression read more than once by a builder rewrite (`sign`,
+   `heaviside`) goes through `Block::share`: cloning the tree doubles it at every level of nesting.
+   `BinOp::Min`/`Max` are `a < b ? a : b` and `a > b ? a : b` bit for bit everywhere (not ARM's `fmin` or RISC-V's `fmin.d`),
+   so they are not commutative. Tests: `tests/select.rs`.
+
 ## Things that bite
+
+- **Comparisons with a NaN**: on x86-64 `gt` and `geq` are true (`vcmpnle`, `vcmpnlt`), elsewhere false; `lt` and `leq`
+  are false everywhere. Code that must agree on every target uses `lt`/`leq` with the operands swapped.
 
 - **Logarithm names**: symjit's `ln` is the natural logarithm and `log10` the decimal one. `log` depends
   on the route: through the `Composer` and Symbolica (`Config::composer_fun`, `symbolica_fun`) it is

@@ -530,11 +530,9 @@ impl Composer for DirectTranslator {
         self.load(reg(0), cond)?;
         self.mir.xor(Reg::Ret, reg(0), reg(0));
         self.mir.eq(reg(1), reg(0), Reg::Ret);
-        self.save(reg(1), &Slot::Arg(0))?;
         self.load(reg(0), true_val)?;
-        self.load(reg(1), false_val)?;
-        let loc = self.as_loc(&Slot::Arg(0)).unwrap();
-        self.mir.ifelse(reg(2), reg(1), reg(0), loc);
+        self.load(reg(2), false_val)?;
+        self.mir.select(reg(2), reg(1), reg(2), reg(0));
         self.save(reg(2), lhs)?;
 
         Ok(())

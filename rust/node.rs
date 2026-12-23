@@ -39,7 +39,15 @@ pub enum Node {
         ershov: u8,
         h: u64,
         w: u32,
-        cond: Option<Loc>,
+    },
+    /// `cond ? left : right`, all three evaluated; `cond` is a comparison's mask
+    Ternary {
+        cond: Box<Node>,
+        left: Box<Node>,
+        right: Box<Node>,
+        ershov: u8,
+        h: u64,
+        w: u32,
     },
 }
 
@@ -60,7 +68,7 @@ impl Node {
             Node::Unary { h, .. } => {
                 return *h;
             }
-            Node::Binary { h, .. } => {
+            Node::Binary { h, .. } | Node::Ternary { h, .. } => {
                 return *h;
             }
         };
@@ -73,7 +81,7 @@ impl Node {
             Node::Void => 0,
             Node::Const { .. } | Node::Var { .. } => 1,
             Node::Unary { w, .. } => *w,
-            Node::Binary { w, .. } => *w,
+            Node::Binary { w, .. } | Node::Ternary { w, .. } => *w,
         }
     }
 
@@ -121,13 +129,7 @@ impl Node {
         hasher.finish()
     }
 
-    pub fn create_binary(
-        op: Operation,
-        left: Node,
-        right: Node,
-        power: i32,
-        cond: Option<Loc>,
-    ) -> Node {
+    pub fn create_binary(op: Operation, left: Node, right: Node, power: i32) -> Node {
         let e = Self::calc_ershov(&left, &right);
 
         let mut hasher = DefaultHasher::new();
@@ -145,7 +147,6 @@ impl Node {
 
         l.hash(&mut hasher);
         r.hash(&mut hasher);
-        cond.hash(&mut hasher);
 
         let w = 1 + left.weightof() + right.weightof();
 
@@ -157,16 +158,27 @@ impl Node {
             power,
             h: hasher.finish(),
             w,
-            cond,
         }
     }
 
-    pub fn create_ifelse(cond: &Node, left: Node, right: Node) -> Node {
-        if let Node::Var { sym, .. } = cond {
-            let sym = sym.borrow();
-            Self::create_binary(Operation::new("_ifelse_"), left, right, 0, Some(sym.loc))
-        } else {
-            unreachable!()
+    /// The select `cond ? left : right`
+    pub fn create_ifelse(cond: Node, left: Node, right: Node) -> Node {
+        let mut hasher = DefaultHasher::new();
+        b"ifelse".hash(&mut hasher);
+        cond.hashof().hash(&mut hasher);
+        left.hashof().hash(&mut hasher);
+        right.hashof().hash(&mut hasher);
+
+        let ershov = Self::calc_ershov_ternary([&cond, &left, &right]);
+        let w = 1 + cond.weightof() + left.weightof() + right.weightof();
+
+        Node::Ternary {
+            cond: Box::new(cond),
+            left: Box::new(left),
+            right: Box::new(right),
+            ershov,
+            h: hasher.finish(),
+            w,
         }
     }
 
@@ -175,7 +187,7 @@ impl Node {
     }
 
     pub fn create_modular_powi(left: Node, right: Node, power: i32) -> Node {
-        Self::create_binary(Operation::new("_powi_mod_"), left, right, power, None)
+        Self::create_binary(Operation::new("_powi_mod_"), left, right, power)
     }
 
     pub fn first(&mut self) -> Option<&mut Node> {
@@ -216,7 +228,9 @@ impl Node {
         match self {
             Node::Void => 0,
             Node::Const { .. } | Node::Var { .. } => 1,
-            Node::Unary { ershov, .. } | Node::Binary { ershov, .. } => *ershov,
+            Node::Unary { ershov, .. }
+            | Node::Binary { ershov, .. }
+            | Node::Ternary { ershov, .. } => *ershov,
         }
     }
 
@@ -229,6 +243,21 @@ impl Node {
         } else {
             l.max(r)
         }
+    }
+
+    /// The order the children of a ternary node are evaluated in (indices into `c`): decreasing
+    /// Ershov numbers, ties in the order given
+    pub fn ternary_order(c: [&Node; 3]) -> [usize; 3] {
+        let mut order = [0, 1, 2];
+        order.sort_by_key(|&i| std::cmp::Reverse(c[i].ershov_number()));
+        order
+    }
+
+    /// The k-th child evaluated (`ternary_order`) finds the k results before it in registers:
+    /// max(e1, e2 + 1, e3 + 2) for e1 >= e2 >= e3
+    pub fn calc_ershov_ternary(c: [&Node; 3]) -> u8 {
+        let [a, b, d] = Self::ternary_order(c).map(|i| c[i].ershov_number());
+        a.max(b + 1).max(d + 2)
     }
 
     pub fn topology(&self) -> String {
@@ -248,7 +277,6 @@ impl Node {
                 left,
                 right,
                 power,
-                cond,
                 ..
             } => {
                 let l = left.topology();
@@ -260,9 +288,7 @@ impl Node {
                     Operation::Times => format!("{}{}*", l, r),
                     Operation::Divide => format!("{}{}/", l, r),
                     op => {
-                        if !cond.is_none() {
-                            format!("{}{}[{}?{:?}]", l, r, op.as_str(), cond.as_ref().unwrap())
-                        } else if *power == 1 {
+                        if *power == 1 {
                             format!("{}{}B[{}]", l, r, op.as_str())
                         } else {
                             format!("{}{}B[{}^{}]", l, r, op.as_str(), power)
@@ -270,6 +296,14 @@ impl Node {
                     }
                 }
             }
+            Self::Ternary {
+                cond, left, right, ..
+            } => format!(
+                "{}{}{}T[ifelse]",
+                cond.topology(),
+                left.topology(),
+                right.topology()
+            ),
         }
     }
 
@@ -286,6 +320,7 @@ impl Node {
             Node::Var { .. } => self.compile_var(mir, base),
             Node::Unary { .. } => self.compile_unary(mir, base),
             Node::Binary { .. } => self.compile_binary(mir, base),
+            Node::Ternary { .. } => self.compile_ternary(mir, base),
         }
     }
 
@@ -368,7 +403,6 @@ impl Node {
             left,
             right,
             power,
-            cond,
             ..
         } = self
         {
@@ -400,14 +434,49 @@ impl Node {
                     "and" => mir.and(reg(dst), reg(l), reg(r)),
                     "or" => mir.or(reg(dst), reg(l), reg(r)),
                     "xor" => mir.xor(reg(dst), reg(l), reg(r)),
+                    "min" => mir.min(reg(dst), reg(l), reg(r)),
+                    "max" => mir.max(reg(dst), reg(l), reg(r)),
                     "complex" => mir.complex(reg(dst), reg(l), reg(r)),
-                    "_ifelse_" => mir.ifelse(reg(dst), reg(l), reg(r), cond.unwrap()),
                     "_powi_mod_" => mir.powi_mod(reg(dst), reg(l), *power, reg(r)),
                     "_call_" => mir.setup_call_binary(reg(l), reg(r)),
                     _ => return Err(anyhow!("binary operator {:?} is not recognized", op)),
                 },
             };
 
+            Ok(dst)
+        } else {
+            unreachable!();
+        }
+    }
+
+    /// The children in decreasing Ershov order, so that the k-th (from 0) has `base` to
+    /// `base + ershov - 1 - k` to itself, below the results before it, and leaves its own in the
+    /// last of these; the first one's register is also `dst`.
+    fn compile_ternary(&self, mir: &mut Mir, base: u8) -> Result<u8> {
+        if let Node::Ternary {
+            cond,
+            left,
+            right,
+            ershov,
+            ..
+        } = self
+        {
+            let dst = base + ershov - 1;
+
+            if dst >= mir.config.count_scratch() {
+                return Err(anyhow!(
+                    "the expression is too large (not enough scratch registers)."
+                ));
+            }
+
+            let c: [&Node; 3] = [cond, left, right];
+            let mut r = [0; 3];
+
+            for (k, i) in Self::ternary_order(c).into_iter().enumerate() {
+                r[i] = c[i].compile(mir, base + ershov - k as u8 - c[i].ershov_number())?;
+            }
+
+            mir.select(reg(dst), reg(r[0]), reg(r[1]), reg(r[2]));
             Ok(dst)
         } else {
             unreachable!();
@@ -662,14 +731,19 @@ impl Node {
         match self {
             Node::Void | Node::Const { .. } => HashSet::new(),
             Node::Unary { arg, .. } => arg.locations(),
-            Node::Binary {
-                left, right, cond, ..
-            } => {
+            Node::Binary { left, right, .. } => {
                 let mut s1 = left.locations();
                 let s2 = right.locations();
                 s1.extend(s2);
-                cond.map(|loc| s1.insert(loc));
                 s1
+            }
+            Node::Ternary {
+                cond, left, right, ..
+            } => {
+                let mut s = cond.locations();
+                s.extend(left.locations());
+                s.extend(right.locations());
+                s
             }
             Node::Var { sym, .. } => {
                 let mut s = HashSet::new();
@@ -705,7 +779,6 @@ impl Node {
                 ershov,
                 h,
                 w,
-                cond,
             } => {
                 let left = left.subroutine(args, n);
                 let right = right.subroutine(args, n);
@@ -717,9 +790,24 @@ impl Node {
                     ershov: *ershov,
                     h: *h,
                     w: *w,
-                    cond: *cond,
                 }
             }
+            Node::Ternary {
+                cond,
+                left,
+                right,
+                ershov,
+                h,
+                w,
+            } => Node::Ternary {
+                // in the order of `topology` and `caller`
+                cond: Box::new(cond.subroutine(args, n)),
+                left: Box::new(left.subroutine(args, n)),
+                right: Box::new(right.subroutine(args, n)),
+                ershov: *ershov,
+                h: *h,
+                w: *w,
+            },
             Node::Const { val, idx } => Node::Const {
                 val: *val,
                 idx: *idx,
@@ -742,6 +830,13 @@ impl Node {
                 left.caller(_mir, locs);
                 right.caller(_mir, locs);
             }
+            Node::Ternary {
+                cond, left, right, ..
+            } => {
+                cond.caller(_mir, locs);
+                left.caller(_mir, locs);
+                right.caller(_mir, locs);
+            }
             Node::Var { sym } => {
                 let loc = sym.borrow().loc;
                 locs.push(loc);
@@ -760,6 +855,9 @@ impl fmt::Debug for Node {
             Node::Binary {
                 op, left, right, ..
             } => write!(f, "{}({:?}, {:?})", op.as_str(), left, right),
+            Node::Ternary {
+                cond, left, right, ..
+            } => write!(f, "ifelse({:?}, {:?}, {:?})", cond, left, right),
         }
     }
 }

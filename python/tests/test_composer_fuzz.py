@@ -65,6 +65,7 @@ UNARY = {
     "cos": (lambda b, x: b.cos(x), np.cos),
     "exp": (lambda b, x: b.exp(b.neg(b.square(x))), lambda x: np.exp(-x * x)),
     "floor": (lambda b, x: b.floor(x), np.floor),
+    "heaviside": (lambda b, x: b.heaviside(x), lambda x: (x >= 0) * 1.0),
 }
 UPDATE = {"add": BINARY["add"], "sub": BINARY["sub"], "mul": BINARY["mul"]}
 COMPARE = {

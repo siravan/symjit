@@ -1200,6 +1200,37 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
                 vec![vr(vbytes), wm(vbytes, vbytes), t(&imm.to_string())],
             )
         }
+        // is4: the mask register in the immediate's high bits
+        (3, 0x4a | 0x4b) if kind == "pd" && !v.evex && !v.w => {
+            let is4 = c.imm8()?;
+            if is4 & 0x0f != 0 {
+                return None;
+            }
+            let name = if op == 0x4b { "vblendvpd" } else { "vblendvps" };
+            (
+                name.into(),
+                vec![
+                    vr(vbytes),
+                    hv(vbytes),
+                    wm(vbytes, vbytes),
+                    vreg(is4 as u8 >> 4, vbytes),
+                ],
+            )
+        }
+        (3, 0x25) if kind == "pd" && v.evex => {
+            has_vex_form = false;
+            n = vbytes as i64;
+            let imm = c.imm8()?;
+            (
+                if v.w { "vpternlogq" } else { "vpternlogd" }.into(),
+                vec![
+                    mask(vr(vbytes)),
+                    hv(vbytes),
+                    wm(vbytes, vbytes),
+                    t(&imm.to_string()),
+                ],
+            )
+        }
         // W1 vrndscalepd (0x09), W0 vrndscaleps (0x08: downgrade_f32's)
         (3, 0x08 | 0x09) if kind == "pd" && v.evex && v.w == (op == 0x09) => {
             has_vex_form = false;

@@ -243,3 +243,36 @@ fn corrupt_json_applications_do_not_panic_or_abort() {
         }
     }
 }
+
+/// A slot that is read but never written, in MIR the loader compacts (`promote`): an error, not
+/// the compactor's panic (`cannot find Stack[..]`, found with `SYMJIT_LOAD_FUZZ=30000`).
+#[test]
+fn a_slot_read_but_never_written_is_an_error() {
+    let mut c = config(false);
+    c.set_promote(true);
+    c.enable_simd512(true); // the wide MIR on x86-64 too (with AVX-512)
+    let app = Compiler::with_config(c.clone())
+        .translate(TEXT.to_string(), 1)
+        .unwrap();
+    let mut json = app.save_json().unwrap();
+    assert!(Application::load_json(&json, &c, 0).is_ok());
+
+    json["program"]["builder"]["count_stack"] = 501.into();
+    let code = json["mir"]["code"].as_array_mut().unwrap();
+    code.insert(
+        0,
+        serde_json::json!({"Load": {"dst": {"Gen": 0}, "loc": {"Stack": 500}}}),
+    );
+    code.insert(
+        1,
+        serde_json::json!({"Save": {"src": {"Gen": 0}, "loc": {"Mem": 0}}}),
+    );
+    match catch_unwind(AssertUnwindSafe(|| Application::load_json(&json, &c, 0))) {
+        Ok(Ok(_)) => {
+            // only the kernels' own MIRs are compacted on loading
+            assert!(!c.wants_wide_mir());
+        }
+        Ok(Err(e)) => assert!(e.to_string().contains("never written"), "{e}"),
+        Err(_) => panic!("load_json panicked"),
+    }
+}
