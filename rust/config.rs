@@ -1255,7 +1255,7 @@ impl Config {
     }
 
     /// `inline_math_all`: every kernel and the interpreter compute them, with the same bits. For
-    /// tests: the C library's functions are faster for one value at a time. Implies `inline_math`.
+    /// tests: the C library's functions are faster for one real value at a time. Implies `inline_math`.
     /// In a complex program the functions have the same bits, complex products and quotients need not. A
     /// complex program that calls such functions has no fast-complex kernel then (its registers hold
     /// complex values, the functions compute with real ones): `Application::with_mir`.

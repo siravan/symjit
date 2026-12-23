@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Symjit (2.31) is a JIT compiler that turns SymPy/Symbolica
+Symjit (2.32) is a JIT compiler that turns SymPy/Symbolica
 expressions into machine code (AMD64 with SSE/AVX/AVX2/AVX-512, ARM64/NEON, RISC-V64) without LLVM. It is a
 Rust `cdylib`/`rlib` (`rust/lib.rs`, crate `symjit`) wrapped by a thin Python package (`python/symjit`) that
 talks to it over a C ABI with `ctypes`. The crate also has a public Rust API (`Compiler`, `Translator`,
@@ -235,7 +235,7 @@ per-host baseline (run by hand, not in the test suite).
 8. **Lockstep** (feature `async`, `lockstep.rs`): `_yield_` calls inserted every `yield_every` MIR nodes let
    `evaluate_matrix` run `lockstep` points as corosensei coroutines, so each code segment stays in cache.
 9. **Exponent-field operations** (`UniOp::Pow2i`/`GetExp`/`GetMant`, 2.31; internal: no front end emits
-   them, for the inlined math functions planned for 2.32): defined bit for bit by `utils::pow2i`/`getexp`/
+   them, only the inlined math functions of item 12): defined bit for bit by `utils::pow2i`/`getexp`/
    `getmant` (the interpreter calls them), so every backend gives the same bits for every input. x86 uses
    `vpsllq`/`vpsrlq` and RIP-relative constants that `predefined_consts` emits only when referenced
    (`Assembler::is_referenced`, so other kernels do not change); ARM loads its constants from the constant pool, after the program's (`ExponentConsts`,
