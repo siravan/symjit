@@ -189,6 +189,10 @@ pub trait Generator {
     fn fused_neg_mul_sub(&mut self, dst: Reg, s1: Reg, s2: Reg, s3: Reg);
 
     fn add_consts(&mut self, consts: &[f64]);
+
+    /// Called before the code is generated, with the number of constants `add_consts` will get
+    /// after it: a generator can place constants of its own after them.
+    fn set_count_consts(&mut self, _count: usize) {}
     fn add_func(&mut self, f: &str, p: Func);
     fn call(&mut self, op: &str, num_args: usize) -> Result<()>;
     fn call_complex(&mut self, op: &str, num_args: usize) -> Result<()>;

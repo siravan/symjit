@@ -171,7 +171,8 @@ per-host baseline (run by hand, not in the test suite).
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
    `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
    stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
-   programs of any size as a DAG instead (others go to the bridge); `Builder::prepare_kernel_mirs` makes the kernels'
+   programs of any size as a DAG instead (others go to the bridge; `DagAllocator::fragment` makes funclet bodies, for
+   2.32's math functions); `Builder::prepare_kernel_mirs` makes the kernels'
    MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
    more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).
    An application holds its MIRs in `Application::mirs`, a `MirLibrary` (`mir/library.rs`) of one MIR
@@ -237,8 +238,8 @@ per-host baseline (run by hand, not in the test suite).
    them, for the inlined math functions planned for 2.32): defined bit for bit by `utils::pow2i`/`getexp`/
    `getmant` (the interpreter calls them), so every backend gives the same bits for every input. x86 uses
    `vpsllq`/`vpsrlq` and RIP-relative constants that `predefined_consts` emits only when referenced
-   (`Assembler::is_referenced`, so other kernels do not change); ARM builds constants in x9 and uses T2
-   (v31, outside every pool); RISC-V uses t0/t1 and, for `pow2i` with `dst` = `s1`, fs11 (Gen(29), outside
+   (`Assembler::is_referenced`, so other kernels do not change); ARM loads its constants from the constant pool, after the program's (`ExponentConsts`,
+   `Generator::set_count_consts`), into T2 (v31, outside every pool); RISC-V uses t0/t1 and, for `pow2i` with `dst` = `s1`, fs11 (Gen(29), outside
    every pool but callee-saved: kept in t1 around its use; `ft11` is Gen(17), in the wide pool). Complex
    generators apply them to the real part and return a real. The `Generator` trait's methods panic by
    default (outside generators never get them from symjit's own MIR); `downgrade_f32` refuses kernels

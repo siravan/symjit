@@ -516,6 +516,7 @@ impl Builder {
         count_params: usize,
     ) -> Result<()> {
         let cap = self.stack_of(mir);
+        ir.set_count_consts(self.consts.len());
         ir.prologue_indirect(cap, count_states, count_obs, count_params);
 
         Self::save_registers(mir, ir);
@@ -544,6 +545,7 @@ impl Builder {
     ) -> Result<()> {
         self.block().eliminate();
         let cap = self.stack_of(mir);
+        ir.set_count_consts(self.consts.len());
         ir.prologue_fast(cap, count_states, count_obs);
 
         Self::save_registers(mir, ir);

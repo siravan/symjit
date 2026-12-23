@@ -14,6 +14,7 @@ const REG_SIZE: u32 = 16;
 pub struct ArmSimdGenerator {
     a: Assembler,
     config: Config,
+    exponent: ExponentConsts,
 }
 
 impl ArmSimdGenerator {
@@ -21,6 +22,7 @@ impl ArmSimdGenerator {
         ArmSimdGenerator {
             a: Assembler::new(),
             config,
+            exponent: ExponentConsts::default(),
         }
     }
 
@@ -484,15 +486,15 @@ impl Generator for ArmSimdGenerator {
     }
 
     fn pow2i(&mut self, dst: Reg, s1: Reg) {
-        emit_pow2i(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.pow2i(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn getexp(&mut self, dst: Reg, s1: Reg) {
-        emit_getexp(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.getexp(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn getmant(&mut self, dst: Reg, s1: Reg) {
-        emit_getmant(&mut self.a, ϕ(dst), ϕ(s1), true);
+        self.exponent.getmant(&mut self.a, ϕ(dst), ϕ(s1), true);
     }
 
     fn plus(&mut self, dst: Reg, s1: Reg, s2: Reg) {
@@ -726,9 +728,13 @@ impl Generator for ArmSimdGenerator {
         }
     }
 
+    fn set_count_consts(&mut self, count: usize) {
+        self.exponent.first = count;
+    }
+
     fn add_consts(&mut self, consts: &[f64]) {
         self.align();
-        add_consts(&mut self.a, consts, 16)
+        add_consts(&mut self.a, &self.exponent.pool(consts), 16);
     }
 
     fn add_func(&mut self, op: &str, f: Func) {
