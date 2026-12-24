@@ -12079,3 +12079,63 @@ fn vpternlogq_3() {
         a.vpternlogq(30, 5, 29, 0xca);
     });
 }
+
+#[test]
+fn vmindd_0() {
+    // vminpd xmm1, xmm2, xmm3
+    check(DataType::F64, &[0xc5, 0xe9, 0x5d, 0xcb], |a| {
+        a.vmindd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vmindd_1() {
+    // vminpd xmm9, xmm10, xmm11
+    check(DataType::F64, &[0xc4, 0x41, 0x29, 0x5d, 0xcb], |a| {
+        a.vmindd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vmindd_2() {
+    // vminpd xmm2, xmm8, xmm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x39, 0x5d, 0xd7], |a| {
+        a.vmindd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vmaxdd_0() {
+    // vmaxpd xmm1, xmm2, xmm3
+    check(DataType::F64, &[0xc5, 0xe9, 0x5f, 0xcb], |a| {
+        a.vmaxdd(1, 2, 3);
+    });
+}
+
+#[test]
+fn vmaxdd_1() {
+    // vmaxpd xmm9, xmm10, xmm11
+    check(DataType::F64, &[0xc4, 0x41, 0x29, 0x5f, 0xcb], |a| {
+        a.vmaxdd(9, 10, 11);
+    });
+}
+
+#[test]
+fn vmaxdd_2() {
+    // vmaxpd xmm2, xmm8, xmm15
+    check(DataType::F64, &[0xc4, 0xc1, 0x39, 0x5f, 0xd7], |a| {
+        a.vmaxdd(2, 8, 15);
+    });
+}
+
+#[test]
+fn vmaxdd_label_0() {
+    // vmaxpd xmm1, xmm2, xmmword ptr [rip+L]
+    check_label(
+        DataType::F64,
+        &[0xc5, 0xe9, 0x5f, 0x0d, 0xc8, 0x00, 0x00, 0x00],
+        |a| {
+            a.vmaxdd_label(1, 2, "L");
+        },
+    );
+}

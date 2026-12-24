@@ -16,6 +16,7 @@ const STABLE_INF: u64 = 0x7ff0_0000_0000_0000;
 const STABLE_FLOOR: u64 = 0x0010_0000_0000_0000; // 2^-1022
 const STABLE_MASK_FINITE: u64 = 0x7fe0_0000_0000_0000; // 2^1023
 const STABLE_FLOOR_FINITE: u64 = 0x0020_0000_0000_0000; // 2^-1021
+const STABLE_SCALE_MIN: u64 = 0x0004_0000_0000_0000; // 2^-1024
 
 pub struct ArmComplexGenerator {
     a: Assembler,
@@ -118,6 +119,19 @@ impl ArmComplexGenerator {
         self.emit(arm! {dup q(T2), q(T2)[0]});
     }
 
+    /// `q(T1) := s k` for the divisor `s` and `k` of `stable_divisor_scale(s)` (T2), an infinite part made
+    /// finite (see `Complexifier::stable_scale_divisor`). T0 is clobbered.
+    fn stable_scale_divisor(&mut self, s: u8) {
+        self.stable_bits(T0, STABLE_SCALE_MIN);
+        self.emit(arm! {dup q(T0), q(T0)[0]});
+        self.emit(arm! {fmax q(T0), q(T0), q(T2)});
+        self.emit(arm! {fmul q(T1), q(s), q(T0)});
+        self.emit(arm! {fmov q(T0), #2.0});
+        self.emit(arm! {fmin q(T1), q(T1), q(T0)});
+        self.emit(arm! {fneg q(T0), q(T0)});
+        self.emit(arm! {fmax q(T1), q(T1), q(T0)});
+    }
+
     /// `divide` (the formula without FCMA) on both operands scaled by `stable_divisor_scale(s2)`;
     /// the scaling is exact. The fused products `y1 y2 + x1 x2` and `x2 y1 - x1 y2` are
     /// computed together, as `(x1 x2, x2 y1) + (y1, -x1) * y2`.
@@ -125,7 +139,7 @@ impl ArmComplexGenerator {
         let dst = ϕ(dst);
 
         self.stable_divisor_scale(ϕ(s2));
-        self.emit(arm! {fmul q(T1), q(ϕ(s2)), q(T2)}); // (x2, y2) scaled
+        self.stable_scale_divisor(ϕ(s2)); // (x2, y2) scaled
         self.emit(arm! {fmul q(T2), q(ϕ(s1)), q(T2)}); // (x1, y1) scaled
 
         self.emit(arm! {ext q(dst), q(T2), q(T2), #8}); // (y1, x1)
@@ -146,7 +160,7 @@ impl ArmComplexGenerator {
     /// unless they underflow, when the result is subnormal anyway).
     fn stable_recip(&mut self, dst: Reg, s1: Reg) {
         self.stable_divisor_scale(ϕ(s1));
-        self.emit(arm! {fmul q(T1), q(ϕ(s1)), q(T2)}); // z' = z * k
+        self.stable_scale_divisor(ϕ(s1)); // z' = z * k
 
         self.emit(arm! {fmul q(T0), q(T1), q(T1)});
         self.emit(arm! {faddp d(T0), q(T0)}); // |z'|^2

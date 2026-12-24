@@ -4865,3 +4865,59 @@ fn ushr_2d_4() {
     let w: u32 = arm! { ushr q(5), q(29), #12 };
     assert_eq!(w, 0x6f7407a5);
 }
+
+#[test]
+fn fmin_q_0() {
+    // fmin v1.2d, v2.2d, v3.2d
+    let w: u32 = arm! { fmin q(1), q(2), q(3) };
+    assert_eq!(w, 0x4ee3f441);
+}
+
+#[test]
+fn fmin_q_1() {
+    // fmin v17.2d, v18.2d, v19.2d
+    let w: u32 = arm! { fmin q(17), q(18), q(19) };
+    assert_eq!(w, 0x4ef3f651);
+}
+
+#[test]
+fn fmin_q_2() {
+    // fmin v30.2d, v29.2d, v28.2d
+    let w: u32 = arm! { fmin q(30), q(29), q(28) };
+    assert_eq!(w, 0x4efcf7be);
+}
+
+#[test]
+fn fmin_q_3() {
+    // fmin v0.2d, v5.2d, v10.2d
+    let w: u32 = arm! { fmin q(0), q(5), q(10) };
+    assert_eq!(w, 0x4eeaf4a0);
+}
+
+#[test]
+fn fmax_q_0() {
+    // fmax v1.2d, v2.2d, v3.2d
+    let w: u32 = arm! { fmax q(1), q(2), q(3) };
+    assert_eq!(w, 0x4e63f441);
+}
+
+#[test]
+fn fmax_q_1() {
+    // fmax v17.2d, v18.2d, v19.2d
+    let w: u32 = arm! { fmax q(17), q(18), q(19) };
+    assert_eq!(w, 0x4e73f651);
+}
+
+#[test]
+fn fmax_q_2() {
+    // fmax v30.2d, v29.2d, v28.2d
+    let w: u32 = arm! { fmax q(30), q(29), q(28) };
+    assert_eq!(w, 0x4e7cf7be);
+}
+
+#[test]
+fn fmax_q_3() {
+    // fmax v0.2d, v5.2d, v10.2d
+    let w: u32 = arm! { fmax q(0), q(5), q(10) };
+    assert_eq!(w, 0x4e6af4a0);
+}

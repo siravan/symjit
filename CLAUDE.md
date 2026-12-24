@@ -228,7 +228,9 @@ per-host baseline (run by hand, not in the test suite).
    the SIMD kernels.
 7. **Stable math** (`stable_math`, `complexify.rs` `stable_*`): range-safe complex division, `1/z`, `abs` and
    `sqrt`, and negative integer powers, inlined in the complexified MIR with power-of-two scaling (exact, so
-   in the normal range the bits equal the default code's). `stable_divide` puts the scaled numerator in
+   in the normal range the bits equal the default code's). The scale factor `k` of an infinite divisor is 0, so the
+   scaled numerator is 0 (or NaN), and `stable_scale_divisor` (three copies: `complexify.rs`, `{amd,arm}/complex.rs`) clamps the scaled divisor to
+   [-2, 2] so that the quotient is 0; a NaN stays. `stable_divide` puts the scaled numerator in
    `Gen(0)`, `Gen(1)` and the divisor in `dst`, except for a destination that is not a `Gen` pair (`Left`,
    whose parts are `Ret` and `Temp`: a quotient passed straight to a call by the indirect translator at
    opt level ≥ 1): then the numerator goes to `dst` and the divisor to `Gen(0)`, `Gen(1)`, because the

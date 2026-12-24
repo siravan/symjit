@@ -694,6 +694,14 @@ const CASES: &[(&str, u32, &str)] = &[
     ("ushr_d_4", 0x7f7407a5, "ushr d5, d29, #12"),
     ("shl_2d_4", 0x4f4c57a5, "shl v5.2d, v29.2d, #12"),
     ("ushr_2d_4", 0x6f7407a5, "ushr v5.2d, v29.2d, #12"),
+    ("fmin_q_0", 0x4ee3f441, "fmin v1.2d, v2.2d, v3.2d"),
+    ("fmin_q_1", 0x4ef3f651, "fmin v17.2d, v18.2d, v19.2d"),
+    ("fmin_q_2", 0x4efcf7be, "fmin v30.2d, v29.2d, v28.2d"),
+    ("fmin_q_3", 0x4eeaf4a0, "fmin v0.2d, v5.2d, v10.2d"),
+    ("fmax_q_0", 0x4e63f441, "fmax v1.2d, v2.2d, v3.2d"),
+    ("fmax_q_1", 0x4e73f651, "fmax v17.2d, v18.2d, v19.2d"),
+    ("fmax_q_2", 0x4e7cf7be, "fmax v30.2d, v29.2d, v28.2d"),
+    ("fmax_q_3", 0x4e6af4a0, "fmax v0.2d, v5.2d, v10.2d"),
 ];
 
 #[test]

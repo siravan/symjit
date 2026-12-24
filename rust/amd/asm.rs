@@ -959,6 +959,27 @@ impl Amd {
         self.modrm_reg(reg, rm);
     }
 
+    /// `reg := vreg > [label] ? vreg : [label]`
+    pub fn vmaxdd_label(&mut self, reg: u8, vreg: u8, label: &str) {
+        self.vex_dd(reg, vreg, 0, 0);
+        self.append_byte(0x5f);
+        self.rip_relative(reg, label);
+    }
+
+    /// `reg := vreg < rm ? vreg : rm` (`rm` for a NaN)
+    pub fn vmindd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_dd(reg, vreg, rm, 0);
+        self.append_byte(0x5d);
+        self.modrm_reg(reg, rm);
+    }
+
+    /// `reg := vreg > rm ? vreg : rm` (`rm` for a NaN)
+    pub fn vmaxdd(&mut self, reg: u8, vreg: u8, rm: u8) {
+        self.vex_dd(reg, vreg, rm, 0);
+        self.append_byte(0x5f);
+        self.modrm_reg(reg, rm);
+    }
+
     pub fn vandndd_label(&mut self, reg: u8, vreg: u8, label: &str) {
         self.vex_dd(reg, vreg, 0, 0);
         self.append_byte(0x55);

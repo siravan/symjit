@@ -743,6 +743,13 @@ macro_rules! arm {
     (fcmle q($rd:expr), q($rm:expr), q($rn:expr)) => {
         0x6e60e400 | rd!($rd) | rn!($rn) | rm!($rm)
     };
+    // (a NaN operand gives a NaN)
+    (fmin q($rd:expr), q($rn:expr), q($rm:expr)) => {
+        0x4ee0f400 | rd!($rd) | rn!($rn) | rm!($rm)
+    };
+    (fmax q($rd:expr), q($rn:expr), q($rm:expr)) => {
+        0x4e60f400 | rd!($rd) | rn!($rn) | rm!($rm)
+    };
     (fcmgt q($rd:expr), q($rn:expr), q($rm:expr)) => {
         0x6ee0e400 | rd!($rd) | rn!($rn) | rm!($rm)
     };
