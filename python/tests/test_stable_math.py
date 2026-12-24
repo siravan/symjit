@@ -136,6 +136,61 @@ class StableMath(unittest.TestCase):
                         e = complex(to_float(p), to_float(q))
                         self.assertTrue(close(g, e.real, e.imag, 16), f"{name} {dtype}: {v}**-{k} = {g}, exact {e}")
 
+    def test_infinite_divisor(self):
+        """a finite number over an infinite one is 0 (it was NaN: the scale factor is 0, and inf * 0); infinity
+        over infinity and NaN operands stay NaN"""
+        inf, nan = math.inf, math.nan
+        infinite = [complex(inf, inf), complex(-inf, 2), complex(0, inf), complex(1e300, -inf), complex(-inf, -inf)]
+        finite = [1 + 2j, 0j, 1e308 - 1e308j, 5e-324 + 0j]
+        others = [(complex(inf, 1), infinite[0]), (complex(1, -inf), infinite[1]), (complex(nan, 1), infinite[2]),
+                  (complex(nan, 1), 2 + 1j), (1 + 1j, complex(nan, 1)), (1 + 1j, complex(1, nan)),
+                  (1 + 1j, complex(nan, nan))]
+        points = [(a, b) for a in finite for b in infinite] + others
+        X, Y = np.array([a for a, _ in points]), np.array([b for _, b in points])
+        eqs = [x / y, 1 / y, y**-2, -7 / y, 2.5 / y, sp.exp(x / y), sp.exp(1 / y), sp.exp(3 / y)]
+        n = len(finite) * len(infinite)
+        for name, options in self.kernels():
+            for fast_complex in [True, False]:
+                for opt_level in [0, 1, 2, 3]:
+                    f = compile_func([x, y], eqs, dtype="complex128", stable_math=True, fast_complex=fast_complex,
+                                     opt_level=opt_level, **options)
+                    for how in ("vectorized", "scalar"):
+                        with np.errstate(all="ignore"):
+                            res = np.array(f(X, Y)) if how == "vectorized" else np.array([f(a, b) for a, b in points]).T
+                        what = f"{name} fast_complex={fast_complex} opt_level={opt_level} {how}"
+                        np.testing.assert_array_equal(res[:5, :n], 0, what)
+                        np.testing.assert_array_equal(res[5:, :n], 1, what)
+                        self.assertTrue(np.isnan(res[0, n:]).all(), f"{what}: {res[0, n:]}")
+                        self.assertTrue(np.isnan(res[1:5, n + 4 :]).all(), f"{what}: {res[1:5, n + 4:]}")
+
+    def test_overflowing_functions(self):
+        """1/cosh(z) and others where cosh z overflows, also for real z, whose imaginary part is a zero"""
+        z = np.array([complex(a, b) for a in (356.0, 709.0, 711.0, 1000.0, 1e300) for b in (0.0, -0.0, 0.5, -2.0)])
+        eqs = [1 / sp.cosh(x), 1 / sp.sinh(x), 1 / (sp.exp(x) - 1), sp.exp(-x) / (1 + sp.exp(-x)), 3 / sp.exp(x)]
+        small = np.exp(-z)
+        want = [2 * small, 2 * small, small, small, 3 * small]
+        for name, options in self.kernels():
+            for fast_complex in [True, False]:
+                for math_options in [dict(), dict(inline_math=True), dict(inline_math_all=True)]:
+                    f = compile_func([x], eqs, dtype="complex128", stable_math=True, fast_complex=fast_complex,
+                                     **options, **math_options)
+                    for res in (np.array(f(z)), np.array([f(a) for a in z]).T):
+                        for part in ("real", "imag"):
+                            np.testing.assert_allclose(getattr(res, part), getattr(np.array(want), part), rtol=1e-12,
+                                                       atol=1e-305, err_msg=f"{name} {fast_complex} {math_options}")
+
+    def test_exp_of_large_real_numbers(self):
+        """the zero imaginary part stays one, with its sign, where exp, sinh and cosh overflow (inf * sin 0)"""
+        for v in (1.0, -1.0, 1000.0, -1000.0, math.inf, -math.inf):
+            for zero in (0.0, -0.0):
+                got = compile_func([x], [sp.exp(x), sp.sinh(x), sp.cosh(x)], dtype="complex128")(complex(v, zero))
+                with np.errstate(all="ignore"):
+                    want = [np.exp(v), np.sinh(v), np.cosh(v)]
+                np.testing.assert_allclose([g.real for g in got], want, rtol=1e-15)
+                signs = [zero, zero, zero * math.copysign(1, v)]
+                np.testing.assert_array_equal([g.imag for g in got], 0)
+                np.testing.assert_array_equal(np.signbit([g.imag for g in got]), np.signbit(signs), f"{v} {zero}")
+
 
 if __name__ == "__main__":
     unittest.main()

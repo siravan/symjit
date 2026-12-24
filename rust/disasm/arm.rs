@@ -289,6 +289,8 @@ fn decode_double(w: u32) -> Option<Ins> {
         (0x4ee0d400, "fsub", None),
         (0x6e60dc00, "fmul", None),
         (0x6e60fc00, "fdiv", None),
+        (0x4ee0f400, "fmin", None),
+        (0x4e60f400, "fmax", None),
         (0x4e60cc00, "fmla", None),
         (0x4ee0cc00, "fmls", None),
         (0x4e60e400, "fcmeq", None),

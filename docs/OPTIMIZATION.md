@@ -9,7 +9,7 @@ The Rust backend supports different optimization and parallelization methods, wh
 * `fastmath` (default `True`): It rewrites the code to combine multiplication and addition/substraction into various fused-multiply-add instructions.
 * `fast_complex` (default `True`): It uses f64x2 SIMD instructions for complex operations in the scalar mode.
 * `parallel_mul` (default `True`): It tries f64x4 SIMD indtructions to convert serial to parallel complex multiplications.
-* `stable_math` (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers.
+* `stable_math` (default `False`): range-safe complex division, `abs`, `sqrt` and negative integer powers. A finite number divided by an infinite one is 0, so that expressions such as `1/cosh(z)` go to 0 where `cosh(z)` overflows; `sinh(z)/cosh(z)` is NaN there (use `tanh(z)`).
 * `huge` (default `False`): It tries to use huge (2 MB) memory pages instead of the standard 4 KB ones (available only on Linux x86-64 machines).
 * `compress` (default `False`): It compresses the compiled code to reduce the binary size by converting inlined operations to subroutine calls. In most cases, this will slow down the code and should be used only for extremely large functions where L3-cache pressure is present (compiled code size of 8-32 MB, depending on the processor). 
 * `compact` (default `True`): It compacts the stack frame by reusing temporary variables. 

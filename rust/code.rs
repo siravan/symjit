@@ -588,12 +588,21 @@ impl VirtualTable {
 
     #[cfg(any(not(target_family = "unix"), not(feature = "libm")))]
     pub extern "C" fn cplx_sinh(xr: f64, xi: f64, z: &mut Complex<f64>) {
-        *z = Complex::new(xr, xi).sinh();
+        // (a real number: cosh x * sin 0 is NaN where cosh x overflows)
+        *z = if xi == 0.0 {
+            Complex::new(xr.sinh(), xi)
+        } else {
+            Complex::new(xr, xi).sinh()
+        };
     }
 
     #[cfg(any(not(target_family = "unix"), not(feature = "libm")))]
     pub extern "C" fn cplx_cosh(xr: f64, xi: f64, z: &mut Complex<f64>) {
-        *z = Complex::new(xr, xi).cosh();
+        *z = if xi == 0.0 {
+            Complex::new(xr.cosh(), xi * 1f64.copysign(xr))
+        } else {
+            Complex::new(xr, xi).cosh()
+        };
     }
 
     #[cfg(any(not(target_family = "unix"), not(feature = "libm")))]
@@ -657,7 +666,11 @@ impl VirtualTable {
     }
 
     pub extern "C" fn cplx_exp(xr: f64, xi: f64, z: &mut Complex<f64>) {
-        *z = Complex::new(xr, xi).exp();
+        *z = if xi == 0.0 {
+            Complex::new(xr.exp(), xi)
+        } else {
+            Complex::new(xr, xi).exp()
+        };
     }
 
     pub extern "C" fn cplx_ln(xr: f64, xi: f64, z: &mut Complex<f64>) {

@@ -13,6 +13,9 @@
 * x86-64: calls of complex functions, built-in or added with `Defuns::add_sliced_func`, from the
   `fast_complex` scalar kernel no longer stall when reading the result (about 1.5 times as fast in
   programs with many calls).
+* `stable_math`: a finite complex number divided by an infinite one is 0 instead of NaN, e.g. `1/cosh(z)` where
+  `cosh(z)` overflows.
+* Fixed: the complex `exp`, `sinh` and `cosh` of large real numbers had a NaN imaginary part instead of 0.
 * Fixed: Symbolica 3's function names with a namespace (`symbolica::csch`) are accepted from its Python
   interface.
 

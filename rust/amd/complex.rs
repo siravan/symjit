@@ -146,12 +146,27 @@ impl AmdComplexGenerator {
         self.amd.vmuldd_label(T2, T2, "_stable_quarter_");
     }
 
+    /// T1 := s k for the divisor `s` and `k` of `stable_divisor_scale(s)` (T2), and T2 := s1 k; an infinite
+    /// part of the divisor made finite (see `Complexifier::stable_scale_divisor`). The operands are read
+    /// before T0 is clobbered: one may be there (a constant divisor).
+    fn stable_scale_divisor(&mut self, s: u8, s1: Option<u8>) {
+        self.amd.vmaxdd_label(T1, T2, "_stable_scale_min_");
+        self.amd.vmuldd(T1, s, T1);
+        if let Some(s1) = s1 {
+            self.amd.vmuldd(T2, s1, T2);
+        }
+        // (the second operand if either is a NaN)
+        self.amd.vmovdd_xmm_label(T0, "_stable_two_");
+        self.amd.vmindd(T1, T0, T1);
+        self.amd.vmovdd_xmm_label(T0, "_stable_minus_two_");
+        self.amd.vmaxdd(T1, T0, T1);
+    }
+
     /// `divide` with both operands scaled by `stable_divisor_scale(s2)` (exact: the
     /// instructions after the scaling are those of `divide`).
     fn stable_divide(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         self.stable_divisor_scale(ϕ(s2));
-        self.amd.vmuldd(T1, ϕ(s2), T2); // (c', d')
-        self.amd.vmuldd(T2, ϕ(s1), T2); // (a', b')
+        self.stable_scale_divisor(ϕ(s2), Some(ϕ(s1))); // T1 = (c', d'), T2 = (a', b')
 
         self.amd.vunpckhdd(T0, T2, T2); // duplicate imag
         self.amd.vmuldd(T0, T0, T1);
@@ -172,7 +187,7 @@ impl AmdComplexGenerator {
     /// unless they underflow, when the result is subnormal anyway).
     fn stable_recip(&mut self, dst: Reg, s1: Reg) {
         self.stable_divisor_scale(ϕ(s1));
-        self.amd.vmuldd(T1, ϕ(s1), T2); // z' = z * k
+        self.stable_scale_divisor(ϕ(s1), None); // T1 = z' = z * k
 
         self.amd.vmuldd(T0, T1, T1);
         self.amd.vhadddd(T0, T0, T0); // |z'|^2

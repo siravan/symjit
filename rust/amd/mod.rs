@@ -291,7 +291,7 @@ fn predefined_consts(amd: &mut Amd, num_labels: usize) {
 
 /// The constants of `Config::stable_math` (only emitted when it is on, so the default code
 /// is unchanged): 2^-1022, the exponent mask (inf), 2^-1021, 2^1023 (the exponent mask
-/// without its lowest bit, which maps inf and NaN to a finite power of two), and 0.25.
+/// without its lowest bit, which maps inf and NaN to a finite power of two), 0.25, 2^-1024, 2 and -2.
 fn stable_consts(amd: &mut Amd, num_labels: usize) {
     for (label, val) in [
         ("_stable_floor_", f64::MIN_POSITIVE),
@@ -305,6 +305,12 @@ fn stable_consts(amd: &mut Amd, num_labels: usize) {
             f64::from_bits(0x7fe0_0000_0000_0000),
         ),
         ("_stable_quarter_", 0.25),
+        (
+            "_stable_scale_min_",
+            f64::from_bits(0x0004_0000_0000_0000),
+        ),
+        ("_stable_two_", 2.0),
+        ("_stable_minus_two_", -2.0),
     ] {
         amd.a.set_label(label);
         for _ in 0..num_labels {

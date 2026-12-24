@@ -185,6 +185,40 @@ impl Complexifier {
         self.mir.times(Self::T0, Self::T0, Self::T1);
     }
 
+    /// `(c_, d_) := (c k, d k)` for a divisor `c + i d` and `k` (T0) of `stable_divisor_scale(c, d)`, with
+    /// every infinite part made finite, so that a finite number divided by an infinite one is 0.
+    ///
+    /// `k` is 0 for an infinite divisor: the numerator times `k` is 0 (NaN if it is not finite), and here
+    /// the parts are multiplied by at least 2^-1024 (the smallest other `k`), and clamped to [-2, 2],
+    /// where the scaled parts of a finite divisor are: +-2 for +-inf, and a NaN stays. T1 is clobbered,
+    /// and `spare`, a free register; it may be None where `Reg::Temp` is free, which `min` and `max` use on
+    /// some machines if their destination is an operand.
+    fn stable_scale_divisor(
+        &mut self,
+        (c_, d_): (Reg, Reg),
+        (c, d): (Reg, Reg),
+        spare: Option<Reg>,
+    ) {
+        let t1 = Self::T1;
+        self.stable_load(t1, Self::SCALE_MIN);
+        self.mir.max(t1, t1, Self::T0);
+        self.mir.times(c_, c, t1);
+        self.mir.times(d_, d, t1);
+        for r in [c_, d_] {
+            let u = spare.unwrap_or(r);
+            // (the second operand if either is a NaN)
+            self.stable_load(t1, 2.0);
+            self.mir.min(u, t1, r);
+            self.stable_load(t1, -2.0);
+            self.mir.max(r, t1, u);
+        }
+    }
+
+    fn stable_load(&mut self, dst: Reg, val: f64) {
+        let idx = self.stable_const(val);
+        self.mir.load_const(dst, idx);
+    }
+
     /// `dst := s1 / s2` for a complex `s2`, with both operands scaled by `stable_divisor_scale`
     /// (exact, so in the normal range the result has the bits of the default code). `s1` may
     /// be real.
@@ -199,7 +233,8 @@ impl Complexifier {
     fn stable_divide(&mut self, dst: Reg, s1: Reg, s2: Reg) {
         let (a, b, c, d) = (re(s1), im(s1), re(s2), im(s2));
         let (t0, t1) = (Self::T0, Self::T1);
-        let (a_, b_, c_, d_) = if !matches!(dst, Reg::Gen(_)) {
+        let in_temp = !matches!(dst, Reg::Gen(_));
+        let (a_, b_, c_, d_) = if in_temp {
             (re(dst), im(dst), Reg::Gen(0), Reg::Gen(1))
         } else {
             (Reg::Gen(0), Reg::Gen(1), re(dst), im(dst))
@@ -210,11 +245,20 @@ impl Complexifier {
 
         self.stable_divisor_scale(c, d); // T0 = k
 
-        if self.is_real_reg(s1) {
-            self.mir.times(a_, a, t0); // a'
-            self.mir.times(c_, c, t0); // c'
-            self.mir.times(d_, d, t0); // d'
+        let real = self.is_real_reg(s1);
+        if in_temp {
+            self.stable_scale_divisor((c_, d_), (c, d), Some(a_)); // c', d'
+        }
+        self.mir.times(a_, a, t0); // a'
+        if !real {
+            self.mir.times(b_, b, t0); // b'
+        }
+        if !in_temp {
+            // last, for `dst` may be `s1`; `divide_complex` clobbers `Reg::Temp` too
+            self.stable_scale_divisor((c_, d_), (c, d), real.then_some(b_));
+        }
 
+        if real {
             self.mir.times(t1, c_, c_);
             self.mir.times(b_, a_, d_); // a'd'
             self.mir.times(a_, a_, c_); // a'c'
@@ -223,11 +267,6 @@ impl Complexifier {
             self.mir.divide(im(dst), b_, t1);
             self.mir.divide(re(dst), a_, t1);
         } else {
-            self.mir.times(a_, a, t0); // a'
-            self.mir.times(b_, b, t0); // b'
-            self.mir.times(c_, c, t0); // c'
-            self.mir.times(d_, d, t0); // d'
-
             self.mir.divide_complex(re(dst), im(dst), a_, b_, c_, d_);
         }
 
@@ -241,8 +280,7 @@ impl Complexifier {
         let (c_, d_) = (Reg::Gen(0), Reg::Gen(1));
 
         self.stable_divisor_scale(c, d); // T0 = k
-        self.mir.times(c_, c, t0); // c'
-        self.mir.times(d_, d, t0); // d'
+        self.stable_scale_divisor((c_, d_), (c, d), Some(re(dst))); // c', d'
         self.mir.times(t1, c_, c_);
 
         self.mir.fused_mul_add(t1, d_, d_, t1); // c'^2 + d'^2
@@ -312,6 +350,7 @@ impl Complexifier {
     const EXP_MASK_FINITE: f64 = f64::from_bits(0x7fe0_0000_0000_0000);
     // 2^-1021: with `EXP_MASK_FINITE`, the smallest exponent is not zero
     const FLOOR_FINITE: f64 = f64::from_bits(0x0020_0000_0000_0000);
+    const SCALE_MIN: f64 = f64::from_bits(0x0004_0000_0000_0000); // 2^-1024
 
     fn types(&self, s1: Reg, s2: Reg) -> Types {
         if self.is_real_reg(s1) && self.is_real_reg(s2) {
