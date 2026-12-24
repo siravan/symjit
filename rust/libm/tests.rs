@@ -470,7 +470,7 @@ fn complex_kernels() {
 }
 
 /// The files are ordinary "symjit-application" files: each is a program of its own, with the reference's
-/// bits below the limits. (Where the kernels have too few registers for it, as AVX with 14, it is interpreted.)
+/// bits below the limits, and fits the registers of every kernel
 #[test]
 fn files_are_applications() {
     if builtin("native").is_sse() {
@@ -497,11 +497,9 @@ fn files_are_applications() {
             );
             let mut app = Application::from_json(&text, &Config::builtin())
                 .unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            println!(
-                "{name:12} {ty:8} simd512={simd512:5} scalar {:5} simd {}",
-                app.compiled.is_some(),
-                app.compiled_simd.is_some()
-            );
+            assert_eq!(app.compiled.is_some(), ty == "native", "{name}: scalar");
+            let simd = ty == "native" && !cfg!(target_arch = "riscv64");
+            assert_eq!(app.compiled_simd.is_some(), simd, "{name}: simd");
             let n = xs.len();
             let part = |k: usize| xs.iter().map(move |x| if k == 0 { x.0 } else { x.1 });
             let mut inputs: Vec<f64> = (0..args).flat_map(part).collect();

@@ -3,7 +3,7 @@
   "format_version": 3,
   "function": {"name":"exp","limits":[null]},
   "program": {
-    "config": {"ty":"native","options":{"use_simd":true,"cse":true,"fastmath":true,"compact":true,"opt_level":2,"stack_limit":1048576,"num_args":64}},
+    "config": {"ty":"native","options":{"use_simd":true,"cse":true,"fastmath":true,"compact":true,"opt_level":2,"stack_limit":1048576,"num_args":64,"opt_ext":2}},
     "count_states": 1,
     "count_params": 0,
     "count_obs": 1,

@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use super::super::config::DAG;
 use super::super::mir::{json, BinOp, FusedOp, Instruction, UniOp};
 use super::super::symbol::Loc;
 use super::super::utils::Reg;
@@ -258,7 +259,9 @@ pub fn trace_complex(
 }
 
 /// The file's text (`mir/json.rs`): a line for each constant and instruction. It has no version of symjit,
-/// and of the configuration only what is not 0 or false, so that it changes only with the function.
+/// and of the configuration only what is not 0 or false, so that it changes only with the function. The option
+/// `dag` (in `opt_ext`) is for the file loaded alone: its registers are then allocated for the kernels at
+/// hand, of which AVX's have 14.
 pub fn text(frag: &Fragment) -> String {
     fn json<T: serde::Serialize>(x: &T) -> String {
         serde_json::to_string(x).unwrap()
@@ -280,7 +283,7 @@ pub fn text(frag: &Fragment) -> String {
   "format_version": 3,
   "function": {function},
   "program": {{
-    "config": {{"ty":"native","options":{{"use_simd":true,"cse":true,"fastmath":true,"compact":true,"opt_level":2,"stack_limit":1048576,"num_args":64}}}},
+    "config": {{"ty":"native","options":{{"use_simd":true,"cse":true,"fastmath":true,"compact":true,"opt_level":2,"stack_limit":1048576,"num_args":64,"opt_ext":{dag}}}}},
     "count_states": {n},
     "count_params": 0,
     "count_obs": {n},
@@ -305,6 +308,7 @@ pub fn text(frag: &Fragment) -> String {
 "#,
         format = json(&json::FORMAT),
         function = json(&function),
+        dag = DAG,
         consts = json(&consts),
         const_lines = lines(&consts),
         code = lines(&frag.code),

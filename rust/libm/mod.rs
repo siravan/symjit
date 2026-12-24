@@ -6,8 +6,8 @@
 //! `Application::from_json` can load too, with a `function` object: its name and the limits of its arguments.
 //! It is real, straight-line MIR that reads its argument from `Mem(0)` and writes the result to `Mem(1)`.
 //! Its register numbers do not matter: `DagAllocator::fragment` makes it the body of a funclet with the
-//! registers of a kernel, without using memory. (Loaded alone, a file is right only below its limits, and is
-//! interpreted where a kernel has fewer registers than its numbers need, as AVX's 14.) A complex
+//! registers of a kernel, without using memory. (Loaded alone, a file is right only below its limits; the
+//! options in it, `dag` among them, are for that case only.) A complex
 //! function (`cplx_<name>`) reads the parts of its argument from `Mem(0)` and `Mem(1)` and writes those
 //! of the result to `Mem(2)` and `Mem(3)`; it is real MIR too, for complexified kernels. A fragment calls
 //! nothing: on ARM and RISC-V the return address of such a leaf is kept in a register that a second
