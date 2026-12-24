@@ -49,9 +49,19 @@
 //! AArch64 and RISC-V), complexified for a complex application, with one more field:
 //!   pool            "wide"; `builder.count_stack` is the wide MIR's stack. `from_json` refuses it.
 //!
+//! A file may have a `function` object (`Function`), which describes what the program computes. The files
+//! of the math library (`rust/libm/*.json`) have it:
+//!   function
+//!     name          the function's name, e.g. "sin"
+//!     limits        for each argument (`Mem(0)`, `Mem(1)`...) a constant or null: the program is right only
+//!                   for |x| < limit. **Outside it the result is wrong, without notice.**
+//! `from_json` ignores it, as it does any field it does not know, and `to_json` does not write it: who
+//! evaluates such a file alone must check the limits (symjit's kernels do, before they use the function).
+//!
 //! Every constant is its IEEE 754 bit pattern: "0x" and 16 hex digits, so that every value (NaN, the
 //! infinities, -0.0) reads back exactly.
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -84,6 +94,28 @@ pub fn parse_bits(s: &str) -> Result<f64> {
             s
         )),
     }
+}
+
+/// the constants of a list of bit patterns
+pub fn parse_consts(consts: &[String]) -> Result<Vec<f64>> {
+    consts.iter().map(|s| parse_bits(s)).collect()
+}
+
+/// What is read of a file's `mir` (the labels are recomputed)
+#[derive(Deserialize)]
+pub struct MirFile {
+    pub complexified: bool,
+    pub code: Vec<Instruction>,
+    pub consts: Vec<String>,
+}
+
+/// A file's `function` (see above). Unknown fields are errors: a misspelt limit would be none.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Function {
+    pub name: String,
+    /// bit patterns
+    pub limits: Vec<Option<String>>,
 }
 
 /// `value[name]`, or an error naming the missing field
@@ -120,8 +152,11 @@ pub fn mir_to_json(mir: &Mir) -> Result<Value> {
 /// the MIR of its JSON (`Mir::load_json`): the instructions and the constants; the labels are
 /// recomputed (as `Mir::load_with_version` does)
 pub fn mir_from_json(value: &Value, config: &Config) -> Result<Mir> {
-    let code: Vec<Instruction> = serde_json::from_value(field(value, "code")?.clone())?;
-    let consts: Vec<String> = serde_json::from_value(field(value, "consts")?.clone())?;
+    let MirFile {
+        complexified,
+        code,
+        consts,
+    } = MirFile::deserialize(value).map_err(|e| anyhow!("mir: {}", e))?;
 
     // the MIR writer's limits (it asserts them)
     for (ip, ins) in code.iter().enumerate() {
@@ -154,15 +189,9 @@ pub fn mir_from_json(value: &Value, config: &Config) -> Result<Mir> {
             ));
         }
     }
-    mir.consts = consts
-        .iter()
-        .map(|s| parse_bits(s))
-        .collect::<Result<_>>()?;
+    mir.consts = parse_consts(&consts)?;
     mir.populate_labels();
 
-    let complexified = field(value, "complexified")?
-        .as_bool()
-        .ok_or_else(|| anyhow!("mir: complexified is not a boolean"))?;
     if complexified != mir.code.is_complexified {
         return Err(anyhow!(
             "mir: complexified is {}, but the code says {}",

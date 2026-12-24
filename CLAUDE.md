@@ -280,7 +280,8 @@ per-host baseline (run by hand, not in the test suite).
 
 12. **Inlined math functions** (`rust/libm/`; options `inline_math`, `opt_ext` `0x10`, and `inline_math_all`, `0x20`; both off by
    default): `exp`, `ln`, `log10`, `sin`, `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` as fragments of MIR, `<name>.json` (`Mem(0)` to
-   `Mem(1)`, straight-line, a `Gen` register for each value; compiled in with `include_str!`), and `cplx_<name>.json`, the complex ones (parts in `Mem(0)`, `Mem(1)`, results to `Mem(2)`, `Mem(3)`; the real functions they need are written into them), which `DagAllocator::fragment` gives a
+   `Mem(1)`, straight-line; "symjit-application" files, which `Application::from_json` loads too, with a `function` object: the name and
+   each argument's limit, outside which a file loaded alone is wrong; compiled in with `include_str!`), and `cplx_<name>.json`, the complex ones (parts in `Mem(0)`, `Mem(1)`, results to `Mem(2)`, `Mem(3)`; the real functions they need are written into them), which `DagAllocator::fragment` gives a
    kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`, called by `Application::with_mir`,
    after complexification), copies a finished MIR with `call sin` as `call @libm_sin`, a
    funclet at its end; the copies are MIRs of their own: `MirKind::MathSimd` (the SIMD kernel's; the only one with `inline_math`),

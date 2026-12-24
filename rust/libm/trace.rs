@@ -6,7 +6,7 @@ use super::super::mir::{json, BinOp, FusedOp, Instruction, UniOp};
 use super::super::symbol::Loc;
 use super::super::utils::Reg;
 use super::source::Ops;
-use super::File;
+use super::Fragment;
 
 #[derive(Default)]
 struct Trace {
@@ -145,12 +145,69 @@ impl Ops for Traced {
     }
 }
 
+/// The registers of an instruction that a trace writes: the one written, and those read
+fn registers(q: &mut Instruction) -> (Option<&mut Reg>, Vec<&mut Reg>) {
+    match q {
+        Instruction::Load { dst, .. } | Instruction::LoadConst { dst, .. } => (Some(dst), vec![]),
+        Instruction::Uni { dst, s1, .. } => (Some(dst), vec![s1]),
+        Instruction::Bi { dst, s1, s2, .. } => (Some(dst), vec![s1, s2]),
+        Instruction::Fused { dst, a, b, c, .. } => (Some(dst), vec![a, b, c]),
+        Instruction::Select {
+            dst,
+            cond,
+            true_val,
+            false_val,
+        } => (Some(dst), vec![cond, true_val, false_val]),
+        Instruction::Save { src, .. } => (None, vec![src]),
+        q => unreachable!("{q:?} in a trace"),
+    }
+}
+
+fn number(r: &Reg) -> usize {
+    match r {
+        Reg::Gen(r) => *r as usize,
+        r => unreachable!("{r:?} in a trace"),
+    }
+}
+
+/// Gives the registers, one for each value, new numbers: a value's register is free again after its last
+/// use. A program that `Application::from_json` loads has only the registers of a kernel. (The
+/// kernels of the library do not depend on the numbers: `DagAllocator` follows the values.)
+fn reuse_registers(code: &mut [Instruction]) {
+    let mut last = [0; 256];
+    for (ip, q) in code.iter_mut().enumerate() {
+        let (dst, args) = registers(q);
+        for r in args.into_iter().chain(dst) {
+            last[number(r)] = ip;
+        }
+    }
+    let (mut new, mut used) = ([0; 256], [false; 256]);
+    for (ip, q) in code.iter_mut().enumerate() {
+        let (dst, args) = registers(q);
+        for r in args {
+            let old = number(r);
+            *r = Reg::Gen(new[old]);
+            if last[old] == ip {
+                used[new[old] as usize] = false;
+            }
+        }
+        if let Some(r) = dst {
+            let old = number(r);
+            let free = used.iter().position(|u| !u).unwrap();
+            assert!(free < 27, "more registers than an ARM or RISC-V kernel has");
+            new[old] = free as u8;
+            used[free] = last[old] > ip;
+            *r = Reg::Gen(new[old]);
+        }
+    }
+}
+
 /// The fragment of `f`, whose arguments are in `Mem(0..N)` and whose results go to the next N
 fn record<const N: usize>(
     name: &str,
     limits: [Option<f64>; 2],
     f: impl Fn([Traced; N]) -> [Traced; N],
-) -> File {
+) -> Fragment {
     TRACE.set(Trace::default());
     let mut at = 0;
     let args = [(); N].map(|_| {
@@ -174,17 +231,17 @@ fn record<const N: usize>(
         });
         at += 1;
     }
-    let t = TRACE.take();
-    File {
+    let mut t = TRACE.take();
+    reuse_registers(&mut t.code);
+    Fragment {
         name: name.into(),
-        limit: limits[0],
-        limit_im: limits[1],
-        consts: t.consts.iter().map(|c| json::const_bits(*c)).collect(),
+        limits,
+        consts: t.consts,
         code: t.code,
     }
 }
 
-pub fn trace(name: &str, limit: Option<f64>, f: fn(Traced) -> Traced) -> File {
+pub fn trace(name: &str, limit: Option<f64>, f: fn(Traced) -> Traced) -> Fragment {
     record(name, [limit, None], |[x]| [f(x)])
 }
 
@@ -193,30 +250,63 @@ pub fn trace_complex(
     name: &str,
     limits: [f64; 2],
     f: fn(Traced, Traced) -> (Traced, Traced),
-) -> File {
+) -> Fragment {
     record(name, limits.map(Some), |[x, y]| {
         let (re, im) = f(x, y);
         [re, im]
     })
 }
 
-/// The file's text: a line for each constant and instruction
-pub fn text(file: &File) -> String {
+/// The file's text (`mir/json.rs`): a line for each constant and instruction. It has no version of symjit,
+/// and of the configuration only what is not 0 or false, so that it changes only with the function.
+pub fn text(frag: &Fragment) -> String {
+    fn json<T: serde::Serialize>(x: &T) -> String {
+        serde_json::to_string(x).unwrap()
+    }
     fn lines<T: serde::Serialize>(items: &[T]) -> String {
-        let items: Vec<String> = items
-            .iter()
-            .map(|q| format!("    {}", serde_json::to_string(q).unwrap()))
-            .collect();
+        let items: Vec<String> = items.iter().map(|q| format!("      {}", json(q))).collect();
         items.join(",\n")
     }
+    let n = frag.count_args();
+    let consts: Vec<String> = frag.consts.iter().map(|c| json::const_bits(*c)).collect();
+    let limits = frag.limits[..n].iter();
+    let function = json::Function {
+        name: frag.name.clone(),
+        limits: limits.map(|l| l.map(json::const_bits)).collect(),
+    };
     format!(
-        "{{\n  \"name\": {:?},\n  \"limit\": {},\n{}  \"consts\": [\n{}\n  ],\n  \"code\": [\n{}\n  ]\n}}\n",
-        file.name,
-        serde_json::to_string(&file.limit).unwrap(),
-        file.limit_im.map_or(String::new(), |l| {
-            format!("  \"limit_im\": {},\n", serde_json::to_string(&l).unwrap())
-        }),
-        lines(&file.consts),
-        lines(&file.code)
+        r#"{{
+  "format": {format},
+  "format_version": 3,
+  "function": {function},
+  "program": {{
+    "config": {{"ty":"native","options":{{"use_simd":true,"cse":true,"fastmath":true,"compact":true,"opt_level":2,"stack_limit":1048576,"num_args":64}}}},
+    "count_states": {n},
+    "count_params": 0,
+    "count_obs": {n},
+    "count_diffs": 0,
+    "count_loops": 0,
+    "builder": {{"count_loops":0,"count_stack":80,"ft":[],"consts":{consts}}}
+  }},
+  "calls": {{}},
+  "prepared": {{"compiled":true,"fast":false,"simd":true}},
+  "reals": [],
+  "mir": {{
+    "complexified": false,
+    "labels": {{}},
+    "consts": [
+{const_lines}
+    ],
+    "code": [
+{code}
+    ]
+  }}
+}}
+"#,
+        format = json(&json::FORMAT),
+        function = json(&function),
+        consts = json(&consts),
+        const_lines = lines(&consts),
+        code = lines(&frag.code),
     )
 }

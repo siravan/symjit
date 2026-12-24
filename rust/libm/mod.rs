@@ -2,9 +2,12 @@
 //! inline (`inline`; the options `inline_math`, `inline_math_all`) instead of calling the C library
 //! once per lane.
 //!
-//! A fragment (`<name>.json`) is real, straight-line MIR that reads its argument from `Mem(0)`, writes
-//! the result to `Mem(1)` and has a register for each value, whatever their number: `DagAllocator::fragment`
-//! makes it the body of a funclet with the registers of a kernel, without using memory. A complex
+//! A fragment (`<name>.json`) is a "symjit-application" file (`mir/json.rs`), a program that
+//! `Application::from_json` can load too, with a `function` object: its name and the limits of its arguments.
+//! It is real, straight-line MIR that reads its argument from `Mem(0)` and writes the result to `Mem(1)`.
+//! Its register numbers do not matter: `DagAllocator::fragment` makes it the body of a funclet with the
+//! registers of a kernel, without using memory. (Loaded alone, a file is right only below its limits, and is
+//! interpreted where a kernel has fewer registers than its numbers need, as AVX's 14.) A complex
 //! function (`cplx_<name>`) reads the parts of its argument from `Mem(0)` and `Mem(1)` and writes those
 //! of the result to `Mem(2)` and `Mem(3)`; it is real MIR too, for complexified kernels. A fragment calls
 //! nothing: on ARM and RISC-V the return address of such a leaf is kept in a register that a second
@@ -21,7 +24,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::bridge::Pool;
 use super::config::Config;
@@ -78,24 +81,21 @@ files![
     "cplx_log10_re"
 ];
 
-/// a fragment as its file has it
-#[derive(Serialize, Deserialize)]
+/// What is read of a fragment's file, a "symjit-application" file (`mir/json.rs`); the rest of it is
+/// for `Application::from_json`, which can load the file as a program of its own
+#[derive(Deserialize)]
 struct File {
-    name: String,
-    /// for |x| >= limit, infinities and NaN the kernels call the C function
-    limit: Option<f64>,
-    /// the same for the imaginary part; only complex functions have it
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    limit_im: Option<f64>,
-    /// bit patterns (`json::const_bits`)
-    consts: Vec<String>,
-    code: Vec<Instruction>,
+    format: String,
+    format_version: usize,
+    function: json::Function,
+    mir: json::MirFile,
 }
 
 /// A function of the library. The indices of the constants in `code` are those of `consts`.
 pub struct Fragment {
     pub name: String,
-    /// of the argument, or of its real and imaginary parts
+    /// for |x| >= limit, infinities and NaN the kernels call the C function; of the argument, or of its
+    /// real and imaginary parts
     pub limits: [Option<f64>; 2],
     pub consts: Vec<f64>,
     pub code: Vec<Instruction>,
@@ -104,23 +104,41 @@ pub struct Fragment {
 impl Fragment {
     fn parse(text: &str) -> Result<Fragment> {
         let file: File = serde_json::from_str(text)?;
-        let consts: Result<Vec<f64>> = file.consts.iter().map(|c| json::parse_bits(c)).collect();
-        Ok(Fragment {
-            name: file.name,
-            limits: [file.limit, file.limit_im],
-            consts: consts?,
-            code: file.code,
-        })
+        if file.format != json::FORMAT || file.format_version > json::FORMAT_VERSION {
+            return Err(anyhow!(
+                "a file of format {:?}, version {}",
+                file.format,
+                file.format_version
+            ));
+        }
+        if file.mir.complexified {
+            return Err(anyhow!("a fragment is real MIR"));
+        }
+        let mut frag = Fragment {
+            name: file.function.name,
+            limits: [None; 2],
+            consts: json::parse_consts(&file.mir.consts)?,
+            code: file.mir.code,
+        };
+        let limits = file.function.limits;
+        if limits.len() != frag.count_args() {
+            return Err(anyhow!("{}: {} limits", frag.name, limits.len()));
+        }
+        for (to, limit) in frag.limits.iter_mut().zip(limits) {
+            *to = limit.map(|l| json::parse_bits(&l)).transpose()?;
+        }
+        Ok(frag)
     }
 
-    pub fn is_complex(&self) -> bool {
-        self.name.starts_with("cplx_")
+    /// the arguments, and as many results: one, or the two parts of a complex number
+    fn count_args(&self) -> usize {
+        if self.name.starts_with("cplx_") { 2 } else { 1 }
     }
 
     /// The body of its funclet (argument and result in `Ret`; of a complex function, their imaginary
     /// parts in `Temp`) with the registers of `dag` (`DagAllocator::for_funclets`)
     pub fn body(&self, dag: &DagAllocator) -> Result<Vec<Instruction>> {
-        let n = if self.is_complex() { 2 } else { 1 };
+        let n = self.count_args() as u32;
         dag.fragment(&self.code, n, n)
             .with_context(|| format!("the math function {}", self.name))
     }
