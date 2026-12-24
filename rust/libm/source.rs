@@ -338,6 +338,12 @@ fn scaled<T: Ops>(sh: T, s: T) -> (T, T, T) {
 
 /// (sinh x cosh x - i sin y cos y) / (sinh^2 x + sin^2 y), for large x as tanh
 pub fn cplx_coth<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = coth_parts(x, y);
+    (re, neg(im))
+}
+
+/// The parts, the imaginary one negated; also for cot (and so on)
+fn coth_parts<T: Ops>(x: T, y: T) -> (T, T) {
     let l = |v| x.lit(v);
     let (s, c) = sin_cos(y);
     let (sh, ch, q) = sinh_cosh(x);
@@ -347,11 +353,16 @@ pub fn cplx_coth<T: Ops>(x: T, y: T) -> (T, T) {
     let k = T::select(large, q.mul(l(4.0)), k);
     let im = s.mul(c).div(d).mul(k);
     let re = T::select(large, signed(l(1.0), x), sh.mul(ch).div(d).mul(k));
-    (re, neg(im))
+    (re, im)
 }
 
 /// (cosh x cos y - i sinh x sin y) / (sinh^2 x + cos^2 y); for large x, (cos y -+ i sin y) / cosh x
 pub fn cplx_sech<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = sech_parts(x, y);
+    (re, neg(im))
+}
+
+fn sech_parts<T: Ops>(x: T, y: T) -> (T, T) {
     let l = |v| x.lit(v);
     let (s, c) = sin_cos(y);
     let (sh, ch, _) = sinh_cosh(x);
@@ -359,11 +370,16 @@ pub fn cplx_sech<T: Ops>(x: T, y: T) -> (T, T) {
     let d = T::select(large, ch, sh.fma(sh, c.mul(c)));
     let a = T::select(large, l(1.0), ch);
     let b = T::select(large, signed(l(1.0), x), sh);
-    (a.mul(c).div(d), neg(b.mul(s).div(d)))
+    (a.mul(c).div(d), b.mul(s).div(d))
 }
 
 /// (sinh x cos y - i cosh x sin y) / (sinh^2 x + sin^2 y); for large x, (+-cos y - i sin y) / cosh x
 pub fn cplx_csch<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = csch_parts(x, y);
+    (re, neg(im))
+}
+
+fn csch_parts<T: Ops>(x: T, y: T) -> (T, T) {
     let l = |v| x.lit(v);
     let (s, c) = sin_cos(y);
     let (sh, ch, _) = sinh_cosh(x);
@@ -372,7 +388,7 @@ pub fn cplx_csch<T: Ops>(x: T, y: T) -> (T, T) {
     let d = T::select(large, ch, sh.fma(sh, s.mul(s)));
     let a = T::select(large, l(1.0), ch);
     let b = T::select(large, signed(l(1.0), x), sh);
-    (b.mul(c).div(d).mul(k), neg(a.mul(s).div(d).mul(k)))
+    (b.mul(c).div(d).mul(k), a.mul(s).div(d).mul(k))
 }
 
 /***************************** logarithms *****************************/
@@ -391,11 +407,9 @@ fn log_reduce<T: Ops>(x: T) -> (T, T) {
     (k.add(big.and(x.lit(1.0))), m.sub(x.lit(1.0)))
 }
 
-/// (f^2/2, s (f^2/2 + R))
+/// R(s^2): log((1 + s) / (1 - s)) = 2s + s R for |s| <= 0.1716
 #[allow(clippy::excessive_precision)] // fdlibm's coefficients, as published
-fn log_kernel<T: Ops>(f: T) -> (T, T) {
-    let hfsq = f.mul(f).mul(f.lit(0.5));
-    let s = f.div(f.add(f.lit(2.0)));
+fn log_poly<T: Ops>(s: T) -> T {
     let z = s.mul(s);
     let w = z.mul(z);
     let even = [
@@ -409,7 +423,14 @@ fn log_kernel<T: Ops>(f: T) -> (T, T) {
         2.857142874366239149e-01,
         6.666666666666735130e-01,
     ];
-    let r = z.fma(horner(w, &odd), w.mul(horner(w, &even)));
+    z.fma(horner(w, &odd), w.mul(horner(w, &even)))
+}
+
+/// (f^2/2, s (f^2/2 + R))
+fn log_kernel<T: Ops>(f: T) -> (T, T) {
+    let hfsq = f.mul(f).mul(f.lit(0.5));
+    let s = f.div(f.add(f.lit(2.0)));
+    let r = log_poly(s);
     (hfsq, s.mul(hfsq.add(r)))
 }
 
@@ -484,18 +505,10 @@ fn ln_abs<T: Ops>(x: T, y: T, k0: T) -> T {
     T::select(a.lt(l(f64::from_bits(1))), l(f64::NEG_INFINITY), r)
 }
 
-/// atan2(y, x), with the signs of zeros, for parts below 2^1023: n pi/4 +- atan(t) with t in
-/// [-0.4143, 0.4143] and fdlibm's polynomial
+/// atan(t) = t - t z P(z) with z = t^2, for |t| <= 0.4143: fdlibm's polynomial
 #[allow(clippy::excessive_precision)]
-fn atan2<T: Ops>(y: T, x: T) -> T {
-    let l = |v| x.lit(v);
-    let (ax, ay) = (x.abs(), y.abs());
-    let (a, b) = (ax.min(ay), ax.max(ay));
-    let mid = b.mul(l(SQRT_2 - 1.0)).lt(a);
-    let den = T::select(mid, a.add(b), b).max(l(f64::from_bits(1))); // (0 / 0 is 0 here)
-    let t = T::select(mid, a.sub(b), a).div(den);
-    let z = t.mul(t);
-    let p = horner(
+fn atan_poly<T: Ops>(z: T) -> T {
+    horner(
         z,
         &[
             1.62858201153657823623e-02,
@@ -510,7 +523,20 @@ fn atan2<T: Ops>(y: T, x: T) -> T {
             -1.99999999998764832476e-01,
             3.33333333333329318027e-01,
         ],
-    );
+    )
+}
+
+/// atan2(y, x), with the signs of zeros, for parts below 2^1023: n pi/4 +- atan(t) with t in
+/// [-0.4143, 0.4143]
+fn atan2<T: Ops>(y: T, x: T) -> T {
+    let l = |v| x.lit(v);
+    let (ax, ay) = (x.abs(), y.abs());
+    let (a, b) = (ax.min(ay), ax.max(ay));
+    let mid = b.mul(l(SQRT_2 - 1.0)).lt(a);
+    let den = T::select(mid, a.add(b), b).max(l(f64::from_bits(1))); // (0 / 0 is 0 here)
+    let t = T::select(mid, a.sub(b), a).div(den);
+    let z = t.mul(t);
+    let p = atan_poly(z);
     let r = z.mul(p).fnma(t, t);
     // the other octants: pi/2 - r for ay > ax, then pi - r for a negative x (or -0)
     let (swap, left) = (ax.lt(ay), signed(l(1.0), x).lt(l(0.0)));
@@ -630,8 +656,8 @@ fn reduce_pio2<T: Ops>(x: T) -> (T, T, T) {
     (n, r, n.fnma(x.lit(PIO2[2]), y))
 }
 
-/// sin(r + y), fdlibm's minimax polynomial
-fn sin_kernel<T: Ops>(r: T, y: T) -> T {
+/// sin(r + y) = r - the result, fdlibm's minimax polynomial
+fn sin_terms<T: Ops>(r: T, y: T) -> T {
     let z = r.mul(r);
     let p = horner(
         z,
@@ -647,11 +673,15 @@ fn sin_kernel<T: Ops>(r: T, y: T) -> T {
     // r - ((z (y/2 - v p) - y) - v S1)
     let a = v.fnma(p, y.mul(r.lit(0.5)));
     let a = z.fma(a, y.xor(r.lit(-0.0)));
-    r.sub(v.fnma(r.lit(-1.66666666666666324348e-01), a))
+    v.fnma(r.lit(-1.66666666666666324348e-01), a)
 }
 
-/// cos(r + y), fdlibm's
-fn cos_kernel<T: Ops>(r: T, y: T) -> T {
+fn sin_kernel<T: Ops>(r: T, y: T) -> T {
+    r.sub(sin_terms(r, y))
+}
+
+/// cos(r + y), fdlibm's, as a sum: 1 - r^2/2 rounded, and the rest
+fn cos_terms<T: Ops>(r: T, y: T) -> (T, T) {
     let z = r.mul(r);
     let p = horner(
         z,
@@ -667,14 +697,25 @@ fn cos_kernel<T: Ops>(r: T, y: T) -> T {
     let hz = z.mul(r.lit(0.5));
     let w = r.lit(1.0).sub(hz);
     let e = r.lit(1.0).sub(w).sub(hz); // the rounding error of w
-    w.add(z.mul(z).fma(p, r.fnma(y, e)))
+    (w, z.mul(z).fma(p, r.fnma(y, e)))
 }
 
-/// s, c, -s, -c for n mod 4 = 0, 1, 2, 3 (|n| < 2^41). The bits of n: pow2i(1024 n - 1023) has bit 1
-/// of n as its sign, and bit 0 as the top bit of its exponent, which 2.0 is alone.
-fn by_quadrant<T: Ops>(n: T, s: T, c: T) -> T {
+fn cos_kernel<T: Ops>(r: T, y: T) -> T {
+    let (w, e) = cos_terms(r, y);
+    w.add(e)
+}
+
+/// (whether n is odd, a value with the sign - for n mod 4 = 2, 3), for |n| < 2^41. The bits of n:
+/// pow2i(1024 n - 1023) has bit 1 of n as its sign, and bit 0 as the top bit of its exponent, which 2.0 is
+/// alone.
+fn quadrant<T: Ops>(n: T) -> (T, T) {
     let t = n.fma(n.lit(1024.0), n.lit(-1023.0)).pow2i();
-    let odd = n.lit(0.0).lt(t.and(n.lit(2.0)));
+    (n.lit(0.0).lt(t.and(n.lit(2.0))), t)
+}
+
+/// s, c, -s, -c for n mod 4 = 0, 1, 2, 3
+fn by_quadrant<T: Ops>(n: T, s: T, c: T) -> T {
+    let (odd, t) = quadrant(n);
     T::select(odd, c, s).xor(t.and(n.lit(-0.0)))
 }
 
@@ -688,4 +729,289 @@ pub fn sin<T: Ops>(x: T) -> T {
 pub fn cos<T: Ops>(x: T) -> T {
     let (n, r, y) = reduce_pio2(x);
     by_quadrant(n.add(x.lit(1.0)), sin_kernel(r, y), cos_kernel(r, y))
+}
+
+/********************** tan, cot, sec and csc *************************/
+
+// Quotients of sin and cos of the reduced argument, each in two parts, with the quotient's rounding error
+// put right: one division, and an error little above half an ulp. They hold below TRIG_LIMIT too.
+
+/// 2^-27: below it tan(x) is x, and cot(x) and csc(x) are 1/x
+const TAN_SMALL: f64 = 7.450580596923828e-9;
+
+/// (a.0 + a.1) / (b.0 + b.1) in two parts, and 1 / b.0
+fn quotient<T: Ops>(a: (T, T), b: (T, T)) -> (T, T, T) {
+    let inv = b.0.lit(1.0).div(b.0);
+    let q = a.0.mul(inv);
+    let rest = q.fnma(b.0, a.0).add(q.fnma(b.1, a.1));
+    (q, rest.mul(inv), inv)
+}
+
+/// (1 / (b.0 + b.1), 1 / b.0)
+fn reciprocal<T: Ops>(b: (T, T)) -> (T, T) {
+    let one = b.0.lit(1.0);
+    let inv = one.div(b.0);
+    let rest = inv.fnma(b.1, inv.fnma(b.0, one));
+    (rest.fma(inv, inv), inv)
+}
+
+/// n and, of the reduced argument, sin and cos in two parts
+fn sin_cos_parts<T: Ops>(x: T) -> (T, (T, T), (T, T)) {
+    let (n, r, y) = reduce_pio2(x);
+    let t = sin_terms(r, y);
+    let s = r.sub(t);
+    let (w, u) = cos_terms(r, y);
+    let c = w.add(u);
+    (n, (s, r.sub(s).sub(t)), (c, w.sub(c).add(u)))
+}
+
+fn select2<T: Ops>(mask: T, a: (T, T), b: (T, T)) -> (T, T) {
+    (T::select(mask, a.0, b.0), T::select(mask, a.1, b.1))
+}
+
+pub fn tan<T: Ops>(x: T) -> T {
+    let (n, s, c) = sin_cos_parts(x);
+    let (odd, _) = quadrant(n);
+    // s / c, or -c / s
+    let (q, e, _) = quotient(select2(odd, c, s), select2(odd, s, c));
+    let v = q.add(e).xor(odd.and(x.lit(-0.0)));
+    T::select(x.abs().lt(x.lit(TAN_SMALL)), x, v)
+}
+
+pub fn cot<T: Ops>(x: T) -> T {
+    let (n, s, c) = sin_cos_parts(x);
+    let (odd, _) = quadrant(n);
+    let small = x.abs().lt(x.lit(TAN_SMALL));
+    // c / s, or -s / c
+    let den = select2(odd, c, s);
+    let den = (T::select(small, x, den.0), den.1);
+    let (q, e, inv) = quotient(select2(odd, s, c), den);
+    T::select(small, inv, q.add(e).xor(odd.and(x.lit(-0.0))))
+}
+
+/// sec(x), with n and sin and cos of the reduced argument
+fn sec_parts<T: Ops>(x: T) -> (T, T, T, T) {
+    let (n, s, c) = sin_cos_parts(x);
+    let (odd, t) = quadrant(n.add(x.lit(1.0)));
+    let (v, _) = reciprocal(select2(odd, c, s));
+    (v.xor(t.and(x.lit(-0.0))), n, s.0, c.0)
+}
+
+pub fn sec<T: Ops>(x: T) -> T {
+    sec_parts(x).0
+}
+
+/// The same for csc(x)
+fn csc_parts<T: Ops>(x: T) -> (T, T, T, T) {
+    let (n, s, c) = sin_cos_parts(x);
+    let (odd, t) = quadrant(n);
+    let small = x.abs().lt(x.lit(TAN_SMALL));
+    let den = select2(odd, c, s);
+    let (v, inv) = reciprocal((T::select(small, x, den.0), den.1));
+    let v = T::select(small, inv, v.xor(t.and(x.lit(-0.0))));
+    (v, n, s.0, c.0)
+}
+
+pub fn csc<T: Ops>(x: T) -> T {
+    csc_parts(x).0
+}
+
+// tan(z) = -i tanh(iz), cot(z) = i coth(iz), sec(z) = sech(iz), csc(z) = i csch(iz)
+
+pub fn cplx_tan<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = cplx_tanh(y, x);
+    (im, re)
+}
+
+pub fn cplx_cot<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = coth_parts(y, x);
+    (im, neg(re))
+}
+
+pub fn cplx_sec<T: Ops>(x: T, y: T) -> (T, T) {
+    sech_parts(y, x)
+}
+
+pub fn cplx_csc<T: Ops>(x: T, y: T) -> (T, T) {
+    let (re, im) = csch_parts(y, x);
+    (im, neg(re))
+}
+
+pub fn cplx_tan_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (tan(x), y)
+}
+
+pub fn cplx_cot_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (cot(x), neg(y))
+}
+
+pub fn cplx_sec_re<T: Ops>(x: T, y: T) -> (T, T) {
+    let (v, n, s, c) = sec_parts(x);
+    (v, flip(y, by_quadrant(n, s, c)))
+}
+
+pub fn cplx_csc_re<T: Ops>(x: T, y: T) -> (T, T) {
+    let (v, n, s, c) = csc_parts(x);
+    (v, neg(flip(y, by_quadrant(n.add(x.lit(1.0)), s, c))))
+}
+
+/************************* arctan and arctanh *************************/
+
+/// With a = |x|: atan(a), pi/4 + atan((a - 1) / (a + 1)) from tan(pi/8) on, pi/2 + atan(-1/a) from
+/// tan(3 pi/8) on; the quotient and the sum with their rounding errors
+pub fn arctan<T: Ops>(x: T) -> T {
+    let l = |v| x.lit(v);
+    let a = l(1152921504606846976.0).min(x.abs()); // 2^60, where it is pi/2; a NaN stays
+    let mid = l(SQRT_2 - 1.0).lt(a);
+    let big = l(SQRT_2 + 1.0).lt(a);
+    let (u, v) = (a.sub(l(1.0)), a.add(l(1.0)));
+    let between = mid.and(a.lt(l(SQRT_2 + 1.0)));
+    let ue = a.sub(u.add(l(1.0))).and(between);
+    let ve = a.sub(v.sub(l(1.0))).and(between);
+    let num = T::select(big, l(-1.0), T::select(mid, u, a));
+    let den = T::select(big, a, T::select(mid, v, l(1.0)));
+    let (t, e, _) = quotient((num, ue), (den, ve));
+    let z = t.mul(t);
+    let n = T::select(big, l(2.0), mid.and(l(1.0)));
+    let hi = n.mul(l(PIO2[0] / 2.0)); // exact
+    let h = hi.add(t);
+    let lo = t.mul(z).fnma(atan_poly(z), n.fma(l(PIO2[1] / 2.0), e));
+    signed(h.add(hi.sub(h).add(t).add(lo)), x)
+}
+
+/// ln|(1 + a) / (1 - a)| / 2 for a >= 0, not 1: with u = 1 + a, v = |1 - a| and u / v = 2^k m, m in
+/// [sqrt(2)/2, sqrt(2)], it is k ln(2) / 2 + atanh(s), s = (u - 2^k v) / (u + 2^k v), the logarithm's
+/// polynomial. For k = 0, s is a (or 1/a for a > 1): no cancellation near 0.
+fn atanh_abs<T: Ops>(a: T) -> T {
+    let l = |v| a.lit(v);
+    let one = l(1.0);
+    let (u, p) = (a.add(one), one.sub(a));
+    let ue = a.sub(u.sub(one)); // the rounding errors (where k is not 0: a < 6)
+    let pe = one.sub(p).sub(a);
+    let v = p.abs();
+    let (mu, mv) = (u.getmant(), v.getmant());
+    let up = mv.mul(l(SQRT_2)).lt(mu).and(one);
+    let down = mu.mul(l(SQRT_2)).lt(mv).and(one);
+    let k = u.getexp().sub(v.getexp()).add(up).sub(down);
+    let zero = k.abs().lt(l(0.5));
+    let q = k.pow2i();
+    let ve = pe.mul(q);
+    let num = u.sub(v.mul(q)); // exact
+    let u2 = u.add(u);
+    let den = u2.sub(num); // u + 2^k v
+    let den_e = u2.sub(den).sub(num).add(ue.add(ve));
+    let num = select2(zero, (a.min(one), l(0.0)), (num, ue.sub(ve)));
+    let den = select2(zero, (a.max(one), l(0.0)), (den, den_e));
+    let (s, e, _) = quotient(num, den);
+    half_log(k, s, e)
+}
+
+/// k ln(2) / 2 + atanh(s) + e
+fn half_log<T: Ops>(k: T, s: T, e: T) -> T {
+    let l = |v| k.lit(v);
+    let hi = k.mul(l(LN2_HI * 0.5)); // exact
+    let h = hi.add(s);
+    let lo = s.mul(l(0.5)).fma(log_poly(s), k.fma(l(LN2_LO * 0.5), e));
+    h.add(hi.sub(h).add(s).add(lo))
+}
+
+pub fn arctanh<T: Ops>(x: T) -> T {
+    let l = |v| x.lit(v);
+    let a = x.abs();
+    let outside = T::select(a.lt(l(1.0 + f64::EPSILON)), l(f64::INFINITY), l(f64::NAN));
+    signed(T::select(a.lt(l(1.0)), atanh_abs(a), outside), x)
+}
+
+// The absolute values of the parts of atanh(x + iy), for parts below 2^1023, with a = |x| and b = |y|. Two
+// functions, one after the other, so that few registers are in use at once: `atanh_re` takes the absolute
+// values with another operation, else the allocator would share these and all that depends on them, and
+// hold them during `atanh_im`.
+
+/// 2^-600 for large parts, whose squares would overflow, else 1
+fn atanh_scale<T: Ops>(a: T, b: T) -> T {
+    const BIG: f64 = f64::from_bits((1023 + 500) << 52); // 2^500
+    const DOWN: f64 = f64::from_bits((1023 - 600) << 52);
+    T::select(a.lit(BIG).lt(a.max(b)), a.lit(DOWN), a.lit(1.0))
+}
+
+/// atan2(2b, (1 - a)(1 + a) - b^2) / 2
+fn atanh_im<T: Ops>(x: T, y: T) -> T {
+    let one = x.lit(1.0);
+    let (a, b) = (x.abs(), y.abs());
+    let scale = atanh_scale(a, b);
+    let bs = b.mul(scale);
+    let pq = one.sub(a).mul(scale).mul(one.add(a).mul(scale));
+    atan2(bs.add(bs).mul(scale), bs.fnma(bs, pq)).mul(x.lit(0.5))
+}
+
+/// ln(((1 + a)^2 + b^2) / ((1 - a)^2 + b^2)) / 4. The quotient is 2^k m as in `atanh_abs`; for k = 0,
+/// s = 2a / (1 + a^2 + b^2).
+fn atanh_re<T: Ops>(x: T, y: T) -> T {
+    const TINY: f64 = f64::from_bits((1023 - 500) << 52); // 2^-500
+    const UP: f64 = f64::from_bits((1023 + 600) << 52);
+    let l = |v| x.lit(v);
+    let one = l(1.0);
+    let mask = l(f64::from_bits(!(1 << 63)));
+    let (a, b) = (x.and(mask), y.and(mask));
+    let scale = atanh_scale(a, b);
+    let (qs, bs) = (one.add(a).mul(scale), b.mul(scale));
+    let n = qs.fma(qs, bs.mul(bs));
+    // next to 1 the squares of the denominator would underflow
+    let p = one.sub(a);
+    let near = p.abs().max(b).lt(l(TINY));
+    let scale_d = T::select(near, l(UP), scale);
+    let (pd, bd) = (p.mul(scale_d), b.mul(scale_d));
+    let d = pd.fma(pd, bd.mul(bd));
+    let k = n.getexp().sub(d.getexp()).add(near.and(l(1200.0)));
+    let (mn, md) = (n.getmant(), d.getmant());
+    let up = md.mul(l(SQRT_2)).lt(mn).and(one);
+    let down = mn.mul(l(SQRT_2)).lt(md).and(one);
+    let j = up.sub(down);
+    let k = k.add(j);
+    let zero = k.abs().lt(l(0.5));
+    let v = md.mul(j.pow2i());
+    let num = T::select(zero, a.mul(scale).mul(l(4.0)), mn.sub(v));
+    let den = T::select(zero, n.add(d), mn.add(v));
+    let s = num.div(den).mul(scale); // (scale is not 1 only for k = 0)
+    let k = T::select(d.lt(l(f64::from_bits(1))), l(f64::INFINITY), k); // the pole
+    let hi = k.mul(l(LN2_HI * 0.5));
+    let r = s.mul(l(0.5)).fma(log_poly(s), k.mul(l(LN2_LO * 0.5)));
+    hi.add(s.add(r)).mul(l(0.5))
+}
+
+// On the branch cuts both zeros are on the same side, as for the functions that the kernels call
+// otherwise (num_complex's, by its formulas with logarithms): atanh(x +- 0i) has the imaginary part
+// -pi/2 for x > 1 and pi/2 for x < -1, and atan(+-0 + iy) the real part pi/2 for y > 1, -pi/2 for y < -1.
+
+pub fn cplx_arctanh<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let cut = l(1.0).lt(x.abs()).and(neg(x));
+    let side = T::select(l(0.0).lt(y.abs()), y, cut);
+    let im = signed(atanh_im(x, y), side);
+    (signed(atanh_re(x, y), x), im)
+}
+
+/// -i atanh(iz)
+pub fn cplx_arctan<T: Ops>(x: T, y: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let on_axis = T::select(l(1.0).lt(y.abs()), y, x);
+    let side = T::select(l(0.0).lt(x.abs()), x, on_axis);
+    let re = signed(atanh_im(y, x), side);
+    // (a real number's result has a zero with its own sign)
+    let sign = T::select(l(0.0).lt(y.abs()), y, x);
+    (re, signed(atanh_re(y, x), sign))
+}
+
+pub fn cplx_arctan_re<T: Ops>(x: T, y: T) -> (T, T) {
+    (arctan(x), signed(y.abs(), x))
+}
+
+/// Also for |x| > 1, where the real function is NaN
+pub fn cplx_arctanh_re<T: Ops>(x: T, _: T) -> (T, T) {
+    let l = |v| x.lit(v);
+    let a = x.abs();
+    let pole = a.sub(l(1.0)).abs().lt(l(f64::from_bits(1)));
+    let re = T::select(pole, l(f64::INFINITY), atanh_abs(a));
+    let im = signed(l(PIO2[0]), neg(x));
+    (signed(re, x), l(1.0).lt(a).and(im))
 }

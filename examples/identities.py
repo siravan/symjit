@@ -63,6 +63,8 @@ exp, ln, log10, sqrt = map(function, ["exp", "ln", "log10", "sqrt"])
 sin, cos, tan = map(function, ["sin", "cos", "tan"])
 sinh, cosh, tanh = map(function, ["sinh", "cosh", "tanh"])
 coth, sech, csch = map(function, ["coth", "sech", "csch"])
+cot, sec, csc = map(function, ["cot", "sec", "csc"])
+atan, atanh = map(function, ["arctan", "arctanh"])
 
 
 def sq(z):
@@ -78,6 +80,12 @@ IDENTITIES = [
     ("sin(2z) = 2 sin(z) cos(z)", (-50, 50), (-1, 1), lambda z: (sin(z * 2.0), sin(z) * cos(z) * 2.0)),
     ("cos(2z) = cos(z)^2 - sin(z)^2", (-50, 50), (-1, 1), lambda z: (cos(z * 2.0), sq(cos(z)) - sq(sin(z)))),
     ("tan(z) cos(z) = sin(z)", (-1.4, 1.4), (-1, 1), lambda z: (tan(z) * cos(z), sin(z))),
+    ("tan(z) cot(z) = 1", (0.1, 1.4), (-20, 20), lambda z: (tan(z) * cot(z), z * 0.0 + 1.0)),
+    ("sec(z) cos(z) = 1", (-1.4, 1.4), (-700, 700), lambda z: (sec(z) * cos(z), z * 0.0 + 1.0)),
+    ("csc(z) sin(z) = 1", (0.1, 3), (-700, 700), lambda z: (csc(z) * sin(z), z * 0.0 + 1.0)),
+    ("sec(z)^2 - tan(z)^2 = 1", (-1, 1), (-1, 1), lambda z: (sq(sec(z)) - sq(tan(z)), z * 0.0 + 1.0)),
+    ("csc(z)^2 - cot(z)^2 = 1", (0.5, 2.5), (-1, 1), lambda z: (sq(csc(z)) - sq(cot(z)), z * 0.0 + 1.0)),
+    ("cot(z) = csc(2z) + cot(2z)", (0.1, 1.4), (-1, 1), lambda z: (cot(z), csc(z * 2.0) + cot(z * 2.0))),
     ("ln(exp(z)) = z", (-700, 700), (-3, 3), lambda z: (ln(exp(z)), z)),
     ("exp(ln(z)) = z", (1e-3, 1e3), (-1e3, 1e3), lambda z: (exp(ln(z)), z)),
     ("exp(z) exp(-z) = 1", (-700, 700), (-10, 10), lambda z: (exp(z) * exp(-z), z * 0.0 + 1.0)),
@@ -94,6 +102,13 @@ IDENTITIES = [
     ("tanh(z)^2 + sech(z)^2 = 1", (-30, 30), (-1, 1), lambda z: (sq(tanh(z)) + sq(sech(z)), z * 0.0 + 1.0)),
     ("coth(z)^2 - csch(z)^2 = 1", (0.5, 30), (-1.4, 1.4), lambda z: (sq(coth(z)) - sq(csch(z)), z * 0.0 + 1.0)),
     # the inverse functions
+    ("atan(tan(z)) = z", (-1.4, 1.4), (-2, 2), lambda z: (atan(tan(z)), z)),
+    ("tan(atan(z)) = z", (0.1, 20), (-0.9, 0.9), lambda z: (tan(atan(z)), z)),
+    ("atan(z) + atan(1/z) = pi/2", (0.01, 100), (-0.9, 0.9),
+     lambda z: (atan(z) + atan(1.0 / z), z * 0.0 + np.pi / 2)),
+    ("atanh(tanh(z)) = z", (-2, 2), (-1.4, 1.4), lambda z: (atanh(tanh(z)), z)),
+    ("atanh(z) = ln((1 + z) / (1 - z)) / 2", (-0.9, 0.9), (-0.9, 0.9),
+     lambda z: (atanh(z), ln((z + 1.0) / (-z + 1.0)) * 0.5)),
     ("sinh(ln(z + sqrt(z^2 + 1))) = z", (0, 10), (-0.9, 0.9), lambda z: (sinh(ln(z + sqrt(sq(z) + 1.0))), z)),
     ("cosh(ln(z + sqrt(z^2 - 1))) = z", (1.1, 10), (-0.9, 0.9), lambda z: (cosh(ln(z + sqrt(sq(z) - 1.0))), z)),
     ("tanh(ln((1 + z) / (1 - z)) / 2) = z", (-0.9, 0.9), (-0.9, 0.9),
@@ -116,6 +131,10 @@ COMPLEX_IDENTITIES = [
     ("coth(iz) tan(z) = -i", (0.1, 1.4), (-3, 3), lambda z: (coth(times_i(z)) * tan(z), z * 0.0 - 1j)),
     ("sech(iz) cos(z) = 1", (-1.4, 1.4), (-3, 3), lambda z: (sech(times_i(z)) * cos(z), z * 0.0 + 1.0)),
     ("csch(iz) sin(z) = -i", (0.1, 3), (-3, 3), lambda z: (csch(times_i(z)) * sin(z), z * 0.0 - 1j)),
+    ("sech(iz) = sec(z)", (-1.4, 1.4), (-50, 50), lambda z: (sech(times_i(z)), sec(z))),
+    ("cot(z) = i coth(iz)", (0.1, 3), (-50, 50), lambda z: (cot(z), times_i(coth(times_i(z))))),
+    ("csc(z) = i csch(iz)", (0.1, 3), (-50, 50), lambda z: (csc(z), times_i(csch(times_i(z))))),
+    ("atanh(iz) = i atan(z)", (0.1, 50), (-50, 50), lambda z: (atanh(times_i(z)), times_i(atan(z)))),
     ("ln(iz) = ln(z) + i pi/2", (0.1, 1e3), (-1e3, 0), lambda z: (ln(times_i(z)), ln(z) + 0.5j * np.pi)),
 ]
 
