@@ -6,6 +6,7 @@ use super::super::bridge::Pool;
 use super::super::config::Config;
 use super::super::dag::DagAllocator;
 use super::super::expr::Expr;
+use super::super::matrix::Matrix;
 use super::super::mir::{BinOp, FusedOp, UniOp};
 use super::super::runnable::Application;
 use super::super::symbol::Loc;
@@ -306,7 +307,7 @@ fn complex_allocated() {
     for (name, f, _, limits) in COMPLEX {
         let frag = fragment(name).unwrap();
         assert_eq!(frag.limits, limits.map(Some));
-        assert!(frag.is_complex());
+        assert_eq!(frag.count_args(), 2);
         let mut codes = vec![("the file".to_string(), frag.code.clone())];
         for (pool, dag) in pools() {
             let body = frag.body(&dag).unwrap_or_else(|e| panic!("{pool}: {e:#}"));
@@ -465,6 +466,96 @@ fn complex_kernels() {
                 );
             }
         }
+    }
+}
+
+/// The files are ordinary "symjit-application" files: each is a program of its own, with the reference's
+/// bits below the limits, and fits the registers of every kernel
+#[test]
+fn files_are_applications() {
+    if builtin("native").is_sse() {
+        return;
+    }
+    let real = FUNCTIONS.map(|(name, f, _)| {
+        let xs = inputs(limit(name)).into_iter().map(|x| (x, 0.0));
+        let ys: Vec<(f64, f64)> = xs.clone().map(|(x, _)| (f(x), 0.0)).collect();
+        (name, xs.collect::<Vec<_>>(), ys)
+    });
+    let complex = COMPLEX.map(|(name, f, _, limits)| {
+        let xs = complex_inputs(name, limits);
+        let ys = xs.iter().map(|(x, y)| f(*x, *y)).collect();
+        (name, xs, ys)
+    });
+    for (name, xs, want) in real.into_iter().chain(complex) {
+        let text = FILES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let args = fragment(name).unwrap().count_args();
+        for (ty, simd512) in [("native", false), ("native", true), ("bytecode", false)] {
+            let text = text.replace("\"ty\":\"native\"", &format!("\"ty\":\"{ty}\""));
+            let text = text.replace(
+                "\"use_simd\":true",
+                &format!("\"use_simd\":true,\"enable_simd512\":{simd512}"),
+            );
+            let mut app = Application::from_json(&text, &Config::builtin())
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(app.compiled.is_some(), ty == "native", "{name}: scalar");
+            let simd = ty == "native" && !cfg!(target_arch = "riscv64");
+            assert_eq!(app.compiled_simd.is_some(), simd, "{name}: simd");
+            let n = xs.len();
+            let part = |k: usize| xs.iter().map(move |x| if k == 0 { x.0 } else { x.1 });
+            let mut inputs: Vec<f64> = (0..args).flat_map(part).collect();
+            let mut outs = vec![f64::NAN; args * n];
+            let mut states = Matrix::from_buf(&mut inputs, args, n);
+            let mut obs = Matrix::from_buf(&mut outs, args, n);
+            app.exec_vectorized(&mut states, &mut obs);
+            for (i, (x, want)) in xs.iter().zip(&want).enumerate() {
+                let got = (outs[i], if args == 2 { outs[n + i] } else { 0.0 });
+                assert!(
+                    same(got.0, want.0) && same(got.1, want.1),
+                    "{name}{x:?} {ty} simd512={simd512}: {got:?}, not {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A file without its limits, or with a misspelt or wrong one, is an error
+#[test]
+fn bad_files() {
+    let good = FILES.iter().find(|(n, _)| *n == "sin").unwrap().1;
+    assert!(Fragment::parse(good).is_ok());
+    for (from, to, error) in [
+        ("\"limits\":", "\"limit\":", "unknown field `limit`"),
+        (
+            ",\"limits\":[\"0x41d0000000000000\"]",
+            "",
+            "missing field `limits`",
+        ),
+        ("[\"0x41d0000000000000\"]", "[]", "sin: 0 limits"),
+        ("[\"0x41d0000000000000\"]", "[null,null]", "sin: 2 limits"),
+        ("[\"0x41d0000000000000\"]", "[\"2e9\"]", "invalid constant"),
+        (
+            "\"function\":",
+            "\"functions\":",
+            "missing field `function`",
+        ),
+        (
+            "\"format_version\": 3",
+            "\"format_version\": 99",
+            "version 99",
+        ),
+        ("symjit-application", "symjit-fragment", "symjit-fragment"),
+        (
+            "\"complexified\": false",
+            "\"complexified\": true",
+            "real MIR",
+        ),
+    ] {
+        assert!(good.contains(from), "{from}");
+        let e = match Fragment::parse(&good.replacen(from, to, 1)) {
+            Ok(_) => panic!("{to} is accepted"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(e.contains(error), "{e}, not {error}");
     }
 }
 
