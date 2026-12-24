@@ -9,8 +9,9 @@ use anyhow::Result;
 use symjit::backend::MirKind;
 use symjit::{var, Application, Compiler, Config, Defuns, Expr, Storage};
 
-const NAMES: [&str; 11] = [
-    "exp", "ln", "log10", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch",
+const NAMES: [&str; 17] = [
+    "exp", "ln", "log10", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch", "tan",
+    "cot", "sec", "csc", "arctan", "arctanh",
 ];
 
 fn call(name: &str, x: &Expr) -> Expr {
@@ -26,6 +27,12 @@ fn call(name: &str, x: &Expr) -> Expr {
         "coth" => x.coth(),
         "sech" => x.sech(),
         "csch" => x.csch(),
+        "tan" => x.tan(),
+        "cot" => x.cot(),
+        "sec" => x.sec(),
+        "csc" => x.csc(),
+        "arctan" => x.atan(),
+        "arctanh" => x.atanh(),
         _ => unreachable!(),
     }
 }
@@ -33,6 +40,11 @@ fn call(name: &str, x: &Expr) -> Expr {
 /// Every function, nested calls, and values that live across many calls
 fn model() -> (Vec<Expr>, Vec<Expr>) {
     let (x, y) = (var("x"), var("y"));
+    // (atanh is NaN beyond 1)
+    let call = |n: &str, x: &Expr| match n {
+        "arctanh" => call(n, &(x * &Expr::from(0.03))),
+        _ => call(n, x),
+    };
     let mut outs: Vec<Expr> = NAMES.iter().map(|n| call(n, &x)).collect();
     let xy = &(&x * &y) + &Expr::from(0.25);
     let mut sum = xy.clone();
@@ -475,8 +487,9 @@ fn f32_kernels() -> Result<()> {
     Ok(())
 }
 
-const COMPLEX_NAMES: [&str; 11] = [
-    "exp", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch", "ln", "log10",
+const COMPLEX_NAMES: [&str; 17] = [
+    "exp", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch", "ln", "log10", "tan",
+    "cot", "sec", "csc", "arctan", "arctanh",
 ];
 
 /// Of two complex arguments: every function, nested calls, values that live across many calls, repeated
@@ -708,9 +721,11 @@ fn complex_arguments_out_of_range() -> Result<()> {
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 let (row, f) = (i / 2 / outs.len(), COMPLEX_NAMES[i / 2 % outs.len()]);
                 let arg = &z[2 * row..2 * row + 2];
+                // (the C functions subtract two logarithms)
+                let lost = if f.starts_with("arc") { 4e-15 } else { 0.0 };
                 let same = g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan());
                 assert!(
-                    same || (g - w).abs() <= 2e-14 * w.abs(),
+                    same || (g - w).abs() <= 2e-14 * w.abs() + lost,
                     "{f}({arg:?}), part {}: {g:e}, not {w:e}",
                     i % 2
                 );
@@ -767,7 +782,7 @@ fn real_arguments_of_complex_programs() -> Result<()> {
                 &got[2 * i..][..2],
                 &library[2 * i..][..2],
             );
-            if matches!(f, "ln" | "log10") && r.is_nan() {
+            if matches!(f, "ln" | "log10" | "arctanh") && r.is_nan() {
                 assert!(
                     g[1].abs() > 1.0 && (g[1] - l[1]).abs() < 1e-15,
                     "{name} {f}: {g:?}"
@@ -813,7 +828,14 @@ fn symbolica_names() -> Result<()> {
     for complex in [false, true] {
         let mut c = config("native");
         c.set_complex(complex);
-        for name in ["exp", "symbolica::exp", "symbolica::csch", "symbolica::tan"] {
+        for name in [
+            "exp",
+            "symbolica::exp",
+            "symbolica::csch",
+            "symbolica::tan",
+            "symbolica::atan",
+            "symbolica::atanh",
+        ] {
             let app = Compiler::with_config(c.clone())
                 .translate(model(name), 2)?
                 .seal()?;
@@ -821,6 +843,8 @@ fn symbolica_names() -> Result<()> {
             let want = match name {
                 "symbolica::csch" => 1.0 / x.sinh(),
                 "symbolica::tan" => x.tan(),
+                "symbolica::atan" => x.atan(),
+                "symbolica::atanh" => x.atanh(),
                 _ => x.exp(),
             };
             let mut y = [0.0; 2];
@@ -863,6 +887,8 @@ fn complex_verified_for_every_architecture() -> Result<()> {
                 "libm_cplx_exp_re",
                 "libm_cplx_ln",
                 "libm_cplx_csch_re",
+                "libm_cplx_tan",
+                "libm_cplx_arctanh_re",
             ] {
                 assert!(listing.contains(f), "{ty} {name}: {f}\n{listing}");
             }

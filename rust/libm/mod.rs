@@ -57,6 +57,12 @@ files![
     "coth",
     "sech",
     "csch",
+    "tan",
+    "cot",
+    "sec",
+    "csc",
+    "arctan",
+    "arctanh",
     "cplx_exp",
     "cplx_sin",
     "cplx_cos",
@@ -68,6 +74,12 @@ files![
     "cplx_csch",
     "cplx_ln",
     "cplx_log10",
+    "cplx_tan",
+    "cplx_cot",
+    "cplx_sec",
+    "cplx_csc",
+    "cplx_arctan",
+    "cplx_arctanh",
     "cplx_exp_re",
     "cplx_sin_re",
     "cplx_cos_re",
@@ -78,7 +90,13 @@ files![
     "cplx_sech_re",
     "cplx_csch_re",
     "cplx_ln_re",
-    "cplx_log10_re"
+    "cplx_log10_re",
+    "cplx_tan_re",
+    "cplx_cot_re",
+    "cplx_sec_re",
+    "cplx_csc_re",
+    "cplx_arctan_re",
+    "cplx_arctanh_re"
 ];
 
 /// What is read of a fragment's file, a "symjit-application" file (`mir/json.rs`); the rest of it is

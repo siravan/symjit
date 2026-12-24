@@ -20,7 +20,12 @@ except ImportError:
 
 x, y = sp.symbols("x y")
 EQS = [sp.exp(x), sp.log(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y),
-       sp.coth(x), sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y)))]
+       sp.coth(x), sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y))),
+       sp.tan(x), sp.cot(x), sp.sec(y), sp.csc(x), sp.atan(x * y), sp.atanh(y / 4), sp.tan(sp.atan(y) / 2)]
+RECIPROCALS = {
+    "coth": lambda v: 1 / np.tanh(v), "sech": lambda v: 1 / np.cosh(v), "csch": lambda v: 1 / np.sinh(v),
+    "cot": lambda v: 1 / np.tan(v), "sec": lambda v: 1 / np.cos(v), "csc": lambda v: 1 / np.sin(v),
+}
 OPTIONS = [dict(), dict(opt_level=0), dict(opt_level=3), dict(dag=True), dict(compress=True),
            dict(enable_simd512=True), dict(enable_simd512=True, opt_level=3)]
 
@@ -32,8 +37,7 @@ def inputs(n=1003):
 
 class InlineMath(unittest.TestCase):
     def reference(self, X, Y):
-        f = sp.lambdify([x, y], EQS, modules=[{"coth": lambda v: 1 / np.tanh(v), "sech": lambda v: 1 / np.cosh(v),
-                                               "csch": lambda v: 1 / np.sinh(v)}, "numpy"])
+        f = sp.lambdify([x, y], EQS, modules=[RECIPROCALS, "numpy"])
         return np.array(f(X, Y))
 
     def test_values(self):
@@ -58,9 +62,26 @@ class InlineMath(unittest.TestCase):
 
     def test_large_arguments(self):
         X = np.array([0.5, 1e12, 1.0, 1e300, -2.0, 1e9, np.nan, 3.0, 2.0**30, 0.1, 0.2] * 5)
-        f = compile_func([x], [sp.sin(x), sp.cos(x)], inline_math=True)
+        f = compile_func([x], [sp.sin(x), sp.cos(x), sp.tan(x), sp.cot(x), sp.sec(x), sp.csc(x)], inline_math=True)
         with np.errstate(invalid="ignore"):
-            np.testing.assert_allclose(np.array(f(X)), [np.sin(X), np.cos(X)], rtol=1e-15)
+            want = [np.sin(X), np.cos(X), np.tan(X), 1 / np.tan(X), 1 / np.cos(X), 1 / np.sin(X)]
+            np.testing.assert_allclose(np.array(f(X)), want, rtol=1e-15)
+
+    def test_inverse(self):
+        """atan and atanh to the ends of their ranges; in complex programs, on the branch cuts, where the rows
+        of the SIMD kernel must be on the side of the last rows, which the C functions compute"""
+        X = np.array([0.0, -0.0, 0.3, -0.5, 1 - 2**-53, 1.0, -1.0, 1.5, -2.0, 1e300, -np.inf, np.nan, 1e-300] * 5)
+        f = compile_func([x], [sp.atan(x), sp.atanh(x)], inline_math=True, verify=True)
+        with np.errstate(all="ignore"):
+            np.testing.assert_allclose(np.array(f(X)), [np.arctan(X), np.arctanh(X)], rtol=5e-16)
+        for a in (0.5, 1.5, -0.5, -1.5, 3.0, -3.0):
+            for z in (complex(a, 0.0), complex(a, -0.0), complex(0.0, a), complex(-0.0, a)):
+                for kw in (dict(inline_math=True), dict(inline_math_all=True)):
+                    with self.subTest(z=z, **kw):
+                        g = compile_func([x], [sp.atan(x), sp.atanh(x)], dtype="complex128", **kw)
+                        library = compile_func([x], [sp.atan(x), sp.atanh(x)], dtype="complex128")
+                        got = np.array(g(np.full(19, z)))
+                        np.testing.assert_allclose(got, np.array(library(np.full(19, z))), rtol=1e-15, atol=1e-16)
 
     def test_complex(self):
         """the kernels of a complex function; single points come from the C functions, unless
@@ -68,9 +89,9 @@ class InlineMath(unittest.TestCase):
         X, Y = inputs()
         Z, W = (X - 2) + 1j * Y, Y / 2 - 0.4j * X
         eqs = [sp.exp(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y), sp.coth(x),
-               sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y)))]
-        f = sp.lambdify([x, y], eqs, modules=[{"coth": lambda v: 1 / np.tanh(v), "sech": lambda v: 1 / np.cosh(v),
-                                               "csch": lambda v: 1 / np.sinh(v)}, "numpy"])
+               sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y))),
+               sp.tan(x), sp.cot(x), sp.sec(y), sp.csc(x), sp.atan(x * y), sp.atanh(y / 4)]
+        f = sp.lambdify([x, y], eqs, modules=[RECIPROCALS, "numpy"])
         want = np.array(f(Z, W))
         for kw in OPTIONS + [dict(stable_math=True), dict(fast_complex=False)]:
             for math in ("inline_math", "inline_math_all"):
@@ -110,7 +131,8 @@ class InlineMath(unittest.TestCase):
         functions = {
             "exp": np.exp, "log": np.log, "sin": np.sin, "cos": np.cos, "tan": np.tan, "sinh": np.sinh,
             "cosh": np.cosh, "tanh": np.tanh, "coth": lambda z: 1 / np.tanh(z), "sech": lambda z: 1 / np.cosh(z),
-            "csch": lambda z: 1 / np.sinh(z),
+            "csch": lambda z: 1 / np.sinh(z), "cot": lambda z: 1 / np.tan(z), "sec": lambda z: 1 / np.cos(z),
+            "csc": lambda z: 1 / np.sin(z), "atan": np.arctan,
         }
         for name, f in functions.items():
             for marked in (False, True):

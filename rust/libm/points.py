@@ -29,7 +29,8 @@ mp.prec = 240
 EXACT = {
     "exp": mp.exp, "ln": mp.log, "log10": mp.log10, "sin": mp.sin, "cos": mp.cos,
     "sinh": mp.sinh, "cosh": mp.cosh, "tanh": mp.tanh, "coth": mp.coth, "sech": mp.sech,
-    "csch": mp.csch,
+    "csch": mp.csch, "tan": mp.tan, "cot": mp.cot, "sec": mp.sec, "csc": mp.csc, "arctan": mp.atan,
+    "arctanh": mp.atanh,
 }
 
 
@@ -60,6 +61,26 @@ def ln_parts(x, y):
 
 COMPLEX["cplx_ln"] = ln_parts
 COMPLEX["cplx_log10"] = lambda x, y: tuple(v / mp.log(10) for v in ln_parts(x, y))
+
+
+def atanh_parts(x, y):
+    a = abs(x)
+    re = mp.log1p(4 * a / ((1 - a) ** 2 + y * y)) / 4
+    return mp.sign(x) * re, mp.atan2(2 * y, (1 - a) * (1 + a) - y * y) / 2
+
+
+def swapped(name, re, im):
+    """a function of z from one of iz: its parts, with their signs"""
+    f = COMPLEX[name]
+    return lambda x, y: (im * f(y, x)[1], re * f(y, x)[0])
+
+
+COMPLEX["cplx_arctanh"] = atanh_parts
+COMPLEX["cplx_arctan"] = swapped("cplx_arctanh", 1, 1)
+COMPLEX["cplx_tan"] = swapped("cplx_tanh", 1, 1)
+COMPLEX["cplx_cot"] = swapped("cplx_coth", -1, -1)
+COMPLEX["cplx_csc"] = swapped("cplx_csch", -1, -1)
+COMPLEX["cplx_sec"] = lambda x, y: (lambda v: (v[0], -v[1]))(COMPLEX["cplx_sech"](y, x))
 
 
 def bits(x):
@@ -131,7 +152,11 @@ RANGES = {
             ("-745 to -708", uniform(-745.13, -708)), ("700 to 709.78", uniform(700, 709.78))],
     "ln": LOG, "log10": LOG + [("10^k", lambda r: 10.0 ** r.randrange(0, 23))],
     "sin": TRIG, "cos": TRIG, "sinh": HYP, "cosh": HYP, "tanh": HYP[:4], "coth": HYP[:4],
-    "sech": HYP + SUB, "csch": HYP + SUB,
+    "sech": HYP + SUB, "csch": HYP + SUB, "tan": TRIG, "cot": TRIG, "sec": TRIG, "csc": TRIG,
+    "arctan": [("|x| < 1/2", uniform(-0.5, 0.5)), ("1/4 to 4", uniform(0.25, 4)), ("tiny", SMALL),
+               ("all", log_uniform(-1022, 1024))],
+    "arctanh": [("|x| < 1", uniform(-1, 1)), ("|x| < 1/4", uniform(-0.25, 0.25)), ("tiny", SMALL),
+                ("near 1", lambda r: 1 - abs(log_uniform(-52, -1)(r)) / 2)],
 }
 
 
@@ -160,13 +185,35 @@ LN_RANGES = [
 ]
 
 
+def near_one(r):
+    """next to 1 or -1, at a distance down to 2^-60 (and the imaginary part down to 2^-1000)"""
+    x = r.choice([-1, 1]) * (1 + r.choice([0, log_uniform(-52, -2)(r)]))
+    return x, log_uniform(r.choice([-1000, -60]), -2)(r)
+
+
+ATANH_RANGES = [
+    ("both < 4", both(uniform(-4, 4), uniform(-4, 4))),
+    ("both < 1", both(uniform(-1, 1), uniform(-1, 1))),
+    ("near |z| = 1", near_circle(54)),
+    ("near 1", near_one),
+    ("tiny", both(SMALL, SMALL)),
+    ("very tiny", both(log_uniform(-1000, -400), log_uniform(-1000, -400))),
+    ("large", both(log_uniform(-10, 500), log_uniform(-10, 500))),
+    ("tiny angle", both(uniform(-3, 3), SMALL)),
+]
+
+
 def complex_ranges(name):
     """(label, sample) for (the part of the hyperbolic functions, the angle); sin and cos have them
     the other way around"""
     if name in ("cplx_ln", "cplx_log10"):
         return LN_RANGES
+    if name == "cplx_arctanh":
+        return ATANH_RANGES
+    if name == "cplx_arctan":
+        return [(label, lambda r, f=f: f(r)[::-1]) for label, f in ATANH_RANGES]
     top = 708 if name == "cplx_exp" else 710
-    swap = name in ("cplx_sin", "cplx_cos")
+    swap = name in ("cplx_sin", "cplx_cos", "cplx_tan", "cplx_cot", "cplx_sec", "cplx_csc")
     either = lambda a, b: lambda r: r.uniform(a, b) * r.choice([-1, 1])
     return [
         ("both < 4", both(uniform(-4, 4), uniform(-4, 4), swap)),
@@ -209,6 +256,28 @@ def evaluate(points):
             for line, (name, _) in zip(lines, points)]
 
 
+def measure(job):
+    """one range of a function: the line to print, and its lines of points.txt (a job of its own, which keeps
+    only these: all the points of all functions take too much memory)"""
+    name, k, count = job
+    label, sample = RANGES[name][k]
+    r = random.Random(f"{name} {label}")
+    xs = closest_multiples() if sample is None else [sample(r) for _ in range(count)]
+    points = [(name, x if name in COMPLEX else (x,)) for x in xs]
+    errors = [error((name, x, y)) for (_, x), y in zip(points, evaluate(points))]
+    order = sorted(range(len(points)), key=lambda i: -errors[i][0])
+    w = order[0]
+    over = sum(e[0] > 1 for e in errors) / len(order)
+    x = points[w][1] if name in COMPLEX else points[w][1][0]
+    report = f"{name:12} {label:14} {errors[w][0]:7.3f} ulp at {x!r:26} {over:8.3%} above 1 ulp"
+    rest = random.Random(name).sample(order[KEEP:], min(OTHERS, len(order) - KEEP))
+    lines = []
+    for i in dict.fromkeys(order[:KEEP] + rest):
+        values = [*points[i][1], *(v for part in errors[i][1] for v in part)]
+        lines.append(f"{name} {' '.join(map(bits, values))}\n")
+    return report, lines
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--count", type=int, default=20000)
@@ -216,32 +285,15 @@ def main():
     args.add_argument("--write", action="store_true")
     args.add_argument("functions", nargs="*")
     args = args.parse_args()
-    points, ranges = [], []
-    for name in args.functions or RANGES:
-        for label, sample in RANGES[name]:
-            r = random.Random(f"{name} {label}")
-            xs = closest_multiples() if sample is None else [sample(r) for _ in range(args.count)]
-            ranges.append((name, label, len(points), len(points) + len(xs)))
-            points += [(name, x if name in COMPLEX else (x,)) for x in xs]
-    got = evaluate(points)
-    jobs = [(name, x, y) for (name, x), y in zip(points, got)]
-    with multiprocessing.Pool(args.jobs) as pool:
-        errors = pool.map(error, jobs, chunksize=2000)
-
+    jobs = [(name, k, args.count) for name in args.functions or RANGES for k in range(len(RANGES[name]))]
+    evaluate([("exp", (1.0,))])  # builds the tests once, before the jobs do
     head = "# name, x, and the result by mpmath as y + e ulp (bit patterns); by points.py\n"
     head_complex = "# name, re, im, and for each part of the result y and e (y + e ulp; bit patterns); by points.py\n"
     lines, lines_complex = [head], [head_complex]
-    for name, label, a, b in ranges:
-        order = sorted(range(a, b), key=lambda i: -errors[i][0])
-        w = order[0]
-        over = sum(errors[i][0] > 1 for i in order) / len(order)
-        x = points[w][1] if name in COMPLEX else points[w][1][0]
-        print(f"{name:9} {label:14} {errors[w][0]:7.3f} ulp at {x!r:26} {over:8.3%} above 1 ulp")
-        rest = random.Random(name).sample(order[KEEP:], min(OTHERS, len(order) - KEEP))
-        for i in dict.fromkeys(order[:KEEP] + rest):
-            values = [*points[i][1], *(v for part in errors[i][1] for v in part)]
-            line = f"{name} {' '.join(map(bits, values))}\n"
-            (lines_complex if name in COMPLEX else lines).append(line)
+    with multiprocessing.Pool(args.jobs) as pool:
+        for (name, _, _), (report, new) in zip(jobs, pool.imap(measure, jobs, chunksize=1)):
+            print(report, flush=True)
+            (lines_complex if name in COMPLEX else lines).extend(new)
     if args.write:
         for file, text in [("points.txt", lines), ("points_complex.txt", lines_complex)]:
             if len(text) > 1:

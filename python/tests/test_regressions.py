@@ -558,5 +558,48 @@ class Regressions(unittest.TestCase):
         np.testing.assert_array_equal(np.ravel(got), [math.pi, 0.0, 0.0])
 
 
+class LargeArguments(unittest.TestCase):
+    """2.25.3: complex tanh and coth were NaN from |re z| = 356 on, sech and csch 0 (|cosh z|^2 overflows), and
+    all of them NaN at 1000; with the axes swapped, tan, cot, sec and csc. The library's functions (`recip` in
+    code.rs) and the inlined ones; the kernels' limit between them is 710"""
+
+    SIZES = [21.9, 22.1, 354.0, 355.0, 356.0, 400.0, 700.0, 708.0, 709.9, 710.0, 712.0, 746.0, 1000.0, 1e5, 1e300]
+    OTHERS = [0.0, 0.5, -1.3, 3.0]
+    OPTIONS = [dict(), dict(fast_complex=False), dict(stable_math=True), dict(inline_math=True), dict(inline_math_all=True),
+               dict(inline_math=True, stable_math=True), dict(inline_math=True, enable_simd512=True)]
+
+    @staticmethod
+    def exact(z):
+        """tanh, coth, sech, csch of z = x + iy with |x| > 20 (e^-2|x| < 1e-17), without overflow"""
+        a, y, sign = np.abs(z.real), z.imag, np.sign(z.real)
+        small = 4 * np.sin(y) * np.cos(y) * np.exp(-2 * a)
+        g = 2 * np.exp(-a)
+        re, im = g * np.cos(y), -g * np.sin(y)
+        return [sign + 1j * small, sign - 1j * small, re + 1j * sign * im, sign * re + 1j * im]
+
+    def close(self, got, want, message):
+        for g, w in ((got.real, want.real), (got.imag, want.imag)):
+            # (subnormal results may be 0: the library's cosh overflows at 710.5)
+            np.testing.assert_allclose(g, w, rtol=2e-13, atol=1e-307, err_msg=message)
+
+    def test_reciprocal_functions(self):
+        x = sp.Symbol("x")
+        z = np.array([complex(s * a, b) for a in self.SIZES for s in (1, -1) for b in self.OTHERS])
+        hyperbolic = self.exact(z)
+        names = ["tanh", "coth", "sech", "csch"]
+        # f(x + iy) for tan ... from the hyperbolic one of y + ix
+        swap = lambda v: v.imag + 1j * v.real  # noqa: E731
+        tan, cot = swap(hyperbolic[0]), -swap(hyperbolic[1])
+        sec, csc = np.conj(hyperbolic[2]), -swap(hyperbolic[3])
+        for kw in self.OPTIONS:
+            f = compile_func([x], [getattr(sp, n)(x) for n in names], dtype="complex128", **kw)
+            g = compile_func([x], [sp.tan(x), sp.cot(x), sp.sec(x), sp.csc(x)], dtype="complex128", **kw)
+            for h, arg, want in ((f, z, hyperbolic), (g, z.imag + 1j * z.real, [tan, cot, sec, csc])):
+                with self.subTest(**kw):
+                    self.close(np.array(h(arg)), np.array(want), "array")
+                    points = np.array([h(a) for a in arg]).T
+                    self.close(points, np.array(want), "single points")
+
+
 if __name__ == "__main__":
     unittest.main()

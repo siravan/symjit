@@ -21,7 +21,10 @@ macro_rules! functions {
     ($($f:ident),*) => { [$((stringify!($f), source::$f::<f64>, source::$f::<Traced>)),*] };
 }
 
-const FUNCTIONS: [F; 11] = functions![exp, ln, log10, sin, cos, sinh, cosh, tanh, coth, sech, csch];
+const FUNCTIONS: [F; 17] = functions![
+    exp, ln, log10, sin, cos, sinh, cosh, tanh, coth, sech, csch, tan, cot, sec, csc, arctan,
+    arctanh
+];
 
 type C = (
     &'static str,
@@ -43,7 +46,7 @@ const TRIG: f64 = source::TRIG_LIMIT;
 const LARGE: f64 = f64::from_bits(0x7fe0_0000_0000_0000);
 
 /// The complex functions, with the limits of the real and the imaginary part
-const COMPLEX: [C; 22] = complex![
+const COMPLEX: [C; 34] = complex![
     cplx_exp [708.0, TRIG],
     cplx_sin [TRIG, 710.0],
     cplx_cos [TRIG, 710.0],
@@ -65,11 +68,23 @@ const COMPLEX: [C; 22] = complex![
     cplx_sech_re [710.0, TRIG],
     cplx_csch_re [710.0, TRIG],
     cplx_ln_re [LARGE, LARGE],
-    cplx_log10_re [LARGE, LARGE]
+    cplx_log10_re [LARGE, LARGE],
+    cplx_tan [TRIG, 710.0],
+    cplx_cot [TRIG, 710.0],
+    cplx_sec [TRIG, 710.0],
+    cplx_csc [TRIG, 710.0],
+    cplx_arctan [LARGE, LARGE],
+    cplx_arctanh [LARGE, LARGE],
+    cplx_tan_re [TRIG, 710.0],
+    cplx_cot_re [TRIG, 710.0],
+    cplx_sec_re [TRIG, 710.0],
+    cplx_csc_re [TRIG, 710.0],
+    cplx_arctan_re [LARGE, LARGE],
+    cplx_arctanh_re [LARGE, LARGE]
 ];
 
 fn limit(name: &str) -> Option<f64> {
-    matches!(name, "sin" | "cos").then_some(source::TRIG_LIMIT)
+    matches!(name, "sin" | "cos" | "tan" | "cot" | "sec" | "csc").then_some(source::TRIG_LIMIT)
 }
 
 fn dir() -> PathBuf {
@@ -269,7 +284,7 @@ fn allocated() {
             }
         }
     }
-    assert!(fragment("tan").is_none());
+    assert!(fragment("arcsin").is_none());
 }
 
 /// Arguments of the complex function `name` below its limits: the parts over their whole range, tiny, next
@@ -347,7 +362,12 @@ fn real_arguments() {
             let (re, im) = f(x, y);
             let log = matches!(op, "cplx_ln" | "cplx_log10");
             let want = real(if log { x.abs() } else { x });
-            assert!(same(re, want), "{name}({x:e}): {re:e}, not {want:e}");
+            // (the complex atanh goes on where the real one ends)
+            let beyond = op == "cplx_arctanh" && x.abs() > 1.0;
+            assert!(
+                same(re, want) || (beyond && want.is_nan()),
+                "{name}({x:e}): {re:e}, not {want:e}"
+            );
             let want = (complex.1)(x, y);
             assert!(
                 (re - want.0).abs() <= 1e-14 * want.0.abs()
@@ -399,6 +419,73 @@ fn complex_logarithm() {
     }
 }
 
+/// On the branch cuts, at the poles, next to them and far away, the complex atan and atanh agree with the
+/// functions that the kernels call otherwise, whose results they stand next to in one array
+#[test]
+fn complex_inverse() {
+    use super::super::code::VirtualTable;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let inf = f64::INFINITY;
+    type C2 = fn(f64, f64) -> (f64, f64);
+    let functions: [(&str, C2, C2); 2] = [
+        ("arctanh", source::cplx_arctanh, source::cplx_arctanh_re),
+        ("arctan", source::cplx_arctan, source::cplx_arctan_re),
+    ];
+    for (name, f, f_re) in functions {
+        for a in [
+            0.0, 0.25, 0.75, 1.5, 2.0, 1e10, -0.25, -0.75, -1.5, -2.0, -1e10,
+        ] {
+            for zero in [0.0, -0.0] {
+                for (x, y) in [(a, zero), (zero, a)] {
+                    let mut want = num_complex::Complex::new(0.0, 0.0);
+                    match name {
+                        "arctan" => VirtualTable::cplx_atan(x, y, &mut want),
+                        _ => VirtualTable::cplx_atanh(x, y, &mut want),
+                    }
+                    let near = |got: (f64, f64)| {
+                        (got.0 - want.re).abs() < 1e-15 && (got.1 - want.im).abs() < 1e-15
+                    };
+                    assert!(
+                        near(f(x, y)),
+                        "{name}({x:e}, {y:e}): {:?}, not {want}",
+                        f(x, y)
+                    );
+                    if y == 0.0 {
+                        let got = f_re(x, y);
+                        assert!(near(got), "{name}_re({x:e}, {y:e}): {got:?}, not {want}");
+                        // the zero's sign too
+                        let same_sign = got.1.is_sign_negative() == want.im.is_sign_negative();
+                        assert!(same_sign || x == 0.0, "{name}({x:e}, {y:e}): {got:?}");
+                    }
+                }
+            }
+        }
+    }
+    for (x, y, re, im) in [
+        (1.0, 0.0, inf, 0.0),
+        (-1.0, 0.0, -inf, 0.0),
+        (1.0, 5e-324, 372.5666095509706, FRAC_PI_4),
+        (1.0, 1e-200, 230.60508288968455, FRAC_PI_4),
+        (1e200, 1e200, 5e-201, FRAC_PI_2),
+        (1e200, 1.0, 1e-200, FRAC_PI_2),
+        (1.0, -1e300, 0.0, -FRAC_PI_2),
+        (1e-20, 1e-20, 1e-20, 1e-20),
+        (5e-324, 5e-324, 5e-324, 5e-324),
+    ] {
+        let near = |a: f64, b: f64| same(a, b) || (a - b).abs() <= 1e-15 * b.abs();
+        let got = source::cplx_arctanh(x, y);
+        assert!(
+            near(got.0, re) && near(got.1, im),
+            "atanh({x:e}, {y:e}): {got:?}"
+        );
+        let got = source::cplx_arctan(y, x);
+        assert!(
+            near(got.1, re) && near(got.0, im),
+            "atan({y:e}, {x:e}): {got:?}"
+        );
+    }
+}
+
 /// The SIMD kernels of complex programs give the reference's bits
 #[test]
 fn complex_kernels() {
@@ -418,6 +505,12 @@ fn complex_kernels() {
         "cplx_csch" => z.csch(),
         "cplx_ln" => z.ln(),
         "cplx_log10" => z.log10(),
+        "cplx_tan" => z.tan(),
+        "cplx_cot" => z.cot(),
+        "cplx_sec" => z.sec(),
+        "cplx_csc" => z.csc(),
+        "cplx_arctan" => z.atan(),
+        "cplx_arctanh" => z.atanh(),
         _ => unreachable!(),
     };
     for (name, f, _, limits) in COMPLEX {
@@ -788,7 +881,66 @@ fn special_values() {
                 (-746.0, -0.0),
             ],
         ),
+        (
+            "tan",
+            &[
+                (0.0, 0.0),
+                (-0.0, -0.0),
+                (5e-324, 5e-324),
+                (-1e-300, -1e-300),
+                (std::f64::consts::FRAC_PI_2, 1.633123935319537e16),
+            ],
+        ),
+        (
+            "cot",
+            &[
+                (0.0, INF),
+                (-0.0, -INF),
+                (5e-324, INF),
+                (-1e-300, -1e300),
+                (std::f64::consts::FRAC_PI_2, 6.123233995736766e-17),
+            ],
+        ),
+        (
+            "sec",
+            &[(0.0, 1.0), (-0.0, 1.0), (5e-324, 1.0), (1e-9, 1.0)],
+        ),
+        (
+            "csc",
+            &[(0.0, INF), (-0.0, -INF), (5e-324, INF), (-1e-300, -1e300)],
+        ),
+        (
+            "arctan",
+            &[
+                (0.0, 0.0),
+                (-0.0, -0.0),
+                (5e-324, 5e-324),
+                (-5e-324, -5e-324),
+                (1.0, std::f64::consts::FRAC_PI_4),
+                (INF, std::f64::consts::FRAC_PI_2),
+                (-INF, -std::f64::consts::FRAC_PI_2),
+                (f64::MAX, std::f64::consts::FRAC_PI_2),
+            ],
+        ),
+        (
+            "arctanh",
+            &[
+                (0.0, 0.0),
+                (-0.0, -0.0),
+                (5e-324, 5e-324),
+                (-5e-324, -5e-324),
+                (0.5, 0.5493061443340549),
+                (0.9999999999999999, 18.714973875118524),
+                (1.0, INF),
+                (-1.0, -INF),
+                (1.0000000000000002, NAN),
+                (-2.0, NAN),
+                (INF, NAN),
+                (-INF, NAN),
+            ],
+        ),
     ];
+    assert_eq!(FUNCTIONS.len(), table.len());
     for ((name, f, _), (n, rows)) in FUNCTIONS.iter().zip(table) {
         assert_eq!(name, n);
         assert!(f(NAN).is_nan(), "{name}(NaN)");
@@ -866,13 +1018,16 @@ fn complex_accuracy() {
 fn bound(name: &str) -> f64 {
     match name {
         "exp" | "ln" | "log10" | "sin" | "cos" => 0.9,
+        "tan" | "cot" | "sec" | "csc" | "arctan" | "arctanh" => 0.9,
         "tanh" | "cosh" => 1.5,
         "sinh" => 2.0,
         "coth" | "sech" | "csch" => 2.5,
         "cplx_exp" => 2.5,
         "cplx_sin" | "cplx_cos" | "cplx_sinh" | "cplx_cosh" => 3.0,
         "cplx_tanh" | "cplx_coth" | "cplx_sech" | "cplx_csch" => 6.0,
+        "cplx_tan" | "cplx_cot" | "cplx_sec" | "cplx_csc" => 6.0,
         "cplx_ln" | "cplx_log10" => 3.0,
+        "cplx_arctan" | "cplx_arctanh" => 7.5,
         _ => unreachable!(),
     }
 }

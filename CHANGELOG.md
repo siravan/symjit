@@ -1,9 +1,10 @@
 # Version 2.32.0
 
 * `inline_math` option added (off by default): the SIMD kernels compute `exp`, `log`, `log10`, `sin`,
-  `cos`, `sinh`, `cosh`, `tanh`, `coth`, `sech` and `csch` themselves, on all lanes at once, instead
-  of calling the C library for each. It works in real and complex programs; in complex ones, calls
-  with real arguments take the faster real functions. It needs AVX and FMA, or ARM64.
+  `cos`, `tan`, `cot`, `sec`, `csc`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch`, `atan` and `atanh`
+  themselves, on all lanes at once, instead of calling the C library for each. It works in real and
+  complex programs; in complex ones, calls with real arguments take the faster real functions. It
+  needs AVX and FMA, or ARM64.
 * `inline_math_all` option added (off by default, mainly for testing): the same in every kernel and the
   bytecode interpreter.
 * New example `examples/identities.py` (in `legacy.sh`): identities between transcendental functions.
