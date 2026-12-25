@@ -57,6 +57,9 @@ call_param "identities.py" --dtype=complex128 --inline_math
 call_param "identities.py" --dtype=complex128 --no-simd --no-fast_complex
 call_param "identities.py" --dtype=complex128 --inline_math_all
 
+call_real "transcendentals.py"
+call_complex "transcendentals.py"
+
 call_real "nquad.py"
 call_real "exponential.py"
 call_real "pendulum.py"
