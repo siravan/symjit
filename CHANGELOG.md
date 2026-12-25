@@ -1,24 +1,15 @@
 # Version 2.32.0
 
-* `inline_math` option added (off by default): the SIMD kernels compute `exp`, `log`, `log10`, `sin`,
-  `cos`, `tan`, `cot`, `sec`, `csc`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch`, `atan` and `atanh`
-  themselves, on all lanes at once, instead of calling the C library for each. It works in real and
-  complex programs; in complex ones, calls with real arguments take the faster real functions. It
-  needs AVX and FMA, or ARM64.
+* `inline_math` option added (off by default): the SIMD kernels compute various transcendental functions,
+  on all lanes at once, instead of calling the C library for each. It works in real and complex programs;
+  in complex ones, calls with real arguments take the faster real functions.
 * `inline_math_all` option added (off by default, mainly for testing): the same in every kernel and the
   bytecode interpreter.
-* New example `examples/identities.py` (in `legacy.sh`): identities between transcendental functions.
 * The functions are stored as MIR (`rust/libm/`), the same for every target.
 * `dag` makes better use of NEON's fused operations.
 * The register verifier checks that a leaf funclet calls nothing.
-* x86-64: calls of complex functions, built-in or added with `Defuns::add_sliced_func`, from the
-  `fast_complex` scalar kernel no longer stall when reading the result (about 1.5 times as fast in
-  programs with many calls).
-* `stable_math`: a finite complex number divided by an infinite one is 0 instead of NaN, e.g. `1/cosh(z)` where
-  `cosh(z)` overflows.
+* `stable_math`: a finite complex number divided by an infinite one is 0 instead of NaN.
 * Fixed: the complex `exp`, `sinh` and `cosh` of large real numbers had a NaN imaginary part instead of 0.
-* Fixed: Symbolica 3's function names with a namespace (`symbolica::csch`) are accepted from its Python
-  interface.
 
 # Version 2.31.2
 
