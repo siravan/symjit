@@ -198,7 +198,8 @@ fn library_name(config: &Config, op: &str) -> Option<&'static str> {
 }
 
 /// The suffix of a complex function's fragment for real arguments (an imaginary part of 0 or -0), with
-/// the limits of the function's own fragment
+/// the limits of the function's own fragment. For any other argument, e.g. if its file is loaded alone,
+/// the imaginary part of the result is meaningless (often that of the argument, or its negative)
 const REAL: &str = "_re";
 
 /// The fragment of the complex function `name` for real arguments

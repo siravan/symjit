@@ -292,7 +292,8 @@ per-host baseline (run by hand, not in the test suite).
    call sends other arguments to the C function, and mixed SIMD lanes to the scalar kernel (`simd_branch`: all lanes to the C
    function). Complex programs: the test is on both parts,
    and before it one for real arguments (`im = 0` in all lanes: front ends such as FastSecDec mark no parameter as real), which
-   call `cplx_<name>_re.json`, the real function with a zero of the right sign. That branch, to a label `@libm_re_<k>`, never stops a SIMD
+   call `cplx_<name>_re.json`, the real function with a zero of the right sign (made from the argument's zero: for `im != 0`, which only a
+   file loaded alone can get, the result's imaginary part is meaningless). That branch, to a label `@libm_re_<k>`, never stops a SIMD
    kernel when the lanes differ (`libm::any_lanes`, for the generators' `branch_if`); with `inline_math_all` its label is `@libm_real_<k>` and it does, so that each
    row has the function it has alone. `inline_math_all` compiles the scalar kernel from the complexified MIR, also with `fast_complex`. Only with FMA
    (`Config::may_inline_math`: not `amd-sse`); user functions shadow the library's. On the cuts of the complex

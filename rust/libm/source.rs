@@ -567,6 +567,12 @@ pub fn cplx_log10<T: Ops>(x: T, y: T) -> (T, T) {
 
 // f(x + iy) for y = 0 or -0: the real function, and a zero with the sign that the complex function gives it
 // (that of y f'(x)). At less than half the cost, and with the smaller errors of the real function.
+//
+// NOTE: y must be 0 or -0; nothing here checks it (the kernels do, before the call: `libm::inline`). For
+// any other y the real part is still that of f(x), but the imaginary part is meaningless: most of
+// these functions return y itself or -y (sin_re(x + iy) = sin(x) +- iy), and the logarithms of a
+// negative x mix the bits of y and pi. It is not set to 0, because the sign of the zero must be kept: it
+// selects the side of a branch cut in what follows, e.g. ln(-2 + 0i) and ln(-2 - 0i) are ln(2) +- i pi.
 
 /// `y` with its sign changed if `s` is negative
 fn flip<T: Ops>(y: T, s: T) -> T {
