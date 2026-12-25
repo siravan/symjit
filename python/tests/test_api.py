@@ -583,9 +583,10 @@ class Evaluators(unittest.TestCase):
         ev = self.E("x + y^2 + sin(x)*y + exp(-x*y)").evaluator(self.vars)
         X = RNG.uniform(-2, 2, (1003, 2))
         want = np.asarray(ev.evaluate(X))
+        # (atol: at some points the terms nearly cancel)
         for kw in [dict(), dict(use_simd=False), dict(opt_level=0), dict(enable_simd512=True), dict(compress=True)]:
             with self.subTest(**kw):
-                np.testing.assert_allclose(compile_evaluator(ev, **kw).evaluate(X), want, rtol=1e-14)
+                np.testing.assert_allclose(compile_evaluator(ev, **kw).evaluate(X), want, rtol=1e-14, atol=1e-14)
 
     def test_complex(self):
         from symjit import compile_evaluator
