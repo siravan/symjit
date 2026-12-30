@@ -1,5 +1,4 @@
-# Supported Functions and Operators (ver 2.4.1)
-
+# Supported Functions and Operators
 
 ## Intrinsic Operators (directly converted to machine code)
 
@@ -27,8 +26,8 @@
 * GreaterThanStrict (>)
 * Equality (==)
 * Unequality (!=)
-* powi (expontentiation to an integer power)
-* powi_mod (modular expontentiation to an integer power)
+* powi (exponentiation to an integer power)
+* powi_mod (modular exponentiation to an integer power)
 
 `Min`, `Max` and `Heaviside` give the same results on every target:
 
@@ -38,6 +37,10 @@
 * `Heaviside(x, h)` is `h` if `x` is zero, 1 if `x > 0`, and 0 otherwise, also for a NaN.
 
 ## Extrinsic Functions (call to library functions)
+
+With `inline_math = True`, the SIMD kernels compute many of these functions (`exp`, the natural and decimal logarithms, the
+trigonometric and hyperbolic functions, `atan` and `atanh`) themselves instead of calling the library; see
+[Optimization](./OPTIMIZATION.md).
 
 * sin
 * cos
