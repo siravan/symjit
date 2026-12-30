@@ -301,3 +301,51 @@ fn loaded_kernel_mirs_are_the_compiled_ones() -> Result<()> {
     }
     Ok(())
 }
+
+/// `dag` with `fastmath` fuses every product of a sum, whatever is computed in between, for every
+/// kernel alike (the points of the SIMD kernel, the rest of the scalar one) and in a loaded
+/// application; from `opt_level` 1, as the peephole optimizer.
+#[test]
+fn dag_fuses_sums_of_products() -> Result<()> {
+    let (x, y) = (var("x"), var("y"));
+    let c = [0.1, 0.7, 1.3, 1.9, 2.3, 2.9, 3.1, 3.7];
+    let p: Vec<Expr> = (0..4)
+        .map(|i| &(&x + &symjit::double(c[2 * i])) * &(&y + &symjit::double(c[2 * i + 1])))
+        .collect();
+    let f = &(&(&p[0] - &p[1]) - &p[2]) + &p[3];
+    let xs: Vec<f64> = (0..11).map(|i| 0.37 + 0.61 * i as f64).collect();
+    let ys: Vec<f64> = (0..11).map(|i| 1.41 - 0.23 * i as f64).collect();
+    let expected = |fma: fn(f64, f64, f64) -> f64| -> Vec<f64> {
+        let value = |x: f64, y: f64| {
+            let s = (x + c[0]) * (y + c[1]);
+            let s = fma(-(x + c[2]), y + c[3], s);
+            let s = fma(-(x + c[4]), y + c[5], s);
+            fma(x + c[6], y + c[7], s)
+        };
+        xs.iter()
+            .zip(ys.iter())
+            .map(|(x, y)| value(*x, *y))
+            .collect()
+    };
+    let (fused, plain) = (expected(f64::mul_add), expected(|a, b, c| a * b + c));
+    assert_ne!(fused, plain);
+    for opt in 0..=3 {
+        for simd512 in [false, true] {
+            let mut c = base_config();
+            c.set_opt_level(opt);
+            c.set_fastmath(true);
+            c.set_dag(true);
+            c.set_simd(true);
+            c.enable_simd512(simd512);
+            c.set_symbolica(false);
+            let mut app = Compiler::with_config(c.clone())
+                .compile(&[x.clone(), y.clone()], std::slice::from_ref(&f))?;
+            let want = if opt == 0 { &plain } else { &fused };
+            let what = format!("opt_level {opt}, simd512 {simd512}");
+            assert_eq!(&vectorized(&mut app, &xs, &ys), want, "{what}");
+            let mut loaded = Application::from_json(&app.to_json()?, &c)?;
+            assert_eq!(&vectorized(&mut loaded, &xs, &ys), want, "{what}, loaded");
+        }
+    }
+    Ok(())
+}

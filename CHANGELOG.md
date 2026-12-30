@@ -1,5 +1,7 @@
 # Version 2.32.1
 
+* `dag` with `fastmath` finds all fused multiply-adds, not only those of neighboring instructions (the last bits
+  of the results may change).
 * The math functions' files (`rust/libm/`) are read by the same code as saved applications (internal; no change in
   the compiled code).
 * Fixed: calling a function of `compile_composer` or `compile_evaluator` with arrays (`f([1, 2])`) corrupted memory; now it is a

@@ -459,7 +459,12 @@ impl Builder {
         let saved_stack = stack;
 
         if self.config.promote() {
-            stack = stack.max(crate::dag::allocate(&self.config, Pool::Portable, mir)?);
+            stack = stack.max(crate::dag::allocate(
+                &self.config,
+                Pool::Portable,
+                mir,
+                fresh,
+            )?);
         }
 
         if (fresh || lowers) && self.config.compact() {
@@ -531,7 +536,7 @@ impl Builder {
     /// (`crate::dag::allocate`: the bridge or the `dag` allocator), with its stack
     fn kernel_mir(&self, mir: &Mir, pool: Pool) -> Result<Mir> {
         let mut m = mir.clone();
-        let need = crate::dag::allocate(&self.config, pool, &mut m)?;
+        let need = crate::dag::allocate(&self.config, pool, &mut m, false)?;
         let stack = self.stack_of(mir).max(need);
         m.count_stack = Some(if self.config.compact() {
             Compactor::new(self.config.clone()).compact(&mut m)?
