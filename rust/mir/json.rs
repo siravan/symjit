@@ -97,16 +97,16 @@ pub fn parse_bits(s: &str) -> Result<f64> {
 }
 
 /// the constants of a list of bit patterns
-pub fn parse_consts(consts: &[String]) -> Result<Vec<f64>> {
+fn parse_consts(consts: &[String]) -> Result<Vec<f64>> {
     consts.iter().map(|s| parse_bits(s)).collect()
 }
 
 /// What is read of a file's `mir` (the labels are recomputed)
 #[derive(Deserialize)]
-pub struct MirFile {
-    pub complexified: bool,
-    pub code: Vec<Instruction>,
-    pub consts: Vec<String>,
+struct MirFile {
+    complexified: bool,
+    code: Vec<Instruction>,
+    consts: Vec<String>,
 }
 
 /// A file's `function` (see above). Unknown fields are errors: a misspelt limit would be none.
