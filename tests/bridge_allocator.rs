@@ -375,7 +375,12 @@ fn check_levels(
                     let what = format!(
                         "seed {seed}, len {len}, calls {calls}, branches {branches}, complex {complex}, simd_branch {simd_branch}, simd {simd}, direct {direct}"
                     );
-                    let base = config_direct(2, complex, simd_branch, simd, direct);
+                    let mut base = config_direct(2, complex, simd_branch, simd, direct);
+                    // where `dag` takes the program, it fuses more than the peephole optimizer
+                    // (which starts at opt_level 1; the direct translator is always at 2)
+                    if dag && (direct || got_level.0 >= 1) && !calls && !branches {
+                        base.set_fastmath(false);
+                    }
                     let want = run(
                         &compile(&p, level(want_level, base.clone()))?.seal()?,
                         complex,

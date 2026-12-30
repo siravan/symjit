@@ -172,7 +172,8 @@ per-host baseline (run by hand, not in the test suite).
    save-load/times2 fusions) runs at opt level ≥ 1; `allocator.rs` (levels 2–3) and `compactor.rs` (reuses
    `Stack[..]` slots) follow. `promote` (`opt_level` 3 implies it) adds `bridge.rs` (`BridgeAllocator`:
    stack slots into free registers, then `coalesce.rs`), and `dag` (`dag.rs`) allocates straight-line real
-   programs of any size as a DAG instead (others go to the bridge; `DagAllocator::fragment` makes funclet bodies, for
+   programs of any size as a DAG instead (others go to the bridge; with `fastmath`, `Program::fuse` makes the
+   FMAs the peephole misses, when compiling only: a loaded MIR keeps its operations; `DagAllocator::fragment` makes funclet bodies, for
    2.32's math functions); `Builder::prepare_kernel_mirs` makes the kernels'
    MIRs, compiling and loading alike: the shared (saved) MIR of 16 registers, and copies for kernels with
    more (the wide MIR: x86-64 AVX-512, AArch64/RISC-V every kernel; the fast-complex one at level 3).

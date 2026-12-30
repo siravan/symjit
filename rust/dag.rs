@@ -8,6 +8,9 @@
 //!     schedule computes a mask next to its use, in a register;
 //!   - negations folded where IEEE gives the same bits: a + (-b) = a - b, (-a)·b = -(a·b),
 //!     --a = a, ... (`Dag::bi`);
+//!   - with `fastmath`, sums and differences take a product nothing else reads as a fused operation
+//!     (`Program::fuse`), wherever the product is computed: the peephole optimizer, which runs
+//!     before, sees only neighbouring instructions;
 //!   - the schedule: post-order from the outputs (the `Mem` locations written), in the order they
 //!     are first written, each value once, the argument that needs more registers first (Ershov
 //!     numbers; handgen takes them in order); values no output needs are dropped;
@@ -43,12 +46,16 @@ use super::utils::Reg;
 /// `promote`'s register pass over `mir` for the kernels of `pool`: the `dag` allocator if the
 /// option is set and it takes the program, the bridge allocator otherwise. Returns the stack
 /// slots the code needs (0: no more than before), which the caller's frame must hold (the
-/// compactor recomputes it; without it, the stack size must be raised to it).
-pub fn allocate(config: &Config, pool: Pool, mir: &mut Mir) -> Result<usize> {
-    if config.dag()
-        && let Some(need) = DagAllocator::new(config, pool).optimize(mir)
-    {
-        return Ok(need);
+/// compactor recomputes it; without it, the stack size must be raised to it). `fresh`: a program
+/// being compiled, whose products may be fused (`Program::fuse`), as the peephole optimizer does
+/// (from `opt_level` 1); not a loaded one, or a copy of the shared MIR, which keep their operations.
+pub fn allocate(config: &Config, pool: Pool, mir: &mut Mir, fresh: bool) -> Result<usize> {
+    if config.dag() {
+        let mut dag = DagAllocator::new(config, pool);
+        dag.fuses = fresh && config.fastmath() && config.opt_level() >= 1;
+        if let Some(need) = dag.optimize(mir) {
+            return Ok(need);
+        }
     }
     BridgeAllocator::with_pool(config.clone(), pool).optimize(mir)?;
     Ok(0)
@@ -254,6 +261,7 @@ fn mem_op(op: u8) -> Option<ArithOp> {
 
 pub struct DagAllocator {
     taken: bool, // a program of a configuration the pass takes (real, not compressed)
+    fuses: bool, // `Program::fuse`: set by `allocate`
     fixed: u32,
     pool: Vec<u8>,
     spares_factors: bool, // `Alloc::spares_factors`
@@ -266,11 +274,72 @@ struct Program {
     end: bool,
 }
 
+impl Program {
+    /// Fuses each a·b + c, a·b - c and c - a·b whose product (or its negation) nothing else reads;
+    /// of two such products the second, as the peephole optimizer does. The sum's node becomes the
+    /// fused one in place (a product's factors come before it), and the schedule drops the product.
+    fn fuse(&mut self) {
+        let nodes = &mut self.dag.nodes;
+        // how many values and outputs read each value; 0 if no output needs it
+        let mut reads = vec![0u32; nodes.len()];
+        for (_, v) in self.outs.iter() {
+            reads[*v] += 1;
+        }
+        for k in (0..nodes.len()).rev() {
+            if reads[k] > 0 {
+                for &c in nodes[k].args() {
+                    reads[c] += 1;
+                }
+            }
+        }
+        // the factors of a product, and whether it is negated
+        let product = |nodes: &[Node], mut k: usize| {
+            let neg = nodes[k].kind == Kind::Uni(UniOp::Neg as u8);
+            if neg && reads[k] == 1 {
+                k = nodes[k].args[0];
+            }
+            (nodes[k].kind == Kind::Bi(BinOp::Times as u8) && reads[k] == 1)
+                .then(|| (nodes[k].args[0], nodes[k].args[1], neg))
+        };
+        for k in 0..nodes.len() {
+            let minus = nodes[k].kind == Kind::Bi(BinOp::Minus as u8);
+            if reads[k] == 0 || !(minus || nodes[k].kind == Kind::Bi(BinOp::Plus as u8)) {
+                continue;
+            }
+            let [x, y, _] = nodes[k].args;
+            let (op, a, b, c) = if let Some((a, b, neg)) = product(nodes, y) {
+                let op = if neg == minus {
+                    FusedOp::MulAdd
+                } else {
+                    FusedOp::NegMulAdd
+                };
+                (op, a, b, x)
+            } else if let Some((a, b, neg)) = product(nodes, x) {
+                let op = match (neg, minus) {
+                    (false, false) => FusedOp::MulAdd,
+                    (false, true) => FusedOp::MulSub,
+                    (true, false) => FusedOp::NegMulAdd,
+                    (true, true) => FusedOp::NegMulSub,
+                };
+                (op, a, b, y)
+            } else {
+                continue;
+            };
+            nodes[k] = Node {
+                kind: Kind::Fused(op as u8),
+                args: [a, b, c],
+                n: 3,
+            };
+        }
+    }
+}
+
 impl DagAllocator {
     pub fn new(config: &Config, pool: Pool) -> DagAllocator {
         let mask = BridgeAllocator::with_pool(config.clone(), pool).registers(false);
         DagAllocator {
             taken: !config.compress() && !config.is_complex(),
+            fuses: false,
             fixed: config.fixed(),
             pool: (0..32u8).filter(|r| mask & (1 << r) != 0).collect(),
             // only the MIR of AArch64's own kernels: x86-64 is better off overwriting a factor, and
@@ -360,7 +429,10 @@ impl DagAllocator {
             return None;
         }
         let code: Vec<Instruction> = mir.code.iter().collect();
-        let prog = self.build(&code)?;
+        let mut prog = self.build(&code)?;
+        if self.fuses {
+            prog.fuse();
+        }
         let (code, slots) = self.compile(&prog)?;
         let mut code = crate::coalesce::coalesce(code, false);
         if prog.end {
@@ -1211,6 +1283,16 @@ mod tests {
 
     /// runs straight-line MIR of the kinds the tests make and the pass writes: the memory after it
     fn eval(code: &[Instruction], mem: &[f64], consts: &[f64]) -> Vec<u64> {
+        eval_with(f64::mul_add, code, mem, consts)
+    }
+
+    /// `eval` with `fma(a, b, c)` for a·b + c
+    fn eval_with(
+        fma: fn(f64, f64, f64) -> f64,
+        code: &[Instruction],
+        mem: &[f64],
+        consts: &[f64],
+    ) -> Vec<u64> {
         let mut m: HashMap<Loc, f64> = (0..mem.len() as u32)
             .map(|i| (Loc::Mem(i), mem[i as usize]))
             .collect();
@@ -1256,10 +1338,10 @@ mod tests {
                 Instruction::Fused { op, dst, a, b, c } => {
                     let (a, b, c) = (r[a], r[b], r[c]);
                     let v = match op {
-                        FusedOp::MulAdd => a.mul_add(b, c),
-                        FusedOp::MulSub => a.mul_add(b, -c),
-                        FusedOp::NegMulAdd => (-a).mul_add(b, c),
-                        FusedOp::NegMulSub => (-a).mul_add(b, -c),
+                        FusedOp::MulAdd => fma(a, b, c),
+                        FusedOp::MulSub => fma(a, b, -c),
+                        FusedOp::NegMulAdd => fma(-a, b, c),
+                        FusedOp::NegMulSub => fma(-a, b, -c),
                     };
                     r.insert(*dst, v);
                 }
@@ -1431,6 +1513,7 @@ mod tests {
     fn allocator(pool: usize) -> DagAllocator {
         DagAllocator {
             taken: true,
+            fuses: false,
             fixed: FIXED,
             pool: (0..pool as u8).collect(),
             spares_factors: false,
@@ -1580,7 +1663,10 @@ mod tests {
 
     /// the pass's code for `code` (as `optimize`, without a `Mir`), and its spill slots
     fn run(a: &DagAllocator, code: &[Instruction]) -> (Vec<Instruction>, u32) {
-        let prog = a.build(code).expect("build");
+        let mut prog = a.build(code).expect("build");
+        if a.fuses {
+            prog.fuse();
+        }
         let (code, slots) = a
             .compile(&prog)
             .unwrap_or_else(|| panic!("compile {code:?}"));
@@ -1898,6 +1984,97 @@ mod tests {
         );
         let mem = [1.5, 2.25, -0.75, 0.0, 0.0];
         assert_eq!(eval(&got, &mem, &[]), eval(&code, &mem, &[]));
+    }
+
+    fn count(code: &[Instruction], f: fn(&Instruction) -> bool) -> usize {
+        code.iter().filter(|q| f(q)).count()
+    }
+
+    fn is_fused(q: &Instruction) -> bool {
+        matches!(q, Instruction::Fused { .. })
+    }
+
+    fn is_times(q: &Instruction) -> bool {
+        matches!(
+            q,
+            Instruction::Bi {
+                op: BinOp::Times,
+                ..
+            } | Instruction::LoadMath {
+                op: ArithOp::Times,
+                ..
+            } | Instruction::LoadConstMath {
+                op: ArithOp::Times,
+                ..
+            }
+        )
+    }
+
+    /// Fusing changes only the rounding: with a·b rounded before the sum, the fused programs give the
+    /// same memory, bit for bit. A second run finds nothing more to fuse.
+    #[test]
+    fn fusing() {
+        let consts = [0.5, -1.25, 3.0];
+        let twice: fn(f64, f64, f64) -> f64 = |a, b, c| a * b + c;
+        let mut more = 0;
+        for seed in 0..400u64 {
+            let code = program(seed, 10 + (seed % 60) as usize);
+            let mut rng = Rng(seed + 7);
+            let mem: Vec<f64> = (0..MEM)
+                .map(|_| 0.5 + rng.below(1000) as f64 / 997.0)
+                .collect();
+            let want = eval_with(twice, &code, &mem, &consts);
+            for pool in [4, 5, 8, 14, 30] {
+                let mut a = allocator(pool);
+                let plain = count(&run(&a, &code).0, is_fused);
+                a.fuses = true;
+                let (got, _) = run(&a, &code);
+                let text = format!("seed {seed}, pool {pool}\n{code:?}\n{got:?}");
+                assert_eq!(eval_with(twice, &got, &mem, &consts), want, "{text}");
+                let fused = count(&got, is_fused);
+                assert!(fused >= plain, "{text}");
+                more += fused - plain;
+                let (again, _) = run(&a, &got);
+                assert_eq!(count(&again, is_fused), fused, "{text}");
+            }
+        }
+        assert!(more > 0);
+    }
+
+    /// x0·x1 - x2·x3 - x4·x5 + x6·x7, the products computed first and saved to stack slots: all but
+    /// one fused. A product that is read again, or an output, is not.
+    #[test]
+    fn fuses_far_products() {
+        let slot = |i: u32| Loc::Stack(FIXED + i);
+        let mut code = Vec::new();
+        for i in 0..4 {
+            code.push(load(0, Loc::Mem(2 * i)));
+            code.push(load(1, Loc::Mem(2 * i + 1)));
+            code.push(bi(BinOp::Times, 0, 0, 1));
+            code.push(save(0, slot(i)));
+        }
+        code.push(load(0, slot(0)));
+        for (i, op) in [(1, BinOp::Minus), (2, BinOp::Minus), (3, BinOp::Plus)] {
+            code.push(load(1, slot(i)));
+            code.push(bi(op, 0, 0, 1));
+        }
+        code.push(save(0, Loc::Mem(8)));
+        let mut a = allocator(14);
+        a.fuses = true;
+        let mem: [f64; 10] = [1.1, 1.3, 1.7, 1.9, 2.3, 2.9, 3.1, 3.7, 0.0, 0.0];
+        let (got, _) = run(&a, &code);
+        assert_eq!((count(&got, is_fused), count(&got, is_times)), (3, 1));
+        let want = (-mem[2]).mul_add(mem[3], mem[0] * mem[1]);
+        let want = mem[6].mul_add(mem[7], (-mem[4]).mul_add(mem[5], want));
+        assert_eq!(eval(&got, &mem, &[])[8], want.to_bits());
+
+        // x2·x3 an output too: the first difference takes x0·x1; and x0·x1 too: it takes neither
+        for (i, want) in [(1, (3, 1)), (0, (2, 2))] {
+            code.push(load(0, slot(i)));
+            code.push(save(0, Loc::Mem(9 + i)));
+            let (got, _) = run(&a, &code);
+            assert_eq!((count(&got, is_fused), count(&got, is_times)), want);
+        }
     }
 
     /// the pass refuses what it cannot take: a call, a branch, a stack slot read before it is
