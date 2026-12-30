@@ -569,11 +569,12 @@ pub unsafe extern "C" fn evaluate(
     }
 }
 
-/// Evaluates the compiled function. This is for Symbolica compatibility.
+/// Evaluates the compiled function for the `nargs / count_params` rows of `args`. This is for
+/// Symbolica compatibility. False, and nothing is written, if `outs` is too short for them.
 ///
 /// # Safety
 /// It is the responsibility of the calling function to ensure that q points to a
-/// valid CompilerResult.
+/// valid CompilerResult, and that `args` and `outs` have `nargs` and `nouts` values.
 ///
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn evaluate_matrix(
@@ -593,6 +594,12 @@ pub unsafe extern "C" fn evaluate_matrix(
         let args: &[f64] = unsafe { std::slice::from_raw_parts(args, nargs) };
         let outs: &mut [f64] = unsafe { std::slice::from_raw_parts_mut(outs, nouts) };
         let n = nargs / app.count_params;
+
+        // the kernels write `count_obs` values for each row, whatever the length of `outs`
+        if nouts < n * app.count_obs {
+            return false;
+        }
+
         app.evaluate_matrix(args, outs, n);
         true
     } else {
