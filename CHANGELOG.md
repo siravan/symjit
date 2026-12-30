@@ -1,3 +1,8 @@
+# Version 2.32.1
+
+* The math functions' files (`rust/libm/`) are read by the same code as saved applications (internal; no change in
+  the compiled code).
+
 # Version 2.32.0
 
 * `inline_math` option added (off by default): the SIMD kernels compute various transcendental functions,

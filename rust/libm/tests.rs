@@ -268,7 +268,7 @@ fn allocated() {
         let frag = fragment(name).unwrap();
         assert_eq!(frag.limits, [limit(name), None]);
         let xs = inputs(None);
-        let mut codes = vec![("the file".to_string(), frag.code.clone())];
+        let mut codes = vec![("the file".to_string(), frag.mir.code.iter().collect())];
         for (pool, dag) in pools() {
             let body = frag.body(&dag).unwrap_or_else(|e| panic!("{pool}: {e:#}"));
             codes.push((pool, body));
@@ -276,7 +276,7 @@ fn allocated() {
         for (pool, code) in codes.iter() {
             println!("{name:6} {pool:14} {} instructions", code.len());
             for x in xs.iter() {
-                let (got, want) = (run(code, &frag.consts, *x), f(*x));
+                let (got, want) = (run(code, &frag.mir.consts, *x), f(*x));
                 assert!(
                     same(got, want),
                     "{name}({x:e}) {pool}: {got:e}, not {want:e}"
@@ -323,7 +323,7 @@ fn complex_allocated() {
         let frag = fragment(name).unwrap();
         assert_eq!(frag.limits, limits.map(Some));
         assert_eq!(frag.count_args(), 2);
-        let mut codes = vec![("the file".to_string(), frag.code.clone())];
+        let mut codes = vec![("the file".to_string(), frag.mir.code.iter().collect())];
         for (pool, dag) in pools() {
             let body = frag.body(&dag).unwrap_or_else(|e| panic!("{pool}: {e:#}"));
             codes.push((pool, body));
@@ -335,7 +335,7 @@ fn complex_allocated() {
                 .iter()
                 .any(|q| matches!(q, Instruction::Call { .. } | Instruction::Branch { .. })));
             for (x, y) in complex_inputs(name, limits) {
-                let (got, want) = (interpret(code, &frag.consts, [x, y], 2), f(x, y));
+                let (got, want) = (interpret(code, &frag.mir.consts, [x, y], 2), f(x, y));
                 assert!(
                     same(got.0, want.0) && same(got.1, want.1),
                     "{name}({x:e}, {y:e}) {pool}: {got:?}, not {want:?}"
@@ -629,18 +629,22 @@ fn bad_files() {
         (
             "\"function\":",
             "\"functions\":",
-            "missing field `function`",
+            "the JSON has no \"function\"",
         ),
         (
             "\"format_version\": 3",
             "\"format_version\": 99",
             "version 99",
         ),
-        ("symjit-application", "symjit-fragment", "symjit-fragment"),
+        (
+            "symjit-application",
+            "symjit-fragment",
+            "not a symjit-application file",
+        ),
         (
             "\"complexified\": false",
             "\"complexified\": true",
-            "real MIR",
+            "complexified is true",
         ),
     ] {
         assert!(good.contains(from), "{from}");
@@ -669,7 +673,7 @@ fn application(name: &str, c: &Config, pool: Pool) -> Application {
     let mut v: Value = serde_json::from_str(&model.to_json().unwrap()).unwrap();
     let frag = fragment(name).unwrap();
     let first = v["mir"]["consts"].as_array().unwrap().len() as u32;
-    let consts = frag.consts.iter().map(|c| json!(json::const_bits(*c)));
+    let consts = frag.mir.consts.iter().map(|c| json!(json::const_bits(*c)));
     let consts: Vec<Value> = consts.collect();
     for part in ["/mir/consts", "/program/builder/consts"] {
         let part = v.pointer_mut(part).unwrap().as_array_mut().unwrap();

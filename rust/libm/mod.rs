@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::bridge::Pool;
 use super::config::Config;
@@ -99,46 +100,30 @@ files![
     "cplx_arctanh_re"
 ];
 
-/// What is read of a fragment's file, a "symjit-application" file (`mir/json.rs`); the rest of it is
-/// for `Application::from_json`, which can load the file as a program of its own
-#[derive(Deserialize)]
-struct File {
-    format: String,
-    format_version: usize,
-    function: json::Function,
-    mir: json::MirFile,
-}
-
-/// A function of the library. The indices of the constants in `code` are those of `consts`.
+/// A function of the library: its file's MIR, and the `function` object that `Application::from_json` ignores
 pub struct Fragment {
     pub name: String,
     /// for |x| >= limit, infinities and NaN the kernels call the C function; of the argument, or of its
     /// real and imaginary parts
     pub limits: [Option<f64>; 2],
-    pub consts: Vec<f64>,
-    pub code: Vec<Instruction>,
+    pub mir: Mir,
 }
 
 impl Fragment {
+    /// The file is read as `Application::from_json` reads it, but not compiled
     fn parse(text: &str) -> Result<Fragment> {
-        let file: File = serde_json::from_str(text)?;
-        if file.format != json::FORMAT || file.format_version > json::FORMAT_VERSION {
-            return Err(anyhow!(
-                "a file of format {:?}, version {}",
-                file.format,
-                file.format_version
-            ));
-        }
-        if file.mir.complexified {
+        let value: Value = serde_json::from_str(text)?;
+        let mir = json::application_from_json(&value, &Config::builtin())?.mir;
+        if mir.code.is_complexified {
             return Err(anyhow!("a fragment is real MIR"));
         }
+        let function = json::Function::deserialize(json::field(&value, "function")?)?;
         let mut frag = Fragment {
-            name: file.function.name,
+            name: function.name,
             limits: [None; 2],
-            consts: json::parse_consts(&file.mir.consts)?,
-            code: file.mir.code,
+            mir,
         };
-        let limits = file.function.limits;
+        let limits = function.limits;
         if limits.len() != frag.count_args() {
             return Err(anyhow!("{}: {} limits", frag.name, limits.len()));
         }
@@ -157,7 +142,8 @@ impl Fragment {
     /// parts in `Temp`) with the registers of `dag` (`DagAllocator::for_funclets`)
     pub fn body(&self, dag: &DagAllocator) -> Result<Vec<Instruction>> {
         let n = self.count_args() as u32;
-        dag.fragment(&self.code, n, n)
+        let code: Vec<Instruction> = self.mir.code.iter().collect();
+        dag.fragment(&code, n, n)
             .with_context(|| format!("the math function {}", self.name))
     }
 }
@@ -385,7 +371,7 @@ pub fn inline(mir: &Mir, config: &Config, pool: Pool) -> Result<Option<Mir>> {
             if let Instruction::LoadConst { idx, .. } | Instruction::LoadConstMath { idx, .. } =
                 &mut q
             {
-                *idx = consts.index(frag.consts[*idx as usize]);
+                *idx = consts.index(frag.mir.consts[*idx as usize]);
             }
             out.code.push(&q);
         }

@@ -2,8 +2,8 @@
 
 use std::cell::RefCell;
 
-use super::super::config::DAG;
-use super::super::mir::{json, BinOp, FusedOp, Instruction, UniOp};
+use super::super::config::{Config, DAG};
+use super::super::mir::{json, BinOp, FusedOp, Instruction, Mir, UniOp};
 use super::super::symbol::Loc;
 use super::super::utils::Reg;
 use super::source::Ops;
@@ -234,11 +234,15 @@ fn record<const N: usize>(
     }
     let mut t = TRACE.take();
     reuse_registers(&mut t.code);
+    let mut mir = Mir::new(Config::builtin());
+    for q in t.code.iter() {
+        mir.code.push(q);
+    }
+    mir.consts = t.consts;
     Fragment {
         name: name.into(),
         limits,
-        consts: t.consts,
-        code: t.code,
+        mir,
     }
 }
 
@@ -271,7 +275,12 @@ pub fn text(frag: &Fragment) -> String {
         items.join(",\n")
     }
     let n = frag.count_args();
-    let consts: Vec<String> = frag.consts.iter().map(|c| json::const_bits(*c)).collect();
+    let consts: Vec<String> = frag
+        .mir
+        .consts
+        .iter()
+        .map(|c| json::const_bits(*c))
+        .collect();
     let limits = frag.limits[..n].iter();
     let function = json::Function {
         name: frag.name.clone(),
@@ -311,6 +320,6 @@ pub fn text(frag: &Fragment) -> String {
         dag = DAG,
         consts = json(&consts),
         const_lines = lines(&consts),
-        code = lines(&frag.code),
+        code = lines(&frag.mir.code.iter().collect::<Vec<_>>()),
     )
 }
