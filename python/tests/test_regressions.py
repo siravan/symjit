@@ -601,5 +601,57 @@ class LargeArguments(unittest.TestCase):
                     self.close(points, np.array(want), "single points")
 
 
+class ComposerInputs(unittest.TestCase):
+    """A function of a `Composer` called with arrays (`f([1, 2])`) wrote a row for each of their
+    elements to an output of one row, up to 2.32.0: heap corruption."""
+
+    KINDS = [dict(), dict(use_simd=False), dict(ty="bytecode"), dict(dtype="complex128")]
+
+    def functions(self):
+        for kw in self.KINDS:
+            c = Composer(2, 3)
+            c.assign(c.out(0), c.fadd(c.arg(0), c.arg(1)))
+            c.assign(c.out(1), c.fmul(c.arg(0), c.arg(1)))
+            c.assign(c.out(2), c.arg(1))
+            f = compile_composer(c, **kw)
+            yield kw, f, f.evaluate_complex if f.is_complex else f.evaluate
+
+    def test_calls(self):
+        for kw, f, _ in self.functions():
+            with self.subTest(**kw):
+                for args in ((3, 4), (3.0, 4.0), (np.float64(3), np.int32(4)), ([3], [4]), (np.array([3.0]), np.array([4.0]))):
+                    np.testing.assert_array_equal(f(*args), [[7, 12, 4]])
+                for args in (([1, 2], [3, 4]), (np.ones(1000), np.ones(1000)), (np.ones((2, 2)), 1.0), ([], [])):
+                    with self.assertRaisesRegex(ValueError, "the arguments are numbers"):
+                        f(*args)
+                for args in ((), (1.0,), (1.0, 2.0, 3.0)):
+                    with self.assertRaisesRegex(ValueError, r"shape \(num_samples, 2\)"):
+                        f(*args)
+
+    def test_matrices(self):
+        for kw, _, evaluate in self.functions():
+            with self.subTest(**kw):
+                v = np.arange(34.0).reshape(17, 2)
+                want = np.array([v[:, 0] + v[:, 1], v[:, 0] * v[:, 1], v[:, 1]]).T
+                np.testing.assert_array_equal(evaluate(v), want)
+                np.testing.assert_array_equal(evaluate(v.tolist()), want)
+                self.assertEqual(evaluate(np.ones((0, 2))).shape, (0, 3))
+                for shape in ((), (2,), (17, 1), (17, 3), (2, 17), (3, 2, 500), (17, 2, 1)):
+                    with self.assertRaisesRegex(ValueError, r"shape \(num_samples, 2\)"):
+                        evaluate(np.ones(shape))
+
+    def test_library_checks_the_output(self):
+        for kw, f, _ in self.functions():
+            with self.subTest(**kw):
+                c, k = (f.complex_compiler, 2) if f.is_complex else (f.compiler, 1)
+                dtype = np.complex128 if f.is_complex else np.float64
+                outs = np.full((4, 3), 5, dtype=dtype)
+                with self.assertRaises(ValueError):
+                    c.evaluate_matrix(np.ones((5, 2), dtype=dtype), outs, k)
+                np.testing.assert_array_equal(outs, 5)
+                c.evaluate_matrix(np.ones((4, 2), dtype=dtype), outs, k)
+                np.testing.assert_array_equal(outs, [[2, 1, 1]] * 4)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,8 @@
 
 * The math functions' files (`rust/libm/`) are read by the same code as saved applications (internal; no change in
   the compiled code).
+* Fixed: calling a function of `compile_composer` or `compile_evaluator` with arrays (`f([1, 2])`) corrupted memory; now it is a
+  `ValueError`, as is any input of `evaluate` and `evaluate_complex` that is not a `num_samples x num_inputs` matrix.
 
 # Version 2.32.0
 

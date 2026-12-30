@@ -282,6 +282,14 @@ class SymbolicaFunc:
         compiler = engine.RustyCompiler(self.model, dtype="complex128", **self.args)
         self.complex_compiler = compiler
 
+    @staticmethod
+    def check_inputs(inputs, count):
+        """The kernels trust the number of rows: any other shape would be read or written out of bounds"""
+        if inputs.ndim != 2 or inputs.shape[1] != count:
+            raise ValueError(
+                f"expected a matrix of shape (num_samples, {count}), got an array of shape {inputs.shape}"
+            )
+
     def evaluate(self, inputs):
         if self.compiler is None:
             self.compile_real()
@@ -289,7 +297,7 @@ class SymbolicaFunc:
         inputs = np.asarray(inputs)
         c = self.compiler
 
-        assert inputs.shape[1] == c.count_params
+        self.check_inputs(inputs, c.count_params)
 
         outs = np.zeros((inputs.shape[0], c.count_obs), dtype=np.float64)
 
@@ -304,7 +312,7 @@ class SymbolicaFunc:
         inputs = np.asarray(inputs)
         c = self.complex_compiler
 
-        assert inputs.shape[1] == c.count_params // 2
+        self.check_inputs(inputs, c.count_params // 2)
 
         outs = np.zeros((inputs.shape[0], c.count_obs // 2), dtype=np.complex128)
 
@@ -344,7 +352,17 @@ class SymbolicaFunc:
             self.compiler.save(file)
 
     def __call__(self, *args):
+        # one point: each argument is a number (or an array of one)
+        if any(np.size(a) != 1 for a in args):
+            raise ValueError(
+                "the arguments are numbers; for many points call `evaluate` (or `evaluate_complex`) "
+                "with a matrix of shape (num_samples, num_inputs)"
+            )
+
+        dtype = np.complex128 if self.is_complex else np.float64
+        inputs = np.asarray([args], dtype=dtype).reshape(1, len(args))
+
         if self.is_complex:
-            return self.evaluate_complex(np.asarray([args], dtype=np.complex128))
+            return self.evaluate_complex(inputs)
         else:
-            return self.evaluate(np.asarray([args], dtype=np.float64))
+            return self.evaluate(inputs)
