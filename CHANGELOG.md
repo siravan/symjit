@@ -1,11 +1,6 @@
 # Version 2.32.1
 
-* `dag` with `fastmath` finds all fused multiply-adds, not only those of neighboring instructions (the last bits
-  of the results may change).
-* The math functions' files (`rust/libm/`) are read by the same code as saved applications (internal; no change in
-  the compiled code).
-* Fixed: calling a function of `compile_composer` or `compile_evaluator` with arrays (`f([1, 2])`) corrupted memory; now it is a
-  `ValueError`, as is any input of `evaluate` and `evaluate_complex` that is not a `num_samples x num_inputs` matrix.
+* `dag` with `fastmath` finds all fused multiply-adds, not only those of neighboring instructions.
 
 # Version 2.32.0
 
@@ -14,17 +9,11 @@
   in complex ones, calls with real arguments take the faster real functions.
 * `inline_math_all` option added (off by default, mainly for testing): the same in every kernel and the
   bytecode interpreter.
-* The functions are stored as MIR (`rust/libm/`), the same for every target.
 * `dag` makes better use of NEON's fused operations.
 * The register verifier checks that a leaf funclet calls nothing.
-* `stable_math`: a finite complex number divided by an infinite one is 0 instead of NaN.
-* Fixed: the complex `exp`, `sinh` and `cosh` of large real numbers had a NaN imaginary part instead of 0.
 
 # Version 2.31.2
 
-* Conditional selects take their condition in a register instead of a stack slot (a new MIR instruction,
-  `Select`).
-* Common-subexpression elimination shares selects and the expressions containing them.
 * `min` and `max` are MIR instructions with one rule on every target: `min(a, b) = a < b ? a : b`.
 * `.sjb` version is bumped to 6 and JSON format to 3.
 * Fixed: `andnot` had its operands swapped in the aarch64 generators (no front end uses it).
@@ -32,8 +21,7 @@
 
 # Version 2.31.1
 
-* `promote` works in compress mode; for this, the complexified scalar kernels pass complex funclet
-  arguments as register pairs, like the SIMD kernels.
+* `promote` works in compress mode.
 * `ultra` is used by every x86-64 kernel and the NEON SIMD kernel, and ignored by the AArch64 scalar
   and fast-complex kernels.
 * aarch64: funclet calls from the main body are bare `bl`s.
