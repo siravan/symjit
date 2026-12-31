@@ -591,9 +591,9 @@ def compile_evaluator(
     use_simd (default `True`): generates SIMD code for vectorized operations. Currently supports
         AVX on x86-64 and NEON on aarch64 systems.
     enable_simd512 (default `False`): allows using AVX512 (f64x8) SIMD type when available.
-    use_threads (default `False`): currently not supported for the Symbolica bridge.
-    cse (default `False`): performs common-subexpression elimination.
-    fastmath (default `False`): use fastmath floating point operations, especially fused multiply-addition.
+    use_threads (default `True`): currently not supported for the Symbolica bridge.
+    cse (default `True`): performs common-subexpression elimination.
+    fastmath (default `True`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
@@ -615,7 +615,7 @@ def compile_evaluator(
     huge (default `False`): use huge (2 MB) pages instead of the standard 4 KB ones (only on Linux x86-64 machines).
     compress (default `False`): compress binary size by converting inline operations to calls.
     compact (default `True`): compacts the stack frame by reusing temporary variables.
-    opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
+    opt_level (default 3): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
         Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
     defuns (default `None`): currently not supported for the Symbolica bridge.
@@ -628,7 +628,7 @@ def compile_evaluator(
     >>> from symjit import compile_evaluator
     >>>
     >>> x, y = S("x"), S("y")
-    >>> e = E("x + y^2").evaluator({}, {}, [x, y])
+    >>> e = E("x + y^2").evaluator([x, y])
     >>> f = compile_evaluator(e)
     >>>
     >>> X = np.array([[4.0, 10.0]])
@@ -770,7 +770,7 @@ def compile_composer(
     enable_simd512 (default `False`): allows using AVX512 (f64x8) SIMD type when available.
     use_threads (default `True`): currently not supported for the Symbolica bridge.
     cse (default `True`): performs common-subexpression elimination.
-    fastmath (default `False`): use fastmath floating point operations, especially fused multiply-addition.
+    fastmath (default `True`): use fastmath floating point operations, especially fused multiply-addition.
     fast_complex (default `True`): use f64x2 SIMD instructions for complex operations.
     promote (default `False`): register promotion: move stack slots and inputs read more than once to free
         registers (`opt_level=3` implies it). The saved code stays portable between machines.
@@ -792,24 +792,21 @@ def compile_composer(
     huge (default `False`): use huge (2 MB) pages instead of the standard 4 KB ones (only on Linux x86-64 machines).
     compress (default `False`): compress binary size by converting inline operations to calls.
     compact (default `True`): compacts the stack frame by reusing temporary variables.
-    opt_level (default 2): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
+    opt_level (default 3): optimization level (0, 1, 2, or 3). Broadly the numbers are parallel to -O0, -O1, -O2, and -O3
         options to gcc and clang. Level-0 performs minimum amount of optimization. Level-1 does peephole optimization.
         Levels 2 and 3 use improved graph-coloring algorithms for better register allocation; level 3 also sets `promote`.
-    defuns (default `None`): currently not supported for the Symbolica bridge.
 
     ==> returns a `SymbolicaFunc` object. The user can use `evaluate` and `evaluate_complex` functions to
         call the compiled code.
 
-    >>> import numpy as np
-    >>> from symbolica import *
-    >>> from symjit import compile_evaluator
+    >>> from symjit import Composer, compile_composer
     >>>
-    >>> x, y = S("x"), S("y")
-    >>> e = E("x + y^2").evaluator({}, {}, [x, y])
-    >>> f = compile_evaluator(e)
+    >>> cp = Composer(2, 1)
+    >>> s = cp.fmul(cp.arg(0), cp.arg(1))
+    >>> cp.assign(cp.out(0), s)
+    >>> f = compile_composer(cp)
     >>>
-    >>> X = np.array([[4.0, 10.0]])
-    >>> assert e.evaluate(X) == f.evaluate(X)
+    >>> assert f(3, 4)[0] == 12
     """
     if not can_use_rust(backend):
         raise ValueError("unsupported platform")
