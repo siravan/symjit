@@ -2,11 +2,11 @@
 
 In addition to compiling SymPy or Symbolica expressions, Symjit exposes a low-level interface to give the user fine control over the generated code. The design of the composer interface is inspired by and similar to the [llvmlite](https://github.com/numba/llvmlite) interface.
 
-The central object of this interface is called `Composer`. Generating a compiled function is done is three steps:
+The central object of this interface is called `Composer`. Generating a compiled function is done in three steps:
 
 1. Creating a composer by calling its constructor `cp = Composer(num_params, num_outs)`, where `num_params` is the number of input arguments/parameters, and `num_outs` is the number of output variables.
 2. Adding instructions by calling cp’s various methods (see below).
-3. Finally, compiling the composer by passing it to `compiler_composer(cp, ...)`.
+3. Finally, compiling the composer by passing it to `compile_composer(cp, ...)`.
 
 # Tutorial
 
@@ -30,6 +30,8 @@ First, we create a `Composer` object as `cp = Composer(2, 1)` with 2 input argum
 Symjit supports `float64`, `complex128`, and various SIMD versions of these two main types. `Composer` is mostly type-agnostic. The same composer can be compiled for `float64` (default) and `complex128`. For example,
 
 ```python
+from symjit import Composer, compile_composer
+
 cp = Composer(2, 1)
 s1 = cp.fmul(cp.arg(0), cp.arg(1))
 cp.assign(cp.out(0), s1)
@@ -50,20 +52,22 @@ cp.assign(cp.out(0), s1)
 
 f = compile_composer(cp, dtype = 'complex128')
 
-X = np.random.rand((100, 2)) + np.random.rand((100, 2)) * 1j
+X = np.random.rand(100, 2) + np.random.rand(100, 2) * 1j
 np.testing.assert_array_almost_equal(f.evaluate_complex(X).ravel(), (X[:,0] + X[:,1]).ravel())
 ```
 
+The rows are the samples; an input of another shape is a `ValueError`.
+
 ## Slots
 
-A slot is a memory location or a constant. Most `Composer` methods expect one or more slots as arguments and return a slot. For example, the type annotation for `fadd is def fadd(self, x: Slot, y: Slot) -> Slot`.
+A slot is a memory location or a constant. Most `Composer` methods expect one or more slots as arguments and return a slot. For example, the type annotation for `fadd` is `def fadd(self, x: Slot, y: Slot) -> Slot`.
 
 There are four main types of slot:
 
 1. `cp.arg(i)`: the `i`th input argument.
 2. `cp.out(i)`: the `i`th output variable.
-3. `cp.temp(i)`: the `i`th tempprary/stack variable. These slots are generally returned from Composer methods and created by calling cp.new_temp().
-4. `cp.conatant(val)`: a numerical contact, either `float64` or `complex128`.
+3. `cp.temp(i)`: the `i`th temporary/stack variable. These slots are generally returned from Composer methods or created by calling `cp.new_temp()`.
+4. `cp.constant(val)`: a numerical constant, either `float64` or `complex128`.
 
 ## Labels
 
@@ -78,22 +82,23 @@ The majority of `Composer` operations return the result in a new temporary varia
 This is a list of operations defined for Composer:
 
 * Arithmetic binary operations: `fadd`, `fsub`, `fmul`, `fdiv`, `idiv` (mimics integer division), and `mod`.
-* Arithmetic unary operations: `neg`, `abs`, `sqrt`, `real_sqrt`, `square`, `cube`, `recip`, `round`, `floor`, `ceiling`, `trunc`.
+* Arithmetic unary operations: `neg`, `abs`, `sqrt`, `real_sqrt`, `square`, `cube`, `recip`, `round`, `floor`, `ceiling`, `trunc`, and `frac` (the fractional part).
+* Complex operations: `complex(re, im)` (makes a complex number), `real`, `imag`, `conjugate`, and `abs2` (the square of the absolute value).
 * Power operations: `powi` (to an integer power) and `powf`.
 * Comparison operations: `lt` (less than), `leq` (less than or equal), `gt` (greater than), `geq` (greater than or equal), `eq` (equal), `neq` (not equal). For complex values, comparison is based on their real part.
 * Boolean operations: `and_`, `or_`, `xor`, `not_`, and `iszero`. Note the presence of `_` to distinguish these operations from the Python keywords of the same name.
 * Join/select operation: `join(cond, true_val, false_val)` selects `true_val` or `false_val` based on the value of the condition `cond`.
-* Branching operations: `branch(label)` (unconditional), `branch_if(cond, label)` (branch if cond is true), and `branch_else` (branch if condition is false).
+* Branching operations: `branch(label)` (unconditional), `branch_if(cond, label)` (branch if cond is true), and `branch_else(cond, label)` (branch if cond is false).
 * Trigonometrical functions: `sin`, `cos`, `tan`, `csc`, `sec`, and `cot`.
 * Inverse trigonometrical functions: `asin`, `acos`, and `atan`.
 * Hyperbolic functions: `sinh`, `cosh`, `tanh`, `csch`, `sech`, and `coth`.
 * Inverse Hyperbolic functions: `asinh`, `acosh`, and `atanh`.
-* Miscellaneous functions: `min`, `max`, `heaviside`, `cbrt`, `exp`, `exp2`, `log` (natural), `log10`, `log2`, `expm1`, and `log1p`,
+* Miscellaneous functions: `min`, `max`, `heaviside`, `cbrt`, `exp`, `exp2`, `log` (natural), `log10`, `log2`, `expm1`, `log1p`, and `sinc`.
 * Advanced functions: `erf`, `erfc`, `gamma`, and `loggamma`.
 
 ## External Functions
 
-Similar to Symjit, you can pass external Python functions to `Composer`. Currently, only functions that accept one or two `float64` arguments and return a single `float64` are supported. Specifically, the function should be converted to one of the two following forms:
+Similar to `compile_func`, you can pass external Python functions to `Composer`. Currently, only functions that accept one or two `float64` arguments and return a single `float64` are supported. Specifically, the function should be converted to one of the two following forms:
 
 * `ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double)`
 * `ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_double, ctypes.c_double)`
@@ -101,20 +106,22 @@ Similar to Symjit, you can pass external Python functions to `Composer`. Current
 Let `g` be such a function or lambda expression. You can call it by using `Composer.call(g, arg0)` or `Composer.call(g, arg0, arg1)`. For example,
 
 ```python
-    cp = Composer(1, 1)
-    s = cp.call(lambda x: x**2 + 1, cp.arg(0))
-    cp.assign(cp.out(0), s)
-    f = compile_composer(cp)
-    print(f(4)[0][0] == 17)
+from symjit import Composer, compile_composer
+
+cp = Composer(1, 1)
+s = cp.call(lambda x: x**2 + 1, cp.arg(0))
+cp.assign(cp.out(0), s)
+f = compile_composer(cp)
+assert(f(4)[0] == 17)
 ```
 
 ## Branching and SIMD
 
-By default, Symjit generates SIMD instructions if possible, meaning `num_samples >= num_lanes`, where `num_lanes` is 4 for f64x4 (AVX/AVX2) or 2 (aarch64). Future versions of Symjit will generate code for f64x8 (e.g., on AVX512). The presence of SIMD requires caution when using branching instructions. To explain the problem and its solution, let's start with a simple example. Say we want to make a `min` function. `Composer` already has this function, which is defined as 
+By default, Symjit generates SIMD instructions if possible, meaning `num_samples >= num_lanes`, where `num_lanes` is 4 for f64x4 (AVX/AVX2), 8 for f64x8 (AVX-512, with `enable_simd512 = True`), or 2 (aarch64). The presence of SIMD requires caution when using branching instructions. To explain the problem and its solution, let's start with a simple example. Say we want to make a `min` function. `Composer` already has this function, which is defined as 
 
 ```python
-def min(self, x: Slot, y: Slot) -> Slot:
-        return self.join(self.lt(x, y), x, y)
+def min(self, x, y):
+    return self.join(self.lt(x, y), x, y)
 ```
 
 Here, `join` handles SIMD instructions correctly. This method would work whether it is called with scalar or vectorized (SIMD) instructions. However, let's say we want a `min` operation that does short-circuiting. We use branching instructions to get
@@ -172,7 +179,7 @@ assert(f(3, 5)[0] == 3)
 
 The join is also what the indirect translator (`compile_composer(cp, direct=False)`; the default of `compile_evaluator`) needs: it converts the program to SSA form, where a slot written in both branches of an if/else and read after them has no single value. It refuses such a program (the first example above) instead of compiling it; the direct translator, the default of `compile_composer`, writes the slots as it goes and accepts both forms.
 
-Because the example above has lots of boilerplate code, `Composer` has helper functions to make it easier to write such code. For if-else code, the helper function is `append_if_else(cond, block_if, block_else)`, where `cond` is the condition and `block_if` and `block_else` are code blocks. The utility function `Composer.new_block()` creates new empty blocks, which are then populated with the desired code before being passed to `append_if`. The above example becomes:
+Because the example above has lots of boilerplate code, `Composer` has helper functions to make it easier to write such code. For if-else code, the helper function is `append_if_else(cond, block_if, block_else)`, where `cond` is the condition and `block_if` and `block_else` are code blocks. The utility function `Composer.new_block()` creates new empty blocks, which are then populated with the desired code before being passed to `append_if_else`. The above example becomes:
 
 ```python
 from symjit import Composer, compile_composer
@@ -188,7 +195,7 @@ t2 = cp.new_temp()
 b2.assign(t2, cp.arg(1))
 
 cond = cp.lt(cp.arg(0), cp.arg(1))
-cp.append_if_else(code, b1, b2)
+cp.append_if_else(cond, b1, b2)
 t = cp.join(cond, t1, t2)
 cp.assign(cp.out(0), t)
 
@@ -197,9 +204,9 @@ f = compile_composer(cp)
 assert(f(5, 1)[0] == 1)
 ```
 
-You can also directly insert a block into the current code stream using `Composer.append_block(block)`. Another helper function is `Composer.append_for(for_var, start, end, block)`, where `for_var` is the loop variable defined using `new_temp()`, `start` and `end` are constants marking the range of the for-loop, and `block` is a block defining the body of the loop. Finally, the following code shows the general pattern of a while-loop:
+You can also directly insert a block into the current code stream using `Composer.append_block(block)`. Another helper function is `Composer.append_for(for_var, start, end, block)`, where `for_var` is the loop variable defined using `new_temp()`, `start` and `end` are constants marking the range of the for-loop (`end` is not included, as in Python's `range`; the body runs at least once), and `block` is a block defining the body of the loop. Finally, the following code shows the general pattern of a while-loop (`...` marks the parts to fill in):
 
-```python
+```
 label_while = cp.new_label()
 label_done = cp.new_label()
 
@@ -210,5 +217,5 @@ cp.branch_else(cond, label_done)
 t = cp.join(cond, ...)    # join instruction to make sure different lanes are updated correctly
 cp.assign(..., t)
 cp.branch(label_while)
-set_label(label_done)
+cp.set_label(label_done)
 ```
