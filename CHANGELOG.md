@@ -1,3 +1,7 @@
+# Unreleased
+
+* `inline_math` computes `erf` too (real programs; fdlibm's approximations, below 0.9 ulp).
+
 # Version 2.32.1
 
 * `dag` with `fastmath` finds all fused multiply-adds, not only those of neighboring instructions.

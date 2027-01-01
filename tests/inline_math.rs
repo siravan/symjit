@@ -9,9 +9,9 @@ use anyhow::Result;
 use symjit::backend::MirKind;
 use symjit::{var, Application, Compiler, Config, Defuns, Expr, Storage};
 
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 18] = [
     "exp", "ln", "log10", "sin", "cos", "sinh", "cosh", "tanh", "coth", "sech", "csch", "tan",
-    "cot", "sec", "csc", "arctan", "arctanh",
+    "cot", "sec", "csc", "arctan", "arctanh", "erf",
 ];
 
 fn call(name: &str, x: &Expr) -> Expr {
@@ -33,6 +33,7 @@ fn call(name: &str, x: &Expr) -> Expr {
         "csc" => x.csc(),
         "arctan" => x.atan(),
         "arctanh" => x.atanh(),
+        "erf" => x.erf(),
         _ => unreachable!(),
     }
 }
@@ -409,8 +410,8 @@ fn no_effect() -> Result<()> {
     let mut c = config("native");
     c.set_inline_math_all(true);
     assert_eq!(has(&compile(&c)?), inlines());
-    c.set_complex(true);
-    assert_eq!(has(&compile(&c)?), inlines());
+    c.set_complex(true); // (`erf` has no complex function)
+    assert_eq!(has(&compile_complex(&c)?), inlines());
     #[cfg(target_arch = "x86_64")]
     {
         let mut c = config("amd-sse");

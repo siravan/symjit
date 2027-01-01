@@ -64,6 +64,7 @@ files![
     "csc",
     "arctan",
     "arctanh",
+    "erf",
     "cplx_exp",
     "cplx_sin",
     "cplx_cos",

@@ -21,9 +21,9 @@ macro_rules! functions {
     ($($f:ident),*) => { [$((stringify!($f), source::$f::<f64>, source::$f::<Traced>)),*] };
 }
 
-const FUNCTIONS: [F; 17] = functions![
+const FUNCTIONS: [F; 18] = functions![
     exp, ln, log10, sin, cos, sinh, cosh, tanh, coth, sech, csch, tan, cot, sec, csc, arctan,
-    arctanh
+    arctanh, erf
 ];
 
 type C = (
@@ -943,6 +943,27 @@ fn special_values() {
                 (-INF, NAN),
             ],
         ),
+        (
+            "erf",
+            &[
+                (0.0, 0.0),
+                (-0.0, -0.0),
+                (5e-324, 5e-324),
+                (-5e-324, -5e-324),
+                (1e-300, 1.1283791670955126e-300),
+                (0.84375, 0.7672256612323416),
+                (1.25, 0.9229001282564583),
+                (2.857142857142857, 0.9999466876886117),
+                (1.0, 0.8427007929497149),
+                (5.0, 0.9999999999984626),
+                (5.9, 0.9999999999999999),
+                (6.0, 1.0),
+                (-30.0, -1.0),
+                (INF, 1.0),
+                (-INF, -1.0),
+                (f64::MAX, 1.0),
+            ],
+        ),
     ];
     assert_eq!(FUNCTIONS.len(), table.len());
     for ((name, f, _), (n, rows)) in FUNCTIONS.iter().zip(table) {
@@ -1023,6 +1044,7 @@ fn bound(name: &str) -> f64 {
     match name {
         "exp" | "ln" | "log10" | "sin" | "cos" => 0.9,
         "tan" | "cot" | "sec" | "csc" | "arctan" | "arctanh" => 0.9,
+        "erf" => 0.9,
         "tanh" | "cosh" => 1.5,
         "sinh" => 2.0,
         "coth" | "sech" | "csch" => 2.5,

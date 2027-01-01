@@ -30,7 +30,7 @@ EXACT = {
     "exp": mp.exp, "ln": mp.log, "log10": mp.log10, "sin": mp.sin, "cos": mp.cos,
     "sinh": mp.sinh, "cosh": mp.cosh, "tanh": mp.tanh, "coth": mp.coth, "sech": mp.sech,
     "csch": mp.csch, "tan": mp.tan, "cot": mp.cot, "sec": mp.sec, "csc": mp.csc, "arctan": mp.atan,
-    "arctanh": mp.atanh,
+    "arctanh": mp.atanh, "erf": mp.erf,
 }
 
 
@@ -157,6 +157,9 @@ RANGES = {
                ("all", log_uniform(-1022, 1024))],
     "arctanh": [("|x| < 1", uniform(-1, 1)), ("|x| < 1/4", uniform(-0.25, 0.25)), ("tiny", SMALL),
                 ("near 1", lambda r: 1 - abs(log_uniform(-52, -1)(r)) / 2)],
+    "erf": [("|x| < 0.84375", uniform(-0.84375, 0.84375)), ("0.84375 to 1.25", uniform(0.84375, 1.25)),
+            ("1.25 to 2.857", uniform(1.25, 2.857142857)), ("2.857 to 6", uniform(2.857142857, 6)),
+            ("tiny", SMALL), ("all", log_uniform(-1022, 1024))],
 }
 
 

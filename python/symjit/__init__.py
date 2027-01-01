@@ -115,7 +115,7 @@ def compile_func(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
-    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos`, the hyperbolic functions and `erf` in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
         scalar kernel's (single points, the last rows of an array) in the last digits.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
@@ -258,7 +258,7 @@ def compile_ode(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
-    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos`, the hyperbolic functions and `erf` in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
         scalar kernel's (single points, the last rows of an array) in the last digits.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
@@ -388,7 +388,7 @@ def compile_jac(
             for small straight-line programs; others get the default one. Implies `promote`.
         verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
             and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
-        inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+        inline_math (default `False`): compute `exp`, `log`, `sin`, `cos`, the hyperbolic functions and `erf` in the SIMD
             kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
             scalar kernel's (single points, the last rows of an array) in the last digits.
         inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
@@ -601,7 +601,7 @@ def compile_evaluator(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
-    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos`, the hyperbolic functions and `erf` in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
         scalar kernel's (single points, the last rows of an array) in the last digits.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
@@ -778,7 +778,7 @@ def compile_composer(
         for small straight-line programs; others get the default one. Implies `promote`.
     verify (default `False`): check every compiled kernel with the register verifier (`symjit.verify`)
         and raise `VerificationError` if one reads a register or memory slot holding no value. For testing.
-    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos` and the hyperbolic functions in the SIMD
+    inline_math (default `False`): compute `exp`, `log`, `sin`, `cos`, the hyperbolic functions and `erf` in the SIMD
         kernel, on all lanes at once, instead of calling the C library for each. The results can differ from the
         scalar kernel's (single points, the last rows of an array) in the last digits.
     inline_math_all (default `False`): the same in every kernel, so that all agree; for testing (slower for single
