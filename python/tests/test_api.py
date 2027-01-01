@@ -588,6 +588,20 @@ class Evaluators(unittest.TestCase):
             with self.subTest(**kw):
                 np.testing.assert_allclose(compile_evaluator(ev, **kw).evaluate(X), want, rtol=1e-14, atol=1e-14)
 
+    def test_constants(self):
+        """Symbolica 3 passes `pi` and `e` as placeholder constants (0) and `constant_functions`
+        (were read as 0: `x*pi` was 0, `1/sqrt(pi)` infinite)"""
+        from symjit import compile_evaluator
+
+        X = RNG.uniform(-2, 2, (203, 2))
+        for s in ["x*pi", "1/sqrt(pi) + y", "x*exp(1)", "x*cos(pi/7) + sqrt(2)*pi^2", "x*cos(y)*pi"]:
+            ev = self.E(s).evaluator(self.vars)
+            for kw in [dict(), dict(dtype="complex128")]:
+                with self.subTest(s=s, **kw):
+                    f = compile_evaluator(ev, **kw)
+                    got = f.evaluate_complex(X.astype(complex)) if kw else f.evaluate(X)
+                    np.testing.assert_allclose(got, ev.evaluate(X), rtol=1e-15)
+
     def test_complex(self):
         from symjit import compile_evaluator
 

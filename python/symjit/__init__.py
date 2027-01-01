@@ -38,7 +38,16 @@ def get_instructions(evaluator, num_params=0):
     if hasattr(insts, "input_count"):
         # Symbolica v3
         assert len(insts.sub_evaluators) == 0, "sub-evaluators are not supported"
-        return str((insts.instructions, insts.temporary_count, insts.constants)), insts.input_count
+        constants = list(insts.constants)
+        # constants such as `pi` and `e` come as a placeholder (0) and a constant function
+        for c in getattr(insts, "constant_functions", []):
+            if len(c.arguments) > 0:
+                raise NotImplementedError(f"constant function {c.function} with arguments")
+            value = complex(c.function.evaluate({}))
+            if value.imag != 0:
+                raise NotImplementedError(f"complex constant function {c.function}")
+            constants[c.index] = value.real
+        return str((insts.instructions, insts.temporary_count, constants)), insts.input_count
     else:
         # Symbolica v2
         return str(insts), num_params
