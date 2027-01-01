@@ -900,7 +900,11 @@ impl Config {
         if self.has_avx() {
             CompilerType::AmdAVX
         } else if self.is_amd64() {
-            // the warning is written once per session
+            // a fallback (`amd`, `native` on an x86-64 CPU without AVX): an explicit `amd-sse` is
+            // what was asked for (the Python package warns of its deprecation); once per session
+            if matches!(self.ty, CompilerType::AmdSSE) {
+                return CompilerType::AmdSSE;
+            }
             static SSE_WARNED: AtomicBool = AtomicBool::new(false);
             if !SSE_WARNED.swap(true, Ordering::Relaxed) {
                 // on stderr: stdout is the output of tools built on symjit (sjb2asm)
