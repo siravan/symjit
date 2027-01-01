@@ -204,7 +204,11 @@ per-host baseline (run by hand, not in the test suite).
    `dump(.., "scalar-f32" | "simd-f32")` (listed by `disassemble("simd-f32", ..)`, feature `disasm`) rewrite a compiled kernel's machine code to f32 (same lengths
    and offsets: the scalar kernel in the low half of each 8-byte slot, the SIMD kernel with twice the
    lanes, called with half the index). An instruction a generator starts to emit needs a rule there
-   (and a GNU `as` pair in its tests), or f32 kernels using it are refused.
+   (and a GNU `as` pair in its tests), or f32 kernels using it are refused. The SIMD kernels' row-major copies
+   (Symbolica convention, third argument nonzero: `evaluate_matrix` of f64 rows; `prologue_symbolica` from
+   `@rows` to `@main`, `epilogue_symbolica` from `@rows_out` to `@done`) are not rewritten: the f32 kernel's
+   `@rows` becomes `mov eax, -1; jmp @done` (`movn x0, #0; b @done`), so it returns -1 there; the generators
+   keep at least `ROWS_STUB` bytes from `@rows` to `@main` (`amd/downgrade.rs`, `arm/downgrade.rs`).
 6. **Compression mode** (`compress=True`, `topology.rs`, `statement.rs`): repeated expression shapes become
    funclets, called with their arguments in the funclet's spill area; the `_ultra` entry (all arguments
    stack slots) gets their slot numbers packed into GPRs (`SUBROUTINE_ARGS` in `amd/mod.rs`). Every x86-64

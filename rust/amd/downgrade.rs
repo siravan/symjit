@@ -24,7 +24,13 @@
 //! The decoder knows the instruction forms symjit's x86-64 generators emit (`amd/asm.rs`); an
 //! instruction it does not know is an error.
 
+use std::ops::Range;
+
 use anyhow::{anyhow, Result};
+
+/// The bytes a SIMD kernel's row-major entry (`@rows`, see `amd/vector.rs` `prologue_symbolica`)
+/// has at least: an f32 kernel replaces it by `mov eax, -1; jmp @done`.
+pub const ROWS_STUB: usize = 10;
 
 use crate::downgrade::Kernel;
 
@@ -282,9 +288,9 @@ fn decode_one(code: &[u8], pc: usize) -> Result<Ins> {
     Ok(ins)
 }
 
-fn decode(code: &[u8], end: usize) -> Result<Vec<Ins>> {
+fn decode(code: &[u8], from: usize, end: usize) -> Result<Vec<Ins>> {
     let mut out = Vec::new();
-    let mut pc = 0;
+    let mut pc = from;
 
     while pc < end {
         let ins = decode_one(code, pc)?;
@@ -490,10 +496,31 @@ fn rewrite(code: &mut [u8], ins: &Ins, kernel: Kernel) -> Result<()> {
 
 /// The machine code `code` with its instructions (up to `end`, the data area) rewritten to f32; the
 /// bytes from `end` on as they are.
-pub fn rewrite_code(code: &[u8], end: usize, kernel: Kernel) -> Result<Vec<u8>> {
+///
+/// The ranges `skip` (sorted) are kept as they are, not decoded: code that an f32 kernel never
+/// runs (the row-major copies, replaced by `rows_stub`).
+pub fn rewrite_code(
+    code: &[u8],
+    end: usize,
+    kernel: Kernel,
+    skip: &[Range<usize>],
+) -> Result<Vec<u8>> {
     let mut out = code.to_vec();
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for r in skip {
+        parts.push(from..r.start);
+        from = r.end;
+    }
+    parts.push(from..end);
 
-    for ins in decode(code, end)? {
+    for ins in parts
+        .into_iter()
+        .map(|r| decode(code, r.start, r.end))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+    {
         if matches!(ins.rip, Some(r) if r < end) {
             return Err(anyhow!("0x{:x}: a RIP-relative read of the code", ins.pc));
         }
@@ -501,6 +528,14 @@ pub fn rewrite_code(code: &[u8], end: usize, kernel: Kernel) -> Result<Vec<u8>> 
     }
 
     Ok(out)
+}
+
+/// The f32 kernel's row-major entry at `at` (`@rows`): `mov eax, -1; jmp done` (`@done`): the
+/// kernel refuses rows in the caller's order.
+pub fn rows_stub(at: usize, done: usize) -> Vec<u8> {
+    let mut v = vec![0xb8, 0xff, 0xff, 0xff, 0xff, 0xe9];
+    v.extend(((done as i64 - (at + ROWS_STUB) as i64) as i32).to_le_bytes());
+    v
 }
 
 #[cfg(test)]
@@ -512,7 +547,7 @@ mod tests {
     use super::*;
 
     fn twin(code: &[u8]) -> Result<Vec<u8>> {
-        rewrite_code(code, code.len(), Kernel::Simd)
+        rewrite_code(code, code.len(), Kernel::Simd, &[])
     }
 
     fn h(s: &str) -> Vec<u8> {
@@ -631,7 +666,7 @@ mod tests {
             assert_eq!(twin(&h(double)).unwrap(), h(single), "{what}");
             // the scalar kernel's rules are the same
             assert_eq!(
-                rewrite_code(&h(double), double.len() / 2, Kernel::Scalar).unwrap(),
+                rewrite_code(&h(double), double.len() / 2, Kernel::Scalar, &[]).unwrap(),
                 h(single),
                 "{what}"
             );
@@ -669,8 +704,8 @@ mod tests {
         // vaddpd ymm1, ymm2, ymm3; ret; then data
         let mut code = h("c5ed58cbc3");
         code.extend([0u8; 3]);
-        assert!(rewrite_code(&code, 5, Kernel::Simd).is_ok());
+        assert!(rewrite_code(&code, 5, Kernel::Simd, &[]).is_ok());
         // the data area cut inside an instruction
-        assert!(rewrite_code(&code, 3, Kernel::Simd).is_err());
+        assert!(rewrite_code(&code, 3, Kernel::Simd, &[]).is_err());
     }
 }

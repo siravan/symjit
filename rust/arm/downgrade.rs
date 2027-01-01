@@ -20,7 +20,13 @@
 //! `fmov` between d and x (an f64 bit pattern built in an integer register, the stable math of the
 //! complex kernel) is refused.
 
+use std::ops::Range;
+
 use anyhow::{anyhow, Result};
+
+/// The bytes a SIMD kernel's row-major entry (`@rows`, see `arm/vector.rs` `prologue_symbolica`)
+/// has at least: an f32 kernel replaces it by `movn x0, #0; b @done`.
+pub const ROWS_STUB: usize = 8;
 
 use crate::downgrade::Kernel;
 
@@ -239,7 +245,15 @@ fn rewrite(w: u32, pc: usize, kernel: Kernel) -> Result<u32> {
 
 /// The machine code `code` with its instructions (up to `end`, the data area) rewritten to f32; the
 /// bytes from `end` on as they are.
-pub fn rewrite_code(code: &[u8], end: usize, kernel: Kernel) -> Result<Vec<u8>> {
+///
+/// The ranges `skip` are kept as they are: code that an f32 kernel never runs (the row-major
+/// copies, replaced by `rows_stub`).
+pub fn rewrite_code(
+    code: &[u8],
+    end: usize,
+    kernel: Kernel,
+    skip: &[Range<usize>],
+) -> Result<Vec<u8>> {
     if !end.is_multiple_of(4) {
         return Err(anyhow!("the code (0x{end:x} bytes) is not in 4-byte words"));
     }
@@ -247,11 +261,24 @@ pub fn rewrite_code(code: &[u8], end: usize, kernel: Kernel) -> Result<Vec<u8>> 
     let mut out = code.to_vec();
 
     for pc in (0..end).step_by(4) {
+        if skip.iter().any(|r| r.contains(&pc)) {
+            continue;
+        }
         let w = u32::from_le_bytes(code[pc..pc + 4].try_into().unwrap());
         out[pc..pc + 4].copy_from_slice(&rewrite(w, pc, kernel)?.to_le_bytes());
     }
 
     Ok(out)
+}
+
+/// The f32 kernel's row-major entry at `at` (`@rows`): `movn x0, #0; b done` (`@done`): the
+/// kernel refuses rows in the caller's order (it returns -1).
+pub fn rows_stub(at: usize, done: usize) -> Vec<u8> {
+    let b = 0x1400_0000 | (((done as i64 - (at + 4) as i64) / 4) as u32 & 0x03ff_ffff);
+    [0x9280_0000u32, b]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect()
 }
 
 #[cfg(test)]
@@ -742,9 +769,9 @@ mod tests {
         code.extend(0x1e7c2b3du32.to_le_bytes()); // fadd d29, d25, d28
         code.extend(0xd65f03c0u32.to_le_bytes()); // ret
         code.extend(1.0f64.to_le_bytes());
-        let out = rewrite_code(&code, 8, Kernel::Scalar).unwrap();
+        let out = rewrite_code(&code, 8, Kernel::Scalar, &[]).unwrap();
         assert_eq!(&out[..4], &0x1e3c2b3du32.to_le_bytes());
         assert_eq!(&out[4..], &code[4..]);
-        assert!(rewrite_code(&code, 6, Kernel::Scalar).is_err());
+        assert!(rewrite_code(&code, 6, Kernel::Scalar, &[]).is_err());
     }
 }

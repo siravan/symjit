@@ -1186,6 +1186,14 @@ impl Amd {
         self.append_byte(imm8);
     }
 
+    /// stores the 128-bit half `imm8` (0 low, 1 high) of the ymm `reg` at `[rm + offset]`
+    pub fn vextractf128_mem(&mut self, rm: u8, offset: i32, reg: u8, imm8: u8) {
+        self.vex3pd(reg, 0, rm, 0, 3);
+        self.append_byte(0x19);
+        self.modrm_mem(reg, rm, offset);
+        self.append_byte(imm8);
+    }
+
     /******************* SSE scalar double ******************/
     pub fn movapd(&mut self, reg: u8, rm: u8) {
         self.sse_pd(reg, rm);

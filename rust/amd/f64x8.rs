@@ -309,6 +309,23 @@ impl Amd {
         self.append_byte(table);
     }
 
+    /// stores the 128-bit lane `lane` (0 to 3) of the zmm `reg` at `[rm + offset]`
+    pub fn vextractf64x2_mem(&mut self, rm: u8, offset: i32, reg: u8, lane: u8) {
+        let mut p = Prefix::new(reg, 0, rm);
+        p.set_encoding(3).evex(self);
+        self.append_byte(0x19);
+        p.modrm_mem_n(self, offset, 16); // disp8 is scaled by the 16 bytes stored
+        self.append_byte(lane);
+    }
+
+    /// `reg` = `vreg` with its 256-bit half `half` (0 low, 1 high) replaced by the ymm `rm`
+    pub fn vinsertf64x4(&mut self, reg: u8, vreg: u8, rm: u8, half: u8) {
+        Prefix::new(reg, vreg, rm).set_encoding(3).evex(self);
+        self.append_byte(0x1a);
+        self.modrm_reg(reg, rm);
+        self.append_byte(half);
+    }
+
     pub fn vsubqd(&mut self, reg: u8, vreg: u8, rm: u8) {
         Prefix::new(reg, vreg, rm).evex(self);
         self.append_byte(0x5c);

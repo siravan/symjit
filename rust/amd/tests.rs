@@ -12049,6 +12049,110 @@ fn vblendvps_0() {
 }
 
 #[test]
+fn vinsertf64x4_0() {
+    // vinsertf64x4 zmm0, zmm0, ymm1, 1
+    check(DataType::F64, &[0x62, 0xf3, 0xfd, 0x48, 0x1a, 0xc1, 0x01], |a| {
+        a.vinsertf64x4(0, 0, 1, 1);
+    });
+}
+
+#[test]
+fn vinsertf64x4_1() {
+    // vinsertf64x4 zmm9, zmm10, ymm11, 0
+    check(DataType::F64, &[0x62, 0x53, 0xad, 0x48, 0x1a, 0xcb, 0x00], |a| {
+        a.vinsertf64x4(9, 10, 11, 0);
+    });
+}
+
+#[test]
+fn vinsertf64x4_2() {
+    // vinsertf64x4 zmm17, zmm18, ymm19, 1
+    check(DataType::F64, &[0x62, 0xa3, 0xed, 0x40, 0x1a, 0xcb, 0x01], |a| {
+        a.vinsertf64x4(17, 18, 19, 1);
+    });
+}
+
+#[test]
+fn vinsertf64x4_3() {
+    // vinsertf64x4 zmm30, zmm5, ymm29, 1
+    check(DataType::F64, &[0x62, 0x03, 0xd5, 0x48, 0x1a, 0xf5, 0x01], |a| {
+        a.vinsertf64x4(30, 5, 29, 1);
+    });
+}
+
+#[test]
+fn vextractf128_mem_0() {
+    // vextractf128 xmmword ptr [r14+0x18], ymm2, 1
+    check(DataType::F64, &[0xc4, 0xc3, 0x7d, 0x19, 0x56, 0x18, 0x01], |a| {
+        a.vextractf128_mem(Amd::R14, 0x18, 2, 1);
+    });
+}
+
+#[test]
+fn vextractf128_mem_1() {
+    // vextractf128 xmmword ptr [rbx+0x1238], ymm11, 1
+    check(DataType::F64, &[0xc4, 0x63, 0x7d, 0x19, 0x9b, 0x38, 0x12, 0x00, 0x00, 0x01], |a| {
+        a.vextractf128_mem(Amd::RBX, 0x1238, 11, 1);
+    });
+}
+
+#[test]
+fn vextractf128_mem_2() {
+    // vextractf128 xmmword ptr [r13+0x8], ymm3, 0
+    check(DataType::F64, &[0xc4, 0xc3, 0x7d, 0x19, 0x5d, 0x08, 0x00], |a| {
+        a.vextractf128_mem(Amd::R13, 8, 3, 0);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_0() {
+    // vextractf64x2 xmmword ptr [r14+0x10], zmm2, 1
+    check(DataType::F64, &[0x62, 0xd3, 0xfd, 0x48, 0x19, 0x56, 0x01, 0x01], |a| {
+        a.vextractf64x2_mem(Amd::R14, 0x10, 2, 1);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_1() {
+    // vextractf64x2 xmmword ptr [r14+0x18], zmm3, 3
+    check(DataType::F64, &[0x62, 0xd3, 0xfd, 0x48, 0x19, 0x9e, 0x18, 0x00, 0x00, 0x00, 0x03], |a| {
+        a.vextractf64x2_mem(Amd::R14, 0x18, 3, 3);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_2() {
+    // vextractf64x2 xmmword ptr [r13+0x0], zmm0, 0
+    check(DataType::F64, &[0x62, 0xd3, 0xfd, 0x48, 0x19, 0x45, 0x00, 0x00], |a| {
+        a.vextractf64x2_mem(Amd::R13, 0, 0, 0);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_3() {
+    // vextractf64x2 xmmword ptr [rbx+0x1238], zmm11, 2
+    check(DataType::F64, &[0x62, 0x73, 0xfd, 0x48, 0x19, 0x9b, 0x38, 0x12, 0x00, 0x00, 0x02], |a| {
+        a.vextractf64x2_mem(Amd::RBX, 0x1238, 11, 2);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_4() {
+    // vextractf64x2 xmmword ptr [r14+0x7f0], zmm17, 1
+    check(DataType::F64, &[0x62, 0xc3, 0xfd, 0x48, 0x19, 0x4e, 0x7f, 0x01], |a| {
+        a.vextractf64x2_mem(Amd::R14, 0x7f0, 17, 1);
+    });
+}
+
+#[test]
+fn vextractf64x2_mem_5() {
+    // vextractf64x2 xmmword ptr [r14+0x800], zmm30, 3
+    check(DataType::F64, &[0x62, 0x43, 0xfd, 0x48, 0x19, 0xb6, 0x00, 0x08, 0x00, 0x00, 0x03], |a| {
+        a.vextractf64x2_mem(Amd::R14, 0x800, 30, 3);
+    });
+}
+
+#[test]
 fn vpternlogq_0() {
     // vpternlogq zmm1, zmm2, zmm3, 202
     check(DataType::F64, &[0x62, 0xf3, 0xed, 0x48, 0x25, 0xcb, 0xca], |a| {

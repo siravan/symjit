@@ -1281,6 +1281,25 @@ fn decode_vex(mut c: Ctx, v: Vex) -> Option<Ins> {
                 vec![vr(32), hv(32), wm(16, 16), t(&imm.to_string())],
             )
         }
+        // (the Symbolica prologue of the AVX-512 SIMD kernel)
+        (3, 0x1a) if kind == "pd" && v.evex && v.w && vbytes == 64 => {
+            has_vex_form = false;
+            n = 32;
+            let imm = c.imm8()?;
+            (
+                "vinsertf64x4".into(),
+                vec![vr(64), hv(64), wm(32, 32), t(&imm.to_string())],
+            )
+        }
+        (3, 0x19) if kind == "pd" && v.evex && v.w && vbytes == 64 && v.vvvv == 0 => {
+            has_vex_form = false;
+            n = 16;
+            let imm = c.imm8()?;
+            (
+                "vextractf64x2".into(),
+                vec![wm(16, 16), vr(64), t(&imm.to_string())],
+            )
+        }
         (3, 0x19) if kind == "pd" && !v.evex && !v.w && v.l == 1 && v.vvvv == 0 => {
             let imm = c.imm8()?;
             (

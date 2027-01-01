@@ -87,12 +87,47 @@ pub fn downgrade_f32(
         return Err(anyhow!("@data (0x{start:x}) is past the code's end"));
     }
 
+    // A SIMD kernel's row-major entry (the Symbolica convention with a nonzero third argument:
+    // `evaluate_matrix` of rows) copies f64 rows, `@rows` to `@main` and `@rows_out` to `@done`:
+    // the f32 kernel does not run them, and its entry returns -1 instead (no f32 kernel is
+    // called with rows in the caller's order).
+    let at = |name: &str| labels.iter().find(|(_, s)| s == name).map(|(k, _)| *k);
+    let rows = match at("@rows") {
+        Some(r) => {
+            let (main, out, done) = (at("@main"), at("@rows_out"), at("@done"));
+            let (Some(main), Some(out), Some(done)) = (main, out, done) else {
+                return Err(anyhow!("@rows without @main, @rows_out and @done"));
+            };
+            if !(r < main && main <= out && out <= done && done <= start) {
+                return Err(anyhow!("the row-major labels are out of order"));
+            }
+            Some((r, main, out, done))
+        }
+        None => None,
+    };
+    let skip: Vec<_> = rows
+        .map(|(r, main, out, done)| vec![r..main, out..done])
+        .unwrap_or_default();
+
     let mut out = match arch {
-        "x86_64" => crate::amd::downgrade::rewrite_code(code, start, kernel)?,
-        "aarch64" => crate::arm::downgrade::rewrite_code(code, start, kernel)?,
-        "riscv64" => crate::riscv64::downgrade::rewrite_code(code, start, kernel)?,
+        "x86_64" => crate::amd::downgrade::rewrite_code(code, start, kernel, &skip)?,
+        "aarch64" => crate::arm::downgrade::rewrite_code(code, start, kernel, &skip)?,
+        "riscv64" if rows.is_none() => {
+            crate::riscv64::downgrade::rewrite_code(code, start, kernel)?
+        }
         _ => return Err(anyhow!("no f32 kernels for {arch}")),
     };
+
+    if let Some((r, main, _, done)) = rows {
+        let stub = match arch {
+            "x86_64" => crate::amd::downgrade::rows_stub(r, done),
+            _ => crate::arm::downgrade::rows_stub(r, done),
+        };
+        if stub.len() > main - r {
+            return Err(anyhow!("the row-major entry has no room for the f32 stub"));
+        }
+        out[r..r + stub.len()].copy_from_slice(&stub);
+    }
 
     convert_data(&mut out, start)?;
     Ok(out)
