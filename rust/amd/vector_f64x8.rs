@@ -7,6 +7,7 @@ use crate::utils::{DataType, Reg};
 use anyhow::{anyhow, Result};
 
 use super::asm::{Amd, RoundingMode};
+use super::downgrade::ROWS_STUB;
 use super::*;
 
 const NUM_LANES: u32 = 8;
@@ -980,31 +981,52 @@ impl AmdVectorF64x8Generator {
         self.amd.or(IDX, IDX);
         self.amd.jz("@main");
 
-        sub_rsp(&mut self.amd, align_stack(regions.count_params * REG_USIZE));
-        self.amd.mov(Amd::RAX, PARAMS);
-        self.amd.mov(PARAMS, SP);
+        // Rows in the caller's order (IDX != 0): as in `amd/vector.rs`, with 8 rows. A zmm of
+        // parameter k is put together from eight scalar loads: xmm0..xmm3 = rows (0, 1) to (6, 7),
+        // ymm0 and ymm2 of them, and `vinsertf64x4` (a VEX instruction clears the upper 256 bits
+        // of its zmm). `@rows` to `@main` is what an f32 kernel replaces (`downgrade_f32`).
+        self.set_label("@rows");
+        let start = self.amd.a.ip();
+        let cp = regions.count_params;
+        let row = |j: u32| (8 * j * cp) as i32;
 
-        if regions.count_params > 0 {
-            self.amd.mov_imm(Amd::RCX, regions.count_params);
+        if cp > 1 {
+            sub_rsp(&mut self.amd, align_stack(cp * REG_USIZE));
+            self.amd.mov(Amd::RAX, PARAMS);
+            self.amd.mov(PARAMS, SP);
+            self.amd.mov(Amd::RDX, SP);
+
+            self.amd.mov_imm(Amd::RCX, cp);
             self.set_label(".load");
-
-            for j in 0..NUM_LANES {
-                self.amd
-                    .vmovsd_xmm_mem(RET, Amd::RAX, (8 * j * regions.count_params) as i32);
-                self.amd.vmovsd_mem_xmm(PARAMS, 8 * j as i32, RET);
+            for x in 0..4 {
+                self.amd.vmovsd_xmm_mem(x, Amd::RAX, row(2 * x as u32));
+                self.amd.vmovsd_xmm_mem(4, Amd::RAX, row(2 * x as u32 + 1));
+                self.amd.vunpcklpd(x, x, 4);
             }
+            self.amd.vinsertf128(0, 0, 1, 1);
+            self.amd.vinsertf128(2, 2, 3, 1);
+            self.amd.vinsertf64x4(0, 0, 2, 1);
+            self.amd.vmovqd_mem_zmm(Amd::RDX, 0, 0);
             self.amd.add_imm(Amd::RAX, 8);
-            self.amd.add_imm(PARAMS, 8 * NUM_LANES);
+            self.amd.add_imm(Amd::RDX, REG_USIZE);
             self.amd.dec(Amd::RCX);
             self.amd.jnz(".load");
         }
 
-        self.amd
-            .sub_imm(PARAMS, 8 * regions.count_params * NUM_LANES);
+        // one output: the lanes are the rows, MEM stays (the caller's)
+        if regions.count_obs > 1 {
+            sub_rsp(&mut self.amd, align_stack(regions.count_obs * REG_USIZE));
+            self.amd.mov(STATES, MEM);
+            self.amd.mov(MEM, SP);
+        }
 
-        sub_rsp(&mut self.amd, align_stack(regions.count_obs * REG_USIZE));
-        self.amd.mov(STATES, MEM);
-        self.amd.mov(MEM, SP);
+        // room for the f32 kernel's stub
+        if self.amd.a.ip() - start < ROWS_STUB {
+            self.amd.jmp("@main");
+            while self.amd.a.ip() - start < ROWS_STUB {
+                self.amd.nop();
+            }
+        }
 
         self.set_label("@main");
         allocate_stack(&mut self.amd, regions.cap * REG_USIZE, true);
@@ -1014,12 +1036,32 @@ impl AmdVectorF64x8Generator {
         self.amd.or(IDX, IDX);
         self.amd.jz("@done");
 
-        for j in 0..NUM_LANES {
-            for i in 0..regions.count_obs {
-                self.amd
-                    .vmovsd_xmm_mem(RET, MEM, 8 * (i * NUM_LANES + j) as i32);
-                self.amd
-                    .vmovsd_mem_xmm(STATES, 8 * (i + j * regions.count_obs) as i32, 0);
+        // the outputs to the caller's rows (with more than one; `@rows_out` to `@done`): two at a
+        // time, 128-bit lane k of zmm2 = row 2k of (i, i + 1), of zmm3 row 2k + 1
+        self.set_label("@rows_out");
+        let co = regions.count_obs;
+        let at = |j: u32, i: u32| (8 * (i + j * co)) as i32;
+
+        if co > 1 {
+            for i in (0..co - 1).step_by(2) {
+                self.amd.vmovqd_zmm_mem(0, MEM, i as i32 * REG_SIZE);
+                self.amd.vmovqd_zmm_mem(1, MEM, (i + 1) as i32 * REG_SIZE);
+                self.amd.vunpcklqd(2, 0, 1);
+                self.amd.vunpckhqd(3, 0, 1);
+                for k in 0..4 {
+                    self.amd.vextractf64x2_mem(STATES, at(2 * k, i), 2, k as u8);
+                    self.amd
+                        .vextractf64x2_mem(STATES, at(2 * k + 1, i), 3, k as u8);
+                }
+            }
+
+            if co % 2 == 1 {
+                let i = co - 1;
+                for j in 0..NUM_LANES {
+                    self.amd
+                        .vmovsd_xmm_mem(RET, MEM, 8 * (i * NUM_LANES + j) as i32);
+                    self.amd.vmovsd_mem_xmm(STATES, at(j, i), RET);
+                }
             }
         }
 

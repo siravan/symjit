@@ -3,6 +3,7 @@
 
 import os
 import sys
+import math
 import unittest
 
 import numpy as np
@@ -21,10 +22,12 @@ except ImportError:
 x, y = sp.symbols("x y")
 EQS = [sp.exp(x), sp.log(x), sp.sin(x * y), sp.cos(x) * sp.sinh(y), sp.cosh(x), sp.tanh(x - y),
        sp.coth(x), sp.sech(y), sp.csch(x), sp.exp(-x**2) * sp.log(1 + y**2) + sp.sin(sp.exp(sp.cos(y))),
-       sp.tan(x), sp.cot(x), sp.sec(y), sp.csc(x), sp.atan(x * y), sp.atanh(y / 4), sp.tan(sp.atan(y) / 2)]
+       sp.tan(x), sp.cot(x), sp.sec(y), sp.csc(x), sp.atan(x * y), sp.atanh(y / 4), sp.tan(sp.atan(y) / 2),
+       sp.erf(x - y)]
 RECIPROCALS = {
     "coth": lambda v: 1 / np.tanh(v), "sech": lambda v: 1 / np.cosh(v), "csch": lambda v: 1 / np.sinh(v),
     "cot": lambda v: 1 / np.tan(v), "sec": lambda v: 1 / np.cos(v), "csc": lambda v: 1 / np.sin(v),
+    "erf": np.vectorize(math.erf),
 }
 OPTIONS = [dict(), dict(opt_level=0), dict(opt_level=3), dict(dag=True), dict(compress=True),
            dict(enable_simd512=True), dict(enable_simd512=True, opt_level=3)]

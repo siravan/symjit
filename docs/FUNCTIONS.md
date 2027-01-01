@@ -39,7 +39,7 @@
 ## Extrinsic Functions (call to library functions)
 
 With `inline_math = True`, the SIMD kernels compute many of these functions (`exp`, the natural and decimal logarithms, the
-trigonometric and hyperbolic functions, `atan` and `atanh`) themselves instead of calling the library; see
+trigonometric and hyperbolic functions, `atan`, `atanh` and `erf`) themselves instead of calling the library; see
 [Optimization](./OPTIMIZATION.md).
 
 * sin

@@ -91,7 +91,7 @@ interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` 
 `test_api.py` (the public API against independent references: `Func` calling conventions, `compile_ode`/
 `compile_jac` with `solve_ivp`, CellML models in `examples/cellml`, save/load, `callable_quad`/`callable_filter`,
 `defuns`, `Sum`/`Product`, `coroutines`, Symbolica evaluators; its `expectedFailure` tests state open bugs),
-`test_identities.py` (identities between transcendental functions, those of `examples/identities.py`, at random points for ~300
+`test_symbanafis.py` (the cases of a symjit-vs-SymbAnaFis benchmark through SymPy and Symbolica against mpmath's values in `tests/data/symbanafis`, written by `make.py` there; `tests/symbanafis.rs` is the Rust half, which also loads the programs Symbolica saved), `test_identities.py` (identities between transcendental functions, those of `examples/identities.py`, at random points for ~300
 combinations of options), `test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_verify.py`
 (`symjit.verify` and `verify=True`), `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
@@ -204,7 +204,11 @@ per-host baseline (run by hand, not in the test suite).
    `dump(.., "scalar-f32" | "simd-f32")` (listed by `disassemble("simd-f32", ..)`, feature `disasm`) rewrite a compiled kernel's machine code to f32 (same lengths
    and offsets: the scalar kernel in the low half of each 8-byte slot, the SIMD kernel with twice the
    lanes, called with half the index). An instruction a generator starts to emit needs a rule there
-   (and a GNU `as` pair in its tests), or f32 kernels using it are refused.
+   (and a GNU `as` pair in its tests), or f32 kernels using it are refused. The SIMD kernels' row-major copies
+   (Symbolica convention, third argument nonzero: `evaluate_matrix` of f64 rows; `prologue_symbolica` from
+   `@rows` to `@main`, `epilogue_symbolica` from `@rows_out` to `@done`) are not rewritten: the f32 kernel's
+   `@rows` becomes `mov eax, -1; jmp @done` (`movn x0, #0; b @done`), so it returns -1 there; the generators
+   keep at least `ROWS_STUB` bytes from `@rows` to `@main` (`amd/downgrade.rs`, `arm/downgrade.rs`).
 6. **Compression mode** (`compress=True`, `topology.rs`, `statement.rs`): repeated expression shapes become
    funclets, called with their arguments in the funclet's spill area; the `_ultra` entry (all arguments
    stack slots) gets their slot numbers packed into GPRs (`SUBROUTINE_ARGS` in `amd/mod.rs`). Every x86-64
@@ -282,7 +286,7 @@ per-host baseline (run by hand, not in the test suite).
    so they are not commutative. Tests: `tests/select.rs`.
 
 12. **Inlined math functions** (`rust/libm/`; options `inline_math`, `opt_ext` `0x10`, and `inline_math_all`, `0x20`; both off by
-   default): `exp`, `ln`, `log10`, `sin`, `cos`, `tan`, `cot`, `sec`, `csc`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch`, `arctan`, `arctanh` (symjit's names) as fragments of MIR, `<name>.json` (`Mem(0)` to
+   default): `exp`, `ln`, `log10`, `sin`, `cos`, `tan`, `cot`, `sec`, `csc`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch`, `arctan`, `arctanh`, `erf` (symjit's names; `erf` real only) as fragments of MIR, `<name>.json` (`Mem(0)` to
    `Mem(1)`, straight-line; "symjit-application" files, which `Application::from_json` loads too, with a `function` object: the name and
    each argument's limit, outside which a file loaded alone is wrong; compiled in with `include_str!`), and `cplx_<name>.json`, the complex ones (parts in `Mem(0)`, `Mem(1)`, results to `Mem(2)`, `Mem(3)`; the real functions they need are written into them), which `DagAllocator::fragment` gives a
    kernel's registers. `libm::inline`, the last pass (`Builder::inline_math`, called by `Application::with_mir`,

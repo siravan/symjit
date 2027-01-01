@@ -1,3 +1,10 @@
+# Version 2.32.2
+
+* `inline_math` computes `erf` too (real programs; below 0.9 ulp).
+* `evaluate_matrix` of f64 rows (Symbolica's path) is up to 4 times faster for small kernels: the SIMD kernels
+  transpose the rows in registers. f32 kernels (`downgrade_f32`) refuse this path: they return -1.
+* `compile_evaluator` reads Symbolica 3's constant functions (`pi`, `e`), which were taken as 0.
+
 # Version 2.32.1
 
 * `dag` with `fastmath` finds all fused multiply-adds, not only those of neighboring instructions.

@@ -1021,3 +1021,165 @@ pub fn cplx_arctanh_re<T: Ops>(x: T, _: T) -> (T, T) {
     let im = signed(l(PIO2[0]), neg(x));
     (signed(re, x), l(1.0).lt(a).and(im))
 }
+
+/******************************** erf *********************************/
+
+// fdlibm's erf (s_erf.c, Sun Microsystems 1993: "Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice is preserved"), its coefficients by bit pattern.
+// With a = |x| and the sign put back at the end, four ranges, each with a rational approximation R/S:
+//
+//   a < 0.84375          erf = a + a R(z)/S(z), z = a^2
+//   0.84375 <= a < 1.25  erf = erx + R(s)/S(s), s = a - 1
+//   1.25 <= a < 1/0.35   erf = 1 - e^(-a^2 - 0.5625 + R(t)/S(t)) / a, t = 1/a^2
+//   1/0.35 <= a          the same with other coefficients; from 6 on erfc(a) < ulp(1)/2 and the result is 1
+//
+// Straight-line: one R/S, its variable and each coefficient selected by range, and one exponential
+// (fdlibm, without fused multiply-adds, splits it in two to keep a^2 exact: here a^2 = h + l, with
+// l from a fused multiply-add).
+
+/// erf(1) to 24 bits (fdlibm's erx)
+const ERX: u64 = 0x3feb_0ac1_6000_0000;
+
+/// The upper limits of the ranges below 6: 0.84375, 1.25 and fdlibm's 1/0.35 (to its 32 high bits)
+const ERF_RANGES: [u64; 3] = [
+    0x3feb_0000_0000_0000,
+    0x3ff4_0000_0000_0000,
+    0x4006_db6d_0000_0000,
+];
+
+/// The numerators of the four ranges, the highest coefficient first, padded with zeros to degree 7
+const ERF_R: [[u64; 8]; 4] = [
+    [
+        0,
+        0,
+        0,
+        0xbef8_ead6_1200_16ac, // pp4
+        0xbf77_a291_2366_68e4,
+        0xbf9d_2a51_dbd7_194f,
+        0xbfd4_cd7d_691c_b913,
+        0x3fc0_6eba_8214_db68, // pp0
+    ],
+    [
+        0,
+        0xbf61_bf38_0a96_073f, // pa6
+        0x3fa2_2a36_5997_95eb,
+        0xbfbc_6398_3d3e_28ec,
+        0x3fd4_5fca_8051_20e4,
+        0xbfd7_d240_fbb8_c3f1,
+        0x3fda_8d00_ad92_b34d,
+        0xbf63_59b8_bef7_7538, // pa0
+    ],
+    [
+        0xc023_a0ef_c69a_c25c, // ra7
+        0xc054_5265_57e4_d2f2,
+        0xc067_135c_ebcc_abb2,
+        0xc064_4cb1_8428_2266,
+        0xc04f_300a_e4cb_a38d,
+        0xc025_1e04_41b0_e726,
+        0xbfe6_3416_e4ba_7360,
+        0xbf84_3412_600d_6435, // ra0
+    ],
+    [
+        0,
+        0xc07e_384e_9bdc_383f, // rb6
+        0xc090_0461_6a2e_5992,
+        0xc083_ec88_1375_f228,
+        0xc064_145d_43c5_ed98,
+        0xc031_c209_555f_995a,
+        0xbfe9_93ba_70c2_85de,
+        0xbf84_3412_39e8_6f4a, // rb0
+    ],
+];
+
+/// The denominators, the highest coefficient first, padded to degree 8; the constant term, 1, is left out
+const ERF_S: [[u64; 8]; 4] = [
+    [
+        0,
+        0,
+        0,
+        0xbed0_9c43_42a2_6120, // qq5
+        0x3f21_5dc9_221c_1a10,
+        0x3f74_d022_c4d3_6b0f,
+        0x3fb0_a54c_5536_ceba,
+        0x3fd9_7779_cdda_dc09, // qq1
+    ],
+    [
+        0,
+        0,
+        0x3f88_8b54_5735_151d, // qa6
+        0x3f8b_edc2_6b51_dd1c,
+        0x3fc0_2660_e763_351f,
+        0x3fb2_635c_d99f_e9a7,
+        0x3fe1_4af0_92eb_6f33,
+        0x3fbb_3e66_18ee_e323, // qa1
+    ],
+    [
+        0xbfae_eff2_ee74_9a62, // sa8
+        0x401a_47ef_8e48_4a93,
+        0x405b_28a3_ee48_ae2c,
+        0x407a_d021_5770_0314,
+        0x4084_2b19_21ec_2868,
+        0x407b_290d_d58a_1a71,
+        0x4061_350c_526a_e721,
+        0x4033_a6b9_bd70_7687, // sa1
+    ],
+    [
+        0,
+        0xc036_70e2_4271_2d62, // sb7
+        0x407d_a874_e79f_e763,
+        0x40a3_f219_cedf_3be6,
+        0x40a8_ffb7_688c_246a,
+        0x4098_02eb_189d_5118,
+        0x4074_5cae_221b_9f0a,
+        0x403e_568b_261d_5190, // sb1
+    ],
+];
+
+/// The value of the range of each lane (`masks`: a < each limit, false for a NaN) among the four; a
+/// constant if they are all the same
+fn by_range<T: Ops>(masks: [T; 3], v: [f64; 4]) -> T {
+    let l = |v| masks[0].lit(v);
+    if v.iter().all(|c| c.to_bits() == v[0].to_bits()) {
+        return l(v[0]);
+    }
+    let low = T::select(masks[2], l(v[2]), l(v[3]));
+    let low = T::select(masks[1], l(v[1]), low);
+    T::select(masks[0], l(v[0]), low)
+}
+
+/// The polynomial of `coefs` (each a coefficient of the four ranges, the highest first) at t, by
+/// Horner's rule; `one`: plus a constant term 1
+fn erf_poly<T: Ops>(masks: [T; 3], t: T, coefs: [[u64; 8]; 4], one: bool) -> T {
+    let c = |k: usize| by_range(masks, coefs.map(|r| f64::from_bits(r[k])));
+    let mut p = c(0);
+    for k in 1..8 {
+        p = p.fma(t, c(k));
+    }
+    if one {
+        p.fma(t, t.lit(1.0))
+    } else {
+        p
+    }
+}
+
+pub fn erf<T: Ops>(x: T) -> T {
+    let l = |v| x.lit(v);
+    let a = x.abs();
+    let masks = ERF_RANGES.map(|r| a.lt(l(f64::from_bits(r))));
+    // erfc's ranges with a clamped to 6, also an infinity (a NaN stays one)
+    let c = l(6.0).min(a);
+    let inv = l(1.0).div(c);
+    let z = a.mul(a);
+    let s = a.sub(l(1.0));
+    let t = T::select(masks[0], z, T::select(masks[1], s, inv.mul(inv)));
+    let y = erf_poly(masks, t, ERF_R, false).div(erf_poly(masks, t, ERF_S, true));
+    let small = a.fma(y, a);
+    let middle = l(f64::from_bits(ERX)).add(y);
+    // c^2 = h + lo exactly; the exponent loses no digit to the rounding of c^2
+    let h = c.mul(c);
+    let lo = c.fma(c, neg(h));
+    let e = exp(y.sub(l(0.5625)).sub(lo).sub(h));
+    let large = e.fnma(inv, l(1.0));
+    let r = T::select(masks[1], middle, large);
+    signed(T::select(masks[0], small, r), x)
+}

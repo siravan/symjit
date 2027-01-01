@@ -7,6 +7,7 @@ use crate::generator::{Generator, GeneratorType, StackRegions};
 use crate::symbol::Loc;
 use crate::utils::{align_stack, Reg};
 
+use super::downgrade::ROWS_STUB;
 use super::*;
 
 const REG_SIZE: u32 = 16;
@@ -1022,37 +1023,83 @@ impl ArmSimdGenerator {
         self.emit(arm! {tst x(IDX), x(IDX)});
         self.jump("@main", 0, |offset, _| arm! {b.eq label(offset)});
 
-        let frame_size = align_stack(regions.count_params * REG_SIZE);
-        self.sub_stack(frame_size);
-        self.emit(arm! {mov x(SCRATCH2), x(PARAMS)});
-        self.emit(arm! {mov x(PARAMS), x(SP)});
+        // Rows in the caller's order (IDX != 0: `evaluate_matrix` of f64 rows): parameter k of
+        // row j is at [PARAMS + 8 (j cp + k)], and the body reads the vector of parameter k,
+        // one lane per row. One parameter: the rows are the lanes, PARAMS stays. Otherwise two
+        // parameters at a time: q0 = (k, k + 1) of row 0, q1 of row 1, and `zip1`/`zip2` make the
+        // two vectors, stored whole (8-byte stores read back by a 16-byte load are not
+        // forwarded). `@rows` to `@main` is what an f32 kernel replaces (`downgrade_f32`).
+        self.set_label("@rows");
+        let start = self.a.ip();
+        let cp = regions.count_params;
 
-        if regions.count_params >= 16 {
-            self.emit(arm! {mov x(SCRATCH3), x(PARAMS)});
-            self.emit(arm! {movz x(COUNTER), #regions.count_params & 0xffff});
-            self.emit(arm! {movk_lsl16 x(COUNTER), #regions.count_params >> 16});
+        if cp > 1 {
+            self.sub_stack(align_stack(cp * REG_SIZE));
+            // x10: row 0, x11: row 1, x9: the vectors
+            self.emit(arm! {mov x(SCRATCH2), x(PARAMS)});
+            self.emit(arm! {mov x(PARAMS), x(SP)});
 
-            self.set_label("@load");
-            load_d_from_mem(&mut self.a, 0, SCRATCH2, 0);
-            load_d_from_mem(&mut self.a, 1, SCRATCH2, regions.count_params);
-            self.emit(arm! {zip1 q(0), q(0), q(1)});
-            save_q_to_mem(&mut self.a, 0, SCRATCH3, 0);
-            self.emit(arm! {add x(SCRATCH2), x(SCRATCH2), #8});
-            self.emit(arm! {add x(SCRATCH3), x(SCRATCH3), #16});
-            self.emit(arm! {subs x(COUNTER), x(COUNTER), #1});
-            self.jump("@load", 0, |offset, _| arm! {b.ne label(offset)});
-        } else {
-            for j in 0..2 {
-                for i in 0..regions.count_params {
-                    load_d_from_mem(&mut self.a, 0, SCRATCH2, i + j * regions.count_params);
-                    save_d_to_mem(&mut self.a, 0, PARAMS, i * 2 + j);
+            if cp < 16 {
+                self.emit(arm! {add x(SCRATCH3), x(SCRATCH2), #8 * cp});
+                for k in (0..cp - 1).step_by(2) {
+                    self.emit(arm! {ldr q(0), [x(SCRATCH2), #8 * k]});
+                    self.emit(arm! {ldr q(1), [x(SCRATCH3), #8 * k]});
+                    self.emit(arm! {zip1 q(2), q(0), q(1)});
+                    self.emit(arm! {zip2 q(3), q(0), q(1)});
+                    self.emit(arm! {str q(2), [x(PARAMS), #16 * k]});
+                    self.emit(arm! {str q(3), [x(PARAMS), #16 * (k + 1)]});
+                }
+                if cp % 2 == 1 {
+                    let k = cp - 1;
+                    load_d_from_mem(&mut self.a, 0, SCRATCH2, k);
+                    load_d_from_mem(&mut self.a, 1, SCRATCH3, k);
+                    self.emit(arm! {zip1 q(0), q(0), q(1)});
+                    save_q_to_mem(&mut self.a, 0, PARAMS, k);
+                }
+            } else {
+                self.emit(arm! {movz x(COUNTER), #(8 * cp) & 0xffff});
+                self.emit(arm! {movk_lsl16 x(COUNTER), #(8 * cp) >> 16});
+                self.emit(arm! {add x(SCRATCH3), x(SCRATCH2), x(COUNTER)});
+                self.emit(arm! {mov x(SCRATCH1), x(PARAMS)});
+                self.emit(arm! {movz x(COUNTER), #(cp / 2) & 0xffff});
+                self.emit(arm! {movk_lsl16 x(COUNTER), #(cp / 2) >> 16});
+
+                self.set_label("@load");
+                self.emit(arm! {ldr q(0), [x(SCRATCH2), #0]});
+                self.emit(arm! {ldr q(1), [x(SCRATCH3), #0]});
+                self.emit(arm! {zip1 q(2), q(0), q(1)});
+                self.emit(arm! {zip2 q(3), q(0), q(1)});
+                self.emit(arm! {str q(2), [x(SCRATCH1), #0]});
+                self.emit(arm! {str q(3), [x(SCRATCH1), #16]});
+                self.emit(arm! {add x(SCRATCH2), x(SCRATCH2), #16});
+                self.emit(arm! {add x(SCRATCH3), x(SCRATCH3), #16});
+                self.emit(arm! {add x(SCRATCH1), x(SCRATCH1), #32});
+                self.emit(arm! {subs x(COUNTER), x(COUNTER), #1});
+                self.jump("@load", 0, |offset, _| arm! {b.ne label(offset)});
+
+                if cp % 2 == 1 {
+                    self.emit(arm! {ldr d(0), [x(SCRATCH2), #0]});
+                    self.emit(arm! {ldr d(1), [x(SCRATCH3), #0]});
+                    self.emit(arm! {zip1 q(0), q(0), q(1)});
+                    self.emit(arm! {str q(0), [x(SCRATCH1), #0]});
                 }
             }
         }
 
-        self.sub_stack(align_stack(regions.count_obs * REG_SIZE));
-        self.emit(arm! {mov x(STATES), x(MEM)});
-        self.emit(arm! {mov x(MEM), x(SP)});
+        // one output: the lanes are the rows, MEM stays (the caller's)
+        if regions.count_obs > 1 {
+            self.sub_stack(align_stack(regions.count_obs * REG_SIZE));
+            self.emit(arm! {mov x(STATES), x(MEM)});
+            self.emit(arm! {mov x(MEM), x(SP)});
+        }
+
+        // room for the f32 kernel's stub
+        if self.a.ip() - start < ROWS_STUB {
+            self.jump("@main", 0, |offset, _| arm! {b label(offset)});
+            while self.a.ip() - start < ROWS_STUB {
+                self.emit(arm! {nop});
+            }
+        }
 
         self.set_label("@main");
 
@@ -1064,27 +1111,57 @@ impl ArmSimdGenerator {
         self.emit(arm! {tst x(IDX), x(IDX)});
         self.jump("@done", 0, |offset, _| arm! {b.eq label(offset)});
 
-        if regions.count_obs >= 16 {
+        // the outputs to the caller's rows (with more than one; `@rows_out` to `@done`: see
+        // `prologue_symbolica`): two at a time, `zip1`/`zip2` of the vectors of outputs i and
+        // i + 1 are (i, i + 1) of rows 0 and 1; x0 holds the kernel's result
+        self.set_label("@rows_out");
+        let co = regions.count_obs;
+
+        if co > 1 && co < 16 {
+            self.emit(arm! {add x(SCRATCH3), x(STATES), #8 * co});
+            for i in (0..co - 1).step_by(2) {
+                self.emit(arm! {ldr q(0), [x(MEM), #16 * i]});
+                self.emit(arm! {ldr q(1), [x(MEM), #16 * (i + 1)]});
+                self.emit(arm! {zip1 q(2), q(0), q(1)});
+                self.emit(arm! {zip2 q(3), q(0), q(1)});
+                self.emit(arm! {str q(2), [x(STATES), #8 * i]});
+                self.emit(arm! {str q(3), [x(SCRATCH3), #8 * i]});
+            }
+            if co % 2 == 1 {
+                let i = co - 1;
+                load_q_from_mem(&mut self.a, 0, MEM, i);
+                self.emit(arm! {dup q(1), q(0)[1]});
+                save_d_to_mem(&mut self.a, 0, STATES, i);
+                save_d_to_mem(&mut self.a, 1, SCRATCH3, i);
+            }
+        } else if co >= 16 {
+            // x10: the vectors, x9: row 0, x11: row 1
             self.emit(arm! {mov x(SCRATCH2), x(MEM)});
-            self.emit(arm! {mov x(SCRATCH3), x(STATES)});
-            self.emit(arm! {movz x(COUNTER), #regions.count_obs & 0xffff});
-            self.emit(arm! {movk_lsl16 x(COUNTER), #regions.count_obs >> 16});
+            self.emit(arm! {mov x(SCRATCH1), x(STATES)});
+            self.emit(arm! {movz x(COUNTER), #(8 * co) & 0xffff});
+            self.emit(arm! {movk_lsl16 x(COUNTER), #(8 * co) >> 16});
+            self.emit(arm! {add x(SCRATCH3), x(STATES), x(COUNTER)});
+            self.emit(arm! {movz x(COUNTER), #(co / 2) & 0xffff});
+            self.emit(arm! {movk_lsl16 x(COUNTER), #(co / 2) >> 16});
 
             self.set_label("@save");
-            load_q_from_mem(&mut self.a, 0, SCRATCH2, 0);
-            self.emit(arm! {dup q(1), q(0)[1]});
-            save_d_to_mem(&mut self.a, 0, SCRATCH3, 0);
-            save_d_to_mem(&mut self.a, 1, SCRATCH3, regions.count_obs);
-            self.emit(arm! {add x(SCRATCH2), x(SCRATCH2), #16});
-            self.emit(arm! {add x(SCRATCH3), x(SCRATCH3), #8});
+            self.emit(arm! {ldr q(0), [x(SCRATCH2), #0]});
+            self.emit(arm! {ldr q(1), [x(SCRATCH2), #16]});
+            self.emit(arm! {zip1 q(2), q(0), q(1)});
+            self.emit(arm! {zip2 q(3), q(0), q(1)});
+            self.emit(arm! {str q(2), [x(SCRATCH1), #0]});
+            self.emit(arm! {str q(3), [x(SCRATCH3), #0]});
+            self.emit(arm! {add x(SCRATCH2), x(SCRATCH2), #32});
+            self.emit(arm! {add x(SCRATCH1), x(SCRATCH1), #16});
+            self.emit(arm! {add x(SCRATCH3), x(SCRATCH3), #16});
             self.emit(arm! {subs x(COUNTER), x(COUNTER), #1});
             self.jump("@save", 0, |offset, _| arm! {b.ne label(offset)});
-        } else {
-            for j in 0..2 {
-                for i in 0..regions.count_obs {
-                    load_d_from_mem(&mut self.a, 0, MEM, i * 2 + j);
-                    save_d_to_mem(&mut self.a, 0, STATES, i + j * regions.count_obs);
-                }
+
+            if co % 2 == 1 {
+                self.emit(arm! {ldr q(0), [x(SCRATCH2), #0]});
+                self.emit(arm! {dup q(1), q(0)[1]});
+                self.emit(arm! {str d(0), [x(SCRATCH1), #0]});
+                self.emit(arm! {str d(1), [x(SCRATCH3), #0]});
             }
         }
 
