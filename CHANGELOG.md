@@ -1,11 +1,8 @@
-# Unreleased
+# Version 2.32.2
 
-* `inline_math` computes `erf` too (real programs; fdlibm's approximations, below 0.9 ulp).
-* `evaluate_matrix` of f64 rows (Symbolica's path) is up to 4 times faster for small kernels: the SIMD kernels'
-  prologues build each parameter's vector in registers and store it whole, instead of lane by lane (a vector
-  load of scalar stores is not forwarded: a stall per parameter and call), a single parameter or output uses
-  the caller's memory directly, and the epilogues store two outputs at a time. f32 kernels
-  (`downgrade_f32`) refuse rows in the caller's order: called so, they return -1.
+* `inline_math` computes `erf` too (real programs; below 0.9 ulp).
+* `evaluate_matrix` of f64 rows (Symbolica's path) is up to 4 times faster for small kernels: the SIMD kernels
+  transpose the rows in registers. f32 kernels (`downgrade_f32`) refuse this path: they return -1.
 * `compile_evaluator` reads Symbolica 3's constant functions (`pi`, `e`), which were taken as 0.
 
 # Version 2.32.1
