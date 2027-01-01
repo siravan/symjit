@@ -11,6 +11,7 @@ import os
 import platform
 import sys
 import unittest
+import warnings
 from fractions import Fraction
 
 import numpy as np
@@ -75,9 +76,12 @@ class StableMath(unittest.TestCase):
             yield "amd-sse", dict(ty="amd-sse")
 
     def evaluate(self, options, points, stable, fast_complex, vectorized):
-        f = compile_func(
-            [x, y], EQS, dtype="complex128", fastmath=False, stable_math=stable, fast_complex=fast_complex, **options
-        )
+        with warnings.catch_warnings():     # `amd-sse` is deprecated: asked for on purpose
+            warnings.simplefilter("ignore", DeprecationWarning)
+            f = compile_func(
+                [x, y], EQS, dtype="complex128", fastmath=False, stable_math=stable, fast_complex=fast_complex,
+                **options
+            )
         if vectorized:
             X = np.array([a for a, _ in points])
             Y = np.array([b for _, b in points])

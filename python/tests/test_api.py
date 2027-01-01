@@ -39,6 +39,20 @@ except ImportError:
     HAVE_SCIPY = False
 
 HAVE_SYMBOLICA = importlib.util.find_spec("symbolica") is not None
+
+
+def symbolica_version_text():
+    """the installed symbolica's version, without importing it (see SymbolicaEvaluator)"""
+    import importlib.metadata
+    try:
+        return importlib.metadata.version("symbolica")
+    except importlib.metadata.PackageNotFoundError:
+        return "0"
+
+
+def symbolica_version():
+    import re
+    return tuple(int(n) for n in re.findall(r"\d+", symbolica_version_text())[:3])
 CELLML = os.path.join(os.path.dirname(__file__), "..", "..", "examples", "cellml")
 
 x, y, z, a, b, k, n, t = symbols("x y z a b k n t")
@@ -592,6 +606,9 @@ class Evaluators(unittest.TestCase):
         """Symbolica 3 passes `pi` and `e` as placeholder constants (0) and `constant_functions`
         (were read as 0: `x*pi` was 0, `1/sqrt(pi)` infinite)"""
         from symjit import compile_evaluator
+
+        if symbolica_version() < (3, 0, 2):
+            self.skipTest(f"needs Symbolica 3.0.2+ (`constant_functions`), found {symbolica_version_text()}")
 
         X = RNG.uniform(-2, 2, (203, 2))
         for s in ["x*pi", "1/sqrt(pi) + y", "x*exp(1)", "x*cos(pi/7) + sqrt(2)*pi^2", "x*cos(y)*pi"]:
