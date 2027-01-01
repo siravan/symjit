@@ -91,7 +91,7 @@ interpreter, one subprocess per family), `test_accuracy.py`/`accuracy_cases.py` 
 `test_api.py` (the public API against independent references: `Func` calling conventions, `compile_ode`/
 `compile_jac` with `solve_ivp`, CellML models in `examples/cellml`, save/load, `callable_quad`/`callable_filter`,
 `defuns`, `Sum`/`Product`, `coroutines`, Symbolica evaluators; its `expectedFailure` tests state open bugs),
-`test_identities.py` (identities between transcendental functions, those of `examples/identities.py`, at random points for ~300
+`test_symbanafis.py` (the cases of a symjit-vs-SymbAnaFis benchmark through SymPy and Symbolica against mpmath's values in `tests/data/symbanafis`, written by `make.py` there; `tests/symbanafis.rs` is the Rust half, which also loads the programs Symbolica saved), `test_identities.py` (identities between transcendental functions, those of `examples/identities.py`, at random points for ~300
 combinations of options), `test_special_values.py` (NaN/Inf/±0/subnormals), `test_stable_math.py`, `test_disasm.py`, `test_verify.py`
 (`symjit.verify` and `verify=True`), `test_legacy.py`
 (runs every example listed in `examples/legacy.sh`, each in its own process, and expects
