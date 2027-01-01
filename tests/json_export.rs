@@ -58,9 +58,12 @@ fn compile_real() -> Result<Application> {
 
 /// the text `dump(.., what)` writes, or None if it refuses
 fn dump(app: &mut Application, what: &str, tag: &str) -> Option<String> {
+    // a file of its own for each call: the tests run in parallel, and some share a tag
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("symjit-json-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{tag}-{what}.json"));
+    let path = dir.join(format!("{tag}-{what}-{call}.json"));
     let _ = std::fs::remove_file(&path);
     let ok = app.dump(path.to_str().unwrap(), what);
     let text = std::fs::read_to_string(&path).ok();
