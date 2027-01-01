@@ -515,12 +515,14 @@ class Defuns(unittest.TestCase):
         R = Function("R")
         compile_func([n, x], [n + R(n - 1, x) * 0], defuns={R: None})
 
-    @unittest.expectedFailure
+    @unittest.skip("open bug: the recursion overflows the stack; the child's SIGSEGV opens macOS's crash dialog")
     def test_recursion_terminates(self):
         # BUG: Piecewise compiles to a branchless select that evaluates both branches, so a
         # recursive call in one of them never terminates: even fib(1) overflows the stack
         # (segfault). With a single state, building the fast kernel also panics
         # ("label @self not found").
+        # Skipped, not `expectedFailure`: the segfault (in a child process) makes macOS show
+        # its crash-report dialog on every run. Run it by hand after a fix.
         code, out = run_isolated(
             """
             from sympy import Function, Piecewise, symbols
