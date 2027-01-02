@@ -4,6 +4,9 @@
 * `evaluate_matrix` of f64 rows (Symbolica's path) is up to 4 times faster for small kernels: the SIMD kernels
   transpose the rows in registers. 
 * `compile_evaluator` reads Symbolica 3's constant functions (`pi`, `e`), which were taken as 0.
+* The bytecode interpreter rounds half to even (`round`), as every compiled kernel does; it rounded half away from zero.
+* RISC-V: the constants after the code are 8-byte aligned (an odd number of instructions left them misaligned).
+* AVX-512 kernels are made only on CPUs with AVX512DQ too (they use its instructions; only Xeon Phi lacks it).
 
 # Version 2.32.1
 

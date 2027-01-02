@@ -657,7 +657,9 @@ impl Config {
 
     fn host_has_avx512() -> bool {
         #[cfg(target_arch = "x86_64")]
-        return is_x86_feature_detected!("avx512f");
+        // the f64x8 generator uses AVX512DQ too (`vpmovq2m`, `vpmovm2q`, the zmm `vextractf64x2`);
+        // every AVX-512 CPU but Xeon Phi (F without DQ) has it
+        return is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512dq");
         #[cfg(not(target_arch = "x86_64"))]
         return false;
     }

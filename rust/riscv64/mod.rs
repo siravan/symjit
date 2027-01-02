@@ -483,7 +483,13 @@ impl Generator for RiscV {
         self.apply_jumps();
     }
 
-    fn align(&mut self) {}
+    /// pads the code to 8 bytes with a `nop`: the constant pool after it holds 8-byte quads, which
+    /// `fld` must read aligned (a misaligned load traps, then the kernel emulates it or SIGBUS)
+    fn align(&mut self) {
+        if self.a.ip() & 7 != 0 {
+            self.emit(rvv! {nop});
+        }
+    }
 
     fn set_label(&mut self, label: &str) {
         self.a.set_label(label);

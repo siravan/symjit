@@ -126,6 +126,9 @@ fn check(code: &MachineCode<f64>, what: &str) -> Vec<f64> {
         "{what}: @data at {data} of {}",
         code.size
     );
+    // the constants are read with 8-byte loads: a misaligned `fld` on RISC-V traps (the code is
+    // 4-byte instructions, so the generator pads it, `Generator::align`)
+    assert_eq!(data % 8, 0, "{what}: @data at {data}");
 
     let mut consts = Vec::new();
     for k in 0.. {
@@ -184,6 +187,58 @@ fn check_real(ty: &str) {
     let fast = app.compiled_fast.as_ref().unwrap();
     let consts = check(fast, &format!("{ty} fast"));
     assert!(consts.contains(&7.5), "{ty} fast: {consts:?}");
+}
+
+/// out0 = ((p0 + 1.5) p1 + 2.5) p0 + ... with n constants: code lengths of both parities (in 4-byte
+/// instructions on RISC-V)
+fn compile_chain(config: Config, n: usize) -> Result<Application> {
+    let mut t = Translator::new(config);
+    t.set_num_params(2);
+    let mut acc = Slot::Param(0);
+    for k in 0..n {
+        let c = t.append_constant(Complex::new(k as f64 + 1.5, 0.0))?;
+        t.append_add(&Slot::Temp(2 * k), &[acc, Slot::Const(c)], 0)?;
+        t.append_mul(
+            &Slot::Temp(2 * k + 1),
+            &[Slot::Temp(2 * k), Slot::Param(k % 2)],
+            0,
+        )?;
+        acc = Slot::Temp(2 * k + 1);
+    }
+    t.append_add(&Slot::Out(0), &[acc, Slot::Param(1)], 0)?;
+    t.compile()
+}
+
+#[test]
+fn data_areas_are_8_aligned() {
+    const RISCV_NOP: u32 = 0x0000_0013; // addi zero, zero, 0
+    for ty in ["riscv", "arm", "amd"] {
+        let mut padded = [0usize; 2];
+        for n in 1..=12 {
+            let mut app = compile_chain(config_for(ty, false), n).unwrap();
+            let code = app.compiled.as_ref().unwrap();
+            let consts = check(code, &format!("{ty} scalar, {n} constants"));
+            assert_eq!(consts.len(), n, "{ty} {n}: {consts:?}");
+            if ty == "riscv" {
+                // an odd number of instructions is padded with a nop before the data
+                let data = offset_of(code, "@data");
+                let bytes = code.dumps();
+                let last = u32::from_le_bytes(bytes[data - 4..data].try_into().unwrap());
+                padded[(last == RISCV_NOP) as usize] += 1;
+            } else {
+                app.prepare_simd();
+                if let Some(simd) = app.compiled_simd.as_ref() {
+                    check(simd, &format!("{ty} simd, {n} constants"));
+                }
+            }
+        }
+        if ty == "riscv" {
+            assert!(
+                padded[0] > 0 && padded[1] > 0,
+                "riscv: padded/unpadded {padded:?}"
+            );
+        }
+    }
 }
 
 #[test]
