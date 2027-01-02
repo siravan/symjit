@@ -3,7 +3,8 @@
 `legacy.sh` is the list: every `call_real`, `call_complex` and `call_param` line becomes a sub-test that
 runs the example with this interpreter (`--dtype=complex128` for `call_complex`, the extra argument for
 `call_param`) and expects `<validation passed>` in its output. An example that needs a package missing
-here (`symbolica`, `matplotlib`, `scipy`) is skipped. The examples run in a temporary directory (some
+here (`symbolica`, `matplotlib`, `scipy`) is skipped, and so is a Symbolica example that an unlicensed
+Symbolica refuses to start because an earlier test loaded it into this process. The examples run in a temporary directory (some
 write files) and import the package from `SYMJIT_PYTHON_PATH`, else `python/`.
 
     python -m unittest python/tests/test_legacy.py -v
@@ -22,6 +23,9 @@ EXAMPLES = os.path.join(HERE, "..", "..", "examples")
 SCRIPT = os.path.join(EXAMPLES, "legacy.sh")
 OPTIONAL = ("symbolica", "matplotlib", "scipy")
 TIMEOUT = int(os.environ.get("SYMJIT_LEGACY_TIMEOUT", "1800"))
+# unlicensed, Symbolica allows one thread per user: a child aborts with this while the suite's own
+# process holds it (after test_api's or test_symbanafis' import; seen on macOS)
+RESTRICTED = "Cannot start another restricted Symbolica thread"
 
 
 def cases():
@@ -54,6 +58,9 @@ class Legacy(unittest.TestCase):
                 missing = re.search(r"No module named '([^'.]+)", p.stderr)
                 if missing and missing.group(1) in OPTIONAL:
                     self.skipTest(f"{example} needs {missing.group(1)}")
+                if "symbolica" in sys.modules and RESTRICTED in p.stdout + p.stderr:
+                    self.skipTest(f"{example}: this process holds the restricted Symbolica's one thread "
+                                  "(an earlier test imported it); run test_legacy.py alone")
                 self.assertIn("<validation passed>", p.stdout,
                               f"exit {p.returncode}\n{p.stdout[-1500:]}\n{p.stderr[-1500:]}")
 
