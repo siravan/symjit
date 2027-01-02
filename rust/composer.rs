@@ -433,6 +433,12 @@ impl Composer for DirectTranslator {
         self.load(reg(0), arg)?;
 
         match p {
+            // x^0 = 1 for every x (NaN included), as the builder folds it; `Mir::powi(.., 0)`
+            // divides its destination by itself, a register nothing has written here
+            0 => {
+                let one = self.append_constant(Complex::new(1.0, 0.0))?;
+                self.mir.load_const(reg(1), 2 * one as u32);
+            }
             2 => self.mir.square(reg(1), reg(0)),
             3 => self.mir.cube(reg(1), reg(0)),
             -1 => self.mir.recip(reg(1), reg(0)),

@@ -57,7 +57,8 @@ impl Mir {
             UniOp::Root => s1.sqrt(),
             UniOp::RealRoot => s1.sqrt(),
             UniOp::Recip => 1.0 / s1,
-            UniOp::Round => s1.round(),
+            // ties to even, as every machine backend (vroundsd mode 0, frinti, fcvt rm 0) and numpy
+            UniOp::Round => s1.round_ties_even(),
             UniOp::Floor => s1.floor(),
             UniOp::Ceiling => s1.ceil(),
             UniOp::Trunc => s1.trunc(),
