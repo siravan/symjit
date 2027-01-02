@@ -135,3 +135,62 @@ fn reciprocal_intrinsic_and_real_negative_powers_use_safe_ordering() -> anyhow::
     }
     Ok(())
 }
+
+#[test]
+fn zeroth_power_is_one_on_every_translator() -> anyhow::Result<()> {
+    // The direct translator passed x^0 to `Mir::powi`, which divided an unwritten register by
+    // itself: the register allocator panicked ("reg %1 not found"). x^0 is 1 for every x.
+    let inputs = [
+        2.5,
+        -3.0,
+        0.0,
+        -0.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    for direct in [false, true] {
+        for complex in [false, true] {
+            let mut config = base_config();
+            config.set_direct(direct);
+            config.set_complex(complex);
+            let mut translator = Translator::new(config.clone());
+            let one = translator.append_constant(Complex::new(1.0, 0.0))?;
+            translator.set_num_params(1);
+            translator.append_pow(&Slot::Out(0), &Slot::Param(0), 0, !complex)?;
+            // a second output after the power: constants appended on the way keep their places
+            translator.append_assign(&Slot::Out(1), &Slot::Const(one))?;
+            let app = translator.compile()?;
+            let mut bytes = Vec::new();
+            app.save(&mut bytes)?;
+            let restored = Application::load(&mut bytes.as_slice(), &config)?;
+            let json = r#"[[{"Pow":[{"Out":0},{"Param":0},0,false]}],0,[]]"#;
+            let from_json = Compiler::with_config(config.clone()).translate(json.to_string(), 1)?;
+            for (route, evaluator, count) in [
+                ("fresh", &app, 2),
+                ("binary", &restored, 2),
+                ("json", &from_json, 1),
+            ] {
+                for x in inputs {
+                    let outs: Vec<(f64, f64)> = if complex {
+                        let mut outs = vec![Complex::new(-7.0, -7.0); count];
+                        evaluator.evaluate(&[Complex::new(x, 0.5)], &mut outs);
+                        outs.iter().map(|z| (z.re, z.im)).collect()
+                    } else {
+                        let mut outs = vec![-7.0; count];
+                        evaluator.evaluate(&[x], &mut outs);
+                        outs.iter().map(|&y| (y, 0.0)).collect()
+                    };
+                    for out in outs {
+                        assert_eq!(
+                            out,
+                            (1.0, 0.0),
+                            "{route}, direct={direct}, complex={complex}: ({x})^0"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

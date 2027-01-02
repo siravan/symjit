@@ -7,6 +7,7 @@
 * The bytecode interpreter rounds half to even (`round`), as every compiled kernel does; it rounded half away from zero.
 * RISC-V: the constants after the code are 8-byte aligned (an odd number of instructions left them misaligned).
 * AVX-512 kernels are made only on CPUs with AVX512DQ too (they use its instructions; only Xeon Phi lacks it).
+* An integer power `x^0` with `direct` (the direct translator) compiles to 1; it panicked.
 
 # Version 2.32.1
 
