@@ -964,14 +964,6 @@ impl AmdVectorF64x4Generator {
         self.amd.or(IDX, IDX);
         self.amd.jz("@main");
 
-        // Rows in the caller's order (IDX != 0: `evaluate_matrix` of f64 rows): parameter k of
-        // row j is at [PARAMS + 8 (j cp + k)], and the body reads the vector of parameter k,
-        // one lane per row. One parameter: the rows are the lanes, PARAMS stays (the body's loads
-        // are unaligned). Otherwise each vector is put together in registers from four scalar
-        // loads and stored whole: scalar stores read back by a vector load are not forwarded and
-        // stall the load (Zen 5: one stall per parameter and call), and gathering two parameters
-        // from 128-bit loads of the rows (`vinsertf128` from memory) is slower on Zen 5 than this.
-        // `@rows` to `@main` is what an f32 kernel replaces (`downgrade_f32`).
         self.set_label("@rows");
         let start = self.amd.a.ip();
         let cp = regions.count_params;
@@ -1001,8 +993,12 @@ impl AmdVectorF64x4Generator {
         }
 
         // one output: the lanes are the rows, MEM stays (the caller's)
+        // note that when regions.count_obs == 1, no need to keep
+        // STATES as MEM directly point to the output area
         if regions.count_obs > 1 {
             sub_rsp(&mut self.amd, align_stack(regions.count_obs * REG_USIZE));
+            // STATES now points to the actual output area, which in the epilogue
+            // will be written from the data stored in the new MEM
             self.amd.mov(STATES, MEM);
             self.amd.mov(MEM, SP);
         }

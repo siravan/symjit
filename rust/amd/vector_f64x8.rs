@@ -981,10 +981,6 @@ impl AmdVectorF64x8Generator {
         self.amd.or(IDX, IDX);
         self.amd.jz("@main");
 
-        // Rows in the caller's order (IDX != 0): as in `amd/vector.rs`, with 8 rows. A zmm of
-        // parameter k is put together from eight scalar loads: xmm0..xmm3 = rows (0, 1) to (6, 7),
-        // ymm0 and ymm2 of them, and `vinsertf64x4` (a VEX instruction clears the upper 256 bits
-        // of its zmm). `@rows` to `@main` is what an f32 kernel replaces (`downgrade_f32`).
         self.set_label("@rows");
         let start = self.amd.a.ip();
         let cp = regions.count_params;

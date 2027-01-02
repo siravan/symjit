@@ -1023,12 +1023,6 @@ impl ArmSimdGenerator {
         self.emit(arm! {tst x(IDX), x(IDX)});
         self.jump("@main", 0, |offset, _| arm! {b.eq label(offset)});
 
-        // Rows in the caller's order (IDX != 0: `evaluate_matrix` of f64 rows): parameter k of
-        // row j is at [PARAMS + 8 (j cp + k)], and the body reads the vector of parameter k,
-        // one lane per row. One parameter: the rows are the lanes, PARAMS stays. Otherwise two
-        // parameters at a time: q0 = (k, k + 1) of row 0, q1 of row 1, and `zip1`/`zip2` make the
-        // two vectors, stored whole (8-byte stores read back by a 16-byte load are not
-        // forwarded). `@rows` to `@main` is what an f32 kernel replaces (`downgrade_f32`).
         self.set_label("@rows");
         let start = self.a.ip();
         let cp = regions.count_params;
@@ -1111,9 +1105,6 @@ impl ArmSimdGenerator {
         self.emit(arm! {tst x(IDX), x(IDX)});
         self.jump("@done", 0, |offset, _| arm! {b.eq label(offset)});
 
-        // the outputs to the caller's rows (with more than one; `@rows_out` to `@done`: see
-        // `prologue_symbolica`): two at a time, `zip1`/`zip2` of the vectors of outputs i and
-        // i + 1 are (i, i + 1) of rows 0 and 1; x0 holds the kernel's result
         self.set_label("@rows_out");
         let co = regions.count_obs;
 
